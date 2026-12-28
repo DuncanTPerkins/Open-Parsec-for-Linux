@@ -1,3 +1,11 @@
+# Arch package 0.2.0-4 — 2026-12-28
+
+- Fix connections with working input but no video. The host rejected some of the pixel formats Plasma picks: ten-bit with red and blue swapped, and sixteen-bit, which "Prefer color accuracy" uses. Plasma's choice between two equal ten-bit formats is arbitrary, so this affected some computers and not others.
+- Fix a black picture from compressed screen buffers on AMD.
+- The log names a pixel format it cannot read, and no longer reports that screen as switched off.
+
+The ten-bit and sixteen-bit integer support and the clearer log messages come from [lowlat](https://github.com/nomi-san/lowlat) (`c94cb8cb`, `129c3055`, `8adda556`, `9abbec85`, `23e0120c`).
+
 # Arch package 0.2.0-3 — 2026-12-28
 
 - First downloadable package, on the Releases page.

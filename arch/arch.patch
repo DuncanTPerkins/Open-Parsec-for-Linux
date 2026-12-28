@@ -614,6 +614,508 @@ index 582f8a4..7717d16 100644
 @@ -1 +1 @@
 -<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS<input name="fps" type="number" min="15" max="144"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
 +<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="vaapi">VA-API (AMD, Intel)</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS (0: native)<input name="fps" type="number" min="0" max="240"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
+diff --git a/crates/capture/examples/convert-probe.rs b/crates/capture/examples/convert-probe.rs
+index 38cbd78..661b2b8 100644
+--- a/crates/capture/examples/convert-probe.rs
++++ b/crates/capture/examples/convert-probe.rs
+@@ -245,7 +245,9 @@ fn main() {
+     // luma the conversion produced is checked against the luma computed from
+     // those bytes, so a channel order that is wrong anywhere in the capture
+     // path shows up as a large difference rather than as a plausible picture.
+-    if fb.modifier.map_or(0, u64::from) == 0 && fb.format == drm::buffer::DrmFourcc::Argb8888 {
++    if fb.modifier.map_or(0, u64::from) == 0
++        && fb.format == lowlat_capture::scanout::Fourcc::ARGB8888
++    {
+         match card.export(first) {
+             Err(error) => println!("cannot re-export for the direct read: {error}"),
+             Ok(fd) => {
+@@ -401,8 +403,9 @@ fn to_rgb(luma: &[u8], chroma: &[u8], width: usize, height: usize) -> Vec<u8> {
+ /// How far the round trip landed from where it started.
+ ///
+ /// The source arrives packed four bytes to a pixel in whatever depth it was
+-/// captured at; only the top eight bits of each channel are compared, because
+-/// that is all the conversion was ever going to keep.
++/// captured at, or eight at sixteen bits a channel; only the top eight bits of
++/// each channel are compared, because that is all the conversion was ever going
++/// to keep.
+ fn mean_error(
+     source: &[u8],
+     rgb: &[u8],
+@@ -414,23 +417,35 @@ fn mean_error(
+     let mut counted = 0u64;
+     let mut vivid_total = 0u64;
+     let mut vivid_counted = 0u64;
++    // **Eight bytes a pixel is sixteen bits a channel**, red first: the read
++    // back is sized by the format, so its length says which. Read four bytes at
++    // a time it was half of one pixel and half of the next, and the figure
++    // came out at 64 a channel for a conversion that was right.
++    let wide = source.len() == width * height * 8;
++    let bytes = if wide { 8 } else { 4 };
+     for y in 0..height {
+         for x in 0..width {
+-            let at = (y * width + x) * 4;
+-            let Some(quad) = source.get(at..at + 4) else {
++            let at = (y * width + x) * bytes;
++            let Some(pixel) = source.get(at..at + bytes) else {
+                 continue;
+             };
+-            let word = u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]);
+-            // Ten-bit packed and eight-bit byte order both reduce to the same
+-            // eight bits a channel, which is what the conversion kept.
+-            let (sr, sg, sb) = if width * height * 4 == source.len() && word > 0 {
+-                (
+-                    ((word & 0x3ff) >> 2) as u8,
+-                    ((word >> 10 & 0x3ff) >> 2) as u8,
+-                    ((word >> 20 & 0x3ff) >> 2) as u8,
+-                )
++            let (sr, sg, sb) = if wide {
++                // The high byte of each channel, which is what the conversion
++                // kept at eight bits.
++                (pixel[1], pixel[3], pixel[5])
+             } else {
+-                (quad[0], quad[1], quad[2])
++                let word = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
++                // Ten-bit packed and eight-bit byte order both reduce to the
++                // same eight bits a channel, which is what the conversion kept.
++                if width * height * 4 == source.len() && word > 0 {
++                    (
++                        ((word & 0x3ff) >> 2) as u8,
++                        ((word >> 10 & 0x3ff) >> 2) as u8,
++                        ((word >> 20 & 0x3ff) >> 2) as u8,
++                    )
++                } else {
++                    (pixel[0], pixel[1], pixel[2])
++                }
+             };
+             let out = (y * stride + x) * 3;
+             let Some(trio) = rgb.get(out..out + 3) else {
+diff --git a/crates/capture/examples/import-probe.rs b/crates/capture/examples/import-probe.rs
+index 44d9649..bfafe26 100644
+--- a/crates/capture/examples/import-probe.rs
++++ b/crates/capture/examples/import-probe.rs
+@@ -138,10 +138,13 @@ fn write_ppm(
+     path: &Path,
+     width: u32,
+     height: u32,
+-    format: drm::buffer::DrmFourcc,
++    format: lowlat_capture::scanout::Fourcc,
+     pixels: &[u8],
+ ) -> std::io::Result<()> {
+-    use drm::buffer::DrmFourcc;
++    use lowlat_capture::scanout::Fourcc;
++
++    let wide = matches!(format, Fourcc::ABGR16161616 | Fourcc::XBGR16161616);
++    let stride = if wide { 8 } else { 4 };
+ 
+     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+     write!(out, "P6\n{width} {height}\n255\n")?;
+@@ -150,15 +153,17 @@ fn write_ppm(
+     for y in 0..height as usize {
+         row.clear();
+         for x in 0..width as usize {
+-            let at = (y * width as usize + x) * 4;
+-            let Some(quad) = pixels.get(at..at + 4) else {
++            let at = (y * width as usize + x) * stride;
++            let Some(quad) = pixels.get(at..at + stride) else {
+                 continue;
+             };
+             let (r, g, b) = match format {
++                // Sixteen bits a channel, red first; the high byte of each.
++                Fourcc::ABGR16161616 | Fourcc::XBGR16161616 => (quad[1], quad[3], quad[5]),
+                 // Ten bits a channel in one little-endian word, red lowest.
+                 // Shifted down rather than scaled: this is a diagnostic and the
+                 // two low bits do not decide whether the import worked.
+-                DrmFourcc::Abgr2101010 | DrmFourcc::Xbgr2101010 => {
++                Fourcc::ABGR2101010 | Fourcc::XBGR2101010 => {
+                     let word = u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]);
+                     (
+                         u8::try_from((word & 0x3ff) >> 2).unwrap_or(0),
+@@ -166,8 +171,17 @@ fn write_ppm(
+                         u8::try_from((word >> 20 & 0x3ff) >> 2).unwrap_or(0),
+                     )
+                 }
++                // The same word, blue lowest.
++                Fourcc::ARGB2101010 | Fourcc::XRGB2101010 => {
++                    let word = u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]);
++                    (
++                        u8::try_from((word >> 20 & 0x3ff) >> 2).unwrap_or(0),
++                        u8::try_from((word >> 10 & 0x3ff) >> 2).unwrap_or(0),
++                        u8::try_from((word & 0x3ff) >> 2).unwrap_or(0),
++                    )
++                }
+                 // Bytes in memory are blue, green, red, alpha.
+-                DrmFourcc::Argb8888 | DrmFourcc::Xrgb8888 => (quad[2], quad[1], quad[0]),
++                Fourcc::ARGB8888 | Fourcc::XRGB8888 => (quad[2], quad[1], quad[0]),
+                 // Bytes in memory are red, green, blue, alpha.
+                 _ => (quad[0], quad[1], quad[2]),
+             };
+diff --git a/crates/capture/src/convert.rs b/crates/capture/src/convert.rs
+index da1701d..e9b75ec 100644
+--- a/crates/capture/src/convert.rs
++++ b/crates/capture/src/convert.rs
+@@ -2089,10 +2089,18 @@ impl Converter {
+         };
+         // The capture was last written by the display, which is not this
+         // interface. Naming that as the previous owner is what makes its
+-        // contents legible.
++        // contents legible. **And naming a layout is what keeps them.** An
++        // undefined old layout says the contents may be thrown away, and a
++        // driver holding a compressed image does: it resets the compression
++        // metadata and the picture reads back black (measured on RADV, NAVI33,
++        // every compressed layout; the plain ones survive by luck).
+         let acquire = vk::ImageMemoryBarrier::default()
+             .dst_access_mask(vk::AccessFlags::SHADER_READ)
+-            .old_layout(vk::ImageLayout::UNDEFINED)
++            .old_layout(if source.foreign {
++                vk::ImageLayout::GENERAL
++            } else {
++                vk::ImageLayout::UNDEFINED
++            })
+             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+             .src_queue_family_index(if source.foreign {
+                 vk::QUEUE_FAMILY_FOREIGN_EXT
+diff --git a/crates/capture/src/gl.rs b/crates/capture/src/gl.rs
+index b819828..2859778 100644
+--- a/crates/capture/src/gl.rs
++++ b/crates/capture/src/gl.rs
+@@ -810,7 +810,7 @@ impl Device {
+             HEIGHT,
+             attrib(source.height),
+             LINUX_DRM_FOURCC,
+-            attrib(source.format as u32),
++            attrib(source.format.0),
+         ];
+         for (plane, names) in planes.iter().zip(PLANE_ATTRIBUTES) {
+             // **The modifier goes in as two halves, and both are given even
+diff --git a/crates/capture/src/scanout.rs b/crates/capture/src/scanout.rs
+index ab5aa01..fddc539 100644
+--- a/crates/capture/src/scanout.rs
++++ b/crates/capture/src/scanout.rs
+@@ -117,7 +117,7 @@ pub struct Framebuffer {
+     pub id: u32,
+     pub width: u32,
+     pub height: u32,
+-    pub format: DrmFourcc,
++    pub format: Fourcc,
+     /// **Read from the kernel on every scan, never cached.** The compositor
+     /// picks both this and the format, and they change whenever a fullscreen
+     /// surface takes the display over -- several times a minute in ordinary
+@@ -137,6 +137,63 @@ impl Framebuffer {
+     }
+ }
+ 
++/// A framebuffer's pixel format: the kernel's four-character code, as it is.
++///
++/// **Ours rather than the binding's enum.** That enum names only the formats
++/// its crate knew of when it was published, and it has none of the sixteen-bit
++/// integer ones, which KWin scans out whenever "Prefer color accuracy" is set.
++/// Reading such a framebuffer through the enum failed outright, the walk saw
++/// no lit display, and a guest was told the host sent no video. Carrying the
++/// raw code leaves what can be imported to the importer, which says so by name.
++#[derive(Clone, Copy, PartialEq, Eq, Hash)]
++pub struct Fourcc(pub u32);
++
++impl Fourcc {
++    pub const ABGR8888: Self = Self::of(*b"AB24");
++    pub const XBGR8888: Self = Self::of(*b"XB24");
++    pub const ARGB8888: Self = Self::of(*b"AR24");
++    pub const XRGB8888: Self = Self::of(*b"XR24");
++    pub const ABGR2101010: Self = Self::of(*b"AB30");
++    pub const XBGR2101010: Self = Self::of(*b"XB30");
++    pub const ARGB2101010: Self = Self::of(*b"AR30");
++    pub const XRGB2101010: Self = Self::of(*b"XR30");
++    pub const ABGR16161616: Self = Self::of(*b"AB48");
++    pub const XBGR16161616: Self = Self::of(*b"XB48");
++    pub const ABGR16161616F: Self = Self::of(*b"AB4H");
++    pub const XBGR16161616F: Self = Self::of(*b"XB4H");
++    pub const R8: Self = Self::of(*b"R8  ");
++
++    /// The code for four characters, first character in the lowest byte, which
++    /// is how the kernel's own header builds them.
++    pub const fn of(code: [u8; 4]) -> Self {
++        Self(u32::from_le_bytes(code))
++    }
++}
++
++impl From<DrmFourcc> for Fourcc {
++    fn from(format: DrmFourcc) -> Self {
++        Self(format as u32)
++    }
++}
++
++impl core::fmt::Display for Fourcc {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        let bytes = self.0.to_le_bytes();
++        if bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
++            let text: String = bytes.iter().map(|b| char::from(*b)).collect();
++            write!(f, "{}", text.trim_end())
++        } else {
++            write!(f, "{:#010x}", self.0)
++        }
++    }
++}
++
++impl core::fmt::Debug for Fourcc {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        write!(f, "Fourcc({self})")
++    }
++}
++
+ /// The pointer as the display is drawing it.
+ ///
+ /// **This is not the pointer's requested visibility.** It says whether
+@@ -626,33 +683,28 @@ impl Card {
+ 
+     /// Describe one framebuffer.
+     fn framebuffer(&self, handle: drm::control::framebuffer::Handle) -> Result<Framebuffer, Error> {
+-        let info = self
+-            .get_planar_framebuffer(handle)
+-            .map_err(|error| match error {
+-                drm::control::GetPlanarFramebufferError::Io(error) => device_error(&error),
+-                drm::control::GetPlanarFramebufferError::UnrecognizedFourcc(fourcc) => {
+-                    Error::UnknownFormat(fourcc.0)
+-                }
+-            })?;
++        // **Asked of the kernel directly rather than through the binding's
++        // wrapper**, which refuses any format its enum has no name for (see
++        // `Fourcc`). The fields are the same ones the wrapper would have read.
++        let info = drm_ffi::mode::get_framebuffer2(self.as_fd(), u32::from(handle))
++            .map_err(|error| device_error(&error))?;
+ 
+-        let handles = info.buffers();
+-        let pitches = info.pitches();
+-        let offsets = info.offsets();
+         let buffers = core::array::from_fn(|at| {
+-            handles.get(at).copied().flatten().map(|handle| Buffer {
+-                handle,
+-                pitch: pitches.get(at).copied().unwrap_or(0),
+-                offset: offsets.get(at).copied().unwrap_or(0),
++            core::num::NonZeroU32::new(info.handles[at]).map(|raw| Buffer {
++                handle: drm::buffer::Handle::from(raw),
++                pitch: info.pitches[at],
++                offset: info.offsets[at],
+             })
+         });
++        let modifier = (info.flags & drm_ffi::DRM_MODE_FB_MODIFIERS != 0)
++            .then(|| DrmModifier::from(info.modifier[0]));
+ 
+-        let (width, height) = info.size();
+         Ok(Framebuffer {
+             id: u32::from(handle),
+-            width,
+-            height,
+-            format: info.pixel_format(),
+-            modifier: info.modifier(),
++            width: info.width,
++            height: info.height,
++            format: Fourcc(info.pixel_format),
++            modifier,
+             buffers,
+         })
+     }
+@@ -935,10 +987,29 @@ mod tests {
+             id: 1,
+             width: 2560,
+             height: 1440,
+-            format: DrmFourcc::Abgr2101010,
++            format: Fourcc::ABGR2101010,
+             modifier: Some(DrmModifier::Linear),
+             buffers: [None, None, None, None],
+         };
+         assert_eq!(fb.planes().count(), 0);
+     }
++
++    /// The code is the kernel's, built the way its header builds it, and it
++    /// prints as the four characters a person would look up.
++    #[test]
++    fn fourcc_is_the_kernels_code() {
++        assert_eq!(Fourcc::ABGR2101010, Fourcc::from(DrmFourcc::Abgr2101010));
++        assert_eq!(Fourcc::XRGB8888, Fourcc::from(DrmFourcc::Xrgb8888));
++        assert_eq!(Fourcc::R8, Fourcc::from(DrmFourcc::R8));
++        // The format KWin scans out for colour accuracy, which the binding's
++        // enum has no name for.
++        assert_eq!(Fourcc::ABGR16161616.0, 0x3834_4241);
++        assert_eq!(Fourcc::ABGR16161616.to_string(), "AB48");
++        assert_eq!(
++            Fourcc::ABGR16161616F,
++            Fourcc::from(DrmFourcc::Abgr16161616f)
++        );
++        assert_eq!(Fourcc::R8.to_string(), "R8");
++        assert_eq!(Fourcc(0x0102_0304).to_string(), "0x01020304");
++    }
+ }
+diff --git a/crates/capture/src/vulkan.rs b/crates/capture/src/vulkan.rs
+index 9d8687b..30cd49f 100644
+--- a/crates/capture/src/vulkan.rs
++++ b/crates/capture/src/vulkan.rs
+@@ -14,7 +14,8 @@ use std::os::fd::RawFd;
+ use std::path::Path;
+ 
+ use ash::vk;
+-use drm::buffer::DrmFourcc;
++
++use crate::scanout::Fourcc;
+ 
+ /// What went wrong.
+ ///
+@@ -37,7 +38,7 @@ pub enum Error {
+     /// The device exposes no queue that can run the conversion.
+     NoQueue,
+     /// The captured framebuffer is in a layout this interface has no name for.
+-    UnknownFormat,
++    UnknownFormat(Fourcc),
+     /// No memory type satisfies both the image and the imported descriptor.
+     NoMemoryType,
+     /// The device will export a picture in neither of the two ways a frame is
+@@ -73,7 +74,9 @@ impl core::fmt::Display for Error {
+             Self::NoDeviceForNode => f.write_str("no device reports driving that display node"),
+             Self::Unsupported(what) => write!(f, "the display's device does not support {what}"),
+             Self::NoQueue => f.write_str("the display's device exposes no usable queue"),
+-            Self::UnknownFormat => f.write_str("captured pixel layout has no equivalent here"),
++            Self::UnknownFormat(fourcc) => {
++                write!(f, "captured pixel layout {fourcc} has no equivalent here")
++            }
+             Self::NoMemoryType => f.write_str("no memory type suits both image and descriptor"),
+             Self::NoExport => f.write_str("the device exports a picture in neither way"),
+             Self::BadShader => f.write_str("the committed conversion shader is unusable"),
+@@ -611,21 +614,40 @@ impl Drop for DeviceInner {
+ /// name reads one way round is often stored the other way, and getting it wrong
+ /// produces a picture with red and blue exchanged that looks close enough to be
+ /// missed on a desktop and obvious on a face.
+-fn pixel_format(fourcc: DrmFourcc) -> Option<vk::Format> {
++fn pixel_format(fourcc: Fourcc) -> Option<vk::Format> {
+     Some(match fourcc {
+         // Bytes in memory are R, G, B, A.
+-        DrmFourcc::Abgr8888 => vk::Format::R8G8B8A8_UNORM,
+-        DrmFourcc::Xbgr8888 => vk::Format::R8G8B8A8_UNORM,
++        Fourcc::ABGR8888 | Fourcc::XBGR8888 => vk::Format::R8G8B8A8_UNORM,
+         // Bytes in memory are B, G, R, A. This is the pointer's format.
+-        DrmFourcc::Argb8888 => vk::Format::B8G8R8A8_UNORM,
+-        DrmFourcc::Xrgb8888 => vk::Format::B8G8R8A8_UNORM,
++        Fourcc::ARGB8888 | Fourcc::XRGB8888 => vk::Format::B8G8R8A8_UNORM,
+         // One packed word, alpha in the top two bits then blue, green, red.
+-        DrmFourcc::Abgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
+-        DrmFourcc::Xbgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
++        Fourcc::ABGR2101010 | Fourcc::XBGR2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
++        // The same word with red and blue exchanged: blue lowest. This is what
++        // GNOME scans out on a ten-bit-capable panel.
++        Fourcc::ARGB2101010 | Fourcc::XRGB2101010 => vk::Format::A2R10G10B10_UNORM_PACK32,
++        // Sixteen-bit words in memory as R, G, B, A. This is what KWin scans out
++        // with "Prefer color accuracy" set (measured on Plasma 6.8.3, RADV). The
++        // shader samples it as normalised values like every other layout here,
++        // so nothing past the import knows the difference. The order with red
++        // and blue exchanged has no layout of its own in this interface and is
++        // left unnamed until a desktop is seen scanning it out.
++        Fourcc::ABGR16161616 | Fourcc::XBGR16161616 => vk::Format::R16G16B16A16_UNORM,
++        // The same order as half floats, the other sixteen-bit layout a
++        // compositor can draw into. Zero to one is the same range; anything
++        // brighter is clamped where the planes are stored.
++        Fourcc::ABGR16161616F | Fourcc::XBGR16161616F => vk::Format::R16G16B16A16_SFLOAT,
+         _ => return None,
+     })
+ }
+ 
++/// How many bytes one pixel of an imported layout takes.
++pub fn bytes_per_pixel(format: vk::Format) -> u32 {
++    match format {
++        vk::Format::R16G16B16A16_UNORM | vk::Format::R16G16B16A16_SFLOAT => 8,
++        _ => 4,
++    }
++}
++
+ /// A captured framebuffer, imported without a copy.
+ ///
+ /// Holds the memory it was imported into, so dropping it releases both.
+@@ -667,7 +689,7 @@ impl Device {
+     /// both drivers here scan out of something tiled or compressed, and a
+     /// buffer read as though it were plain rows is garbage.
+     pub fn import(&self, source: &Imports<'_>) -> Result<Imported, Error> {
+-        let format = pixel_format(source.format).ok_or(Error::UnknownFormat)?;
++        let format = pixel_format(source.format).ok_or(Error::UnknownFormat(source.format))?;
+ 
+         let layouts: Vec<vk::SubresourceLayout> = source
+             .planes
+@@ -802,10 +824,12 @@ impl Device {
+     /// reversed -- still succeeds at every call, and the only thing that says
+     /// so is the picture.
+     ///
+-    /// Returns tightly packed rows, four bytes per pixel, in the imported
+-    /// format's own channel order.
++    /// Returns tightly packed rows in the imported format's own channel
++    /// order: eight bytes per pixel for a sixteen-bit layout, four otherwise.
+     pub fn read_back(&self, imported: &Imported) -> Result<Vec<u8>, Error> {
+-        let bytes = u64::from(imported.width) * u64::from(imported.height) * 4;
++        let bytes = u64::from(imported.width)
++            * u64::from(imported.height)
++            * u64::from(bytes_per_pixel(imported.format));
+ 
+         let buffer_info = vk::BufferCreateInfo::default()
+             .size(bytes)
+@@ -916,11 +940,12 @@ impl Device {
+         // **The image was last written by the display, which is not this
+         // interface at all.** Naming that as the previous owner is what makes
+         // the contents legible; claiming it was ours lets a driver assume a
+-        // layout it never had.
++        // layout it never had. The old layout is named for the same reason:
++        // an undefined one lets a driver discard a compressed picture.
+         let acquire = vk::ImageMemoryBarrier::default()
+             .src_access_mask(vk::AccessFlags::empty())
+             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+-            .old_layout(vk::ImageLayout::UNDEFINED)
++            .old_layout(vk::ImageLayout::GENERAL)
+             .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+             .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+             .dst_queue_family_index(self.queue_family)
+@@ -1004,7 +1029,7 @@ impl Device {
+ pub struct Imports<'a> {
+     pub width: u32,
+     pub height: u32,
+-    pub format: DrmFourcc,
++    pub format: Fourcc,
+     pub modifier: u64,
+     pub fd: RawFd,
+     pub planes: &'a [PlaneLayout],
+@@ -1260,22 +1285,35 @@ mod tests {
+     /// rather than four bytes, so both names describe the same bit positions.
+     #[test]
+     fn channel_order_is_by_byte_not_by_name() {
+-        use drm::buffer::DrmFourcc;
++        use crate::scanout::Fourcc;
+ 
+         assert_eq!(
+-            super::pixel_format(DrmFourcc::Abgr8888),
++            super::pixel_format(Fourcc::ABGR8888),
+             Some(vk::Format::R8G8B8A8_UNORM)
+         );
+         assert_eq!(
+-            super::pixel_format(DrmFourcc::Argb8888),
++            super::pixel_format(Fourcc::ARGB8888),
+             Some(vk::Format::B8G8R8A8_UNORM)
+         );
+         assert_eq!(
+-            super::pixel_format(DrmFourcc::Abgr2101010),
++            super::pixel_format(Fourcc::ABGR2101010),
+             Some(vk::Format::A2B10G10R10_UNORM_PACK32)
+         );
++        assert_eq!(
++            super::pixel_format(Fourcc::XRGB2101010),
++            Some(vk::Format::A2R10G10B10_UNORM_PACK32)
++        );
++        assert_eq!(
++            super::pixel_format(Fourcc::ABGR16161616),
++            Some(vk::Format::R16G16B16A16_UNORM)
++        );
++        assert_eq!(
++            super::pixel_format(Fourcc::XBGR16161616F),
++            Some(vk::Format::R16G16B16A16_SFLOAT)
++        );
+         // Something nothing here scans out has no import rather than a guess.
+-        assert_eq!(super::pixel_format(DrmFourcc::Yuyv), None);
++        assert_eq!(super::pixel_format(Fourcc::of(*b"YUYV")), None);
++        assert_eq!(super::pixel_format(Fourcc::of(*b"AR48")), None);
+     }
+ 
+     /// The node numbers have to come out of the encoding the kernel uses, which
 diff --git a/crates/daemon/src/channel.rs b/crates/daemon/src/channel.rs
 index d4d006b..e6d362a 100644
 --- a/crates/daemon/src/channel.rs
@@ -634,6 +1136,88 @@ index d4d006b..e6d362a 100644
  }
  
  pub(crate) fn clipboard_sender(peer: Peer) -> bool {
+diff --git a/crates/host/src/display.rs b/crates/host/src/display.rs
+index a9e048b..c4b8fe9 100644
+--- a/crates/host/src/display.rs
++++ b/crates/host/src/display.rs
+@@ -115,6 +115,15 @@ fn identity(node: &std::path::Path, connector: &str) -> String {
+     format!("{device}:{connector}")
+ }
+ 
++/// The last reason a lit display could not be read, so `walk` says it once
++/// rather than at the rate it is asked.
++fn reported() -> std::sync::MutexGuard<'static, Option<scanout::Error>> {
++    static REPORTED: std::sync::Mutex<Option<scanout::Error>> = std::sync::Mutex::new(None);
++    REPORTED
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
+ /// Split an identity back into the device and the connector.
+ ///
+ /// **The device half is optional.** A bare connector name selects it on
+@@ -613,7 +622,7 @@ impl Pipeline {
+ struct Shape {
+     width: u32,
+     height: u32,
+-    format: drm::buffer::DrmFourcc,
++    format: scanout::Fourcc,
+     modifier: u64,
+ }
+ 
+@@ -1195,6 +1204,7 @@ impl Display {
+     /// Open the first device that is lighting the output asked for.
+     fn walk(wanted: Option<&str>) -> Result<(std::path::PathBuf, Card, scanout::Layout), Error> {
+         let mut last = scanout::Error::NoScanout;
++        let mut failed_on = None;
+         for index in 0..NODES {
+             let node = std::path::PathBuf::from(format!("/dev/dri/card{index}"));
+             if !node.exists() {
+@@ -1221,15 +1231,39 @@ impl Display {
+                         layout.connector.as_deref().unwrap_or("an unnamed output"),
+                         node.display()
+                     );
++                    *reported() = None;
+                     return Ok((node, card, layout));
+                 }
+-                Err(error) => last = error,
++                // **A reason beats "nothing is lit".** A later card driving
++                // nothing used to overwrite the error of the one that is lit,
++                // and the caller was told only that there was no display.
++                Err(scanout::Error::NoScanout) => {}
++                Err(error) => {
++                    last = error;
++                    failed_on = Some(node);
++                }
+             }
+         }
+-        // **Refused rather than fallen back on.** Capturing a different screen
+-        // from the one asked for looks like the selection working, and the
+-        // person who asked is the one least able to see that it did not.
+-        if let Some(wanted) = wanted {
++        // **Said, and said once.** A display that is lit and cannot be read
++        // looked exactly like no display at all: the walk swallowed the reason
++        // and the host waited for one forever (measured: KWin scanning out a
++        // format nothing here had a name for). This runs at the wait's rate,
++        // so the reason is logged when it changes rather than every time.
++        if let Some(node) = failed_on {
++            let mut reported = reported();
++            if *reported != Some(last) {
++                *reported = Some(last);
++                lowlat_common::log_warn!(
++                    "display: {} is lit and cannot be read, {last}",
++                    node.display()
++                );
++            }
++        } else if let Some(wanted) = wanted {
++            // **Refused rather than fallen back on.** Capturing a different
++            // screen from the one asked for looks like the selection working,
++            // and the person who asked is the one least able to see that it
++            // did not. Only where nothing failed: an output that is lit and
++            // unreadable was named above, and is not dark.
+             lowlat_common::log_warn!("display: no output named {wanted} is lit");
+         }
+         Err(Error::Capture(last))
 diff --git a/packaging/openparsec/openparsec-apply b/packaging/openparsec/openparsec-apply
 index 5a69a6b..55196d2 100755
 --- a/packaging/openparsec/openparsec-apply
