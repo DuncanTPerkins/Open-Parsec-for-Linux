@@ -1,3 +1,9 @@
+# Arch package 0.2.0-7 — 2026-12-28
+
+- The panel can update Open Parsec from its GitHub releases: Settings → Updates. It checks only when asked, verifies the package's checksum, name and version, installs it with pacman and restarts the services. It always asks for a password.
+- The panel says when Wi-Fi power saving is on, which can freeze the stream for a moment, and can turn it off for every Wi-Fi network. This needs NetworkManager.
+- `iw` is a new dependency.
+
 # Arch package 0.2.0-6 — 2026-12-28
 
 - NVIDIA: limit the encoder to one reference picture, to address smeared, broken H.265 video seen on the first NVIDIA test. Not confirmed on NVIDIA hardware yet. AMD and Intel are unchanged.

@@ -37,13 +37,17 @@ open-parsec doctor
 
 Before sharing any output, remove tokens, account details, hostnames, IP addresses and personal paths. Never share `/etc/openparsec/session.env`.
 
+If the stream freezes for a moment again and again on Wi-Fi, power saving may be the cause. The panel says when it is on and can turn it off in Settings, for every Wi-Fi network on the PC. This needs NetworkManager and writes `/etc/NetworkManager/conf.d/wifi-powersave-off.conf`.
+
 If your sign-in expired, run `sudo open-parsec-login --install`. Closing the panel does not stop hosting, because the service runs separately.
 
 The official Parsec client for Linux can fail to decode with FFmpeg 8; see [client compatibility](CLIENT-COMPATIBILITY.md).
 
 ## Update
 
-Install the newer package from [Releases](https://github.com/Imdabossou/OpenParsec/releases) with `pacman -U`, or pull and run `makepkg -si` again in `arch/`. Then restart both services, which disconnects clients:
+In the panel, open Settings → Updates and choose **Check for updates**. It installs the newest package from GitHub and restarts the services, which disconnects clients. It always asks for your password. Packages are checked against GitHub's checksum but are not signed. What pacman said is in `/var/log/open-parsec-update.log`.
+
+This needs 0.2.0-7 or newer. By hand, install the newer package from [Releases](https://github.com/Imdabossou/OpenParsec/releases) with `pacman -U`, or pull and run `makepkg -si` again in `arch/`. Then restart both services, which disconnects clients:
 
 ```sh
 sudo systemctl restart open-parsecd.service

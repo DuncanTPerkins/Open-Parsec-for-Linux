@@ -2,16 +2,17 @@
 # bundled there are deleted before anything is compiled.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=6
+pkgrel=7
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/Imdabossou/OpenParsec'
 license=('MIT' 'GPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libayatana-appindicator' 'libglvnd'
+depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'libayatana-appindicator' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
 makedepends=('cargo' 'glslang' 'spirv-tools')
 optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
             'libkscreen: display modes on Plasma'
+            'networkmanager: turn off Wi-Fi power saving in the panel'
             'vulkan-radeon: AMD capture conversion'
             'vulkan-intel: Intel capture conversion'
             'intel-media-driver: hardware encoding on Intel'
@@ -26,7 +27,7 @@ source=("https://github.com/cottarts/Open-Parsec-for-Linux/raw/v$pkgver/$_archiv
         'arch.patch'
         'open-parsec-setup')
 sha256sums=('ff1bcdcaa74fe682e0c67c70173f47748ba77262b13f11465b244c120c2d707c'
-            '9d5969bd3b2224f6d3872967489a753c804589ea3b692a8de8e56104b89b181d'
+            '152fcaecb4cd410ab0465c4a8d69f0b456ec8c68bbd8bd55599369373c0c94ba'
             'e40f5e7decbdf5a1ad9801f46c71022fc30124e051bd4f4bc2c04c7186298c89')
 
 prepare() {
@@ -58,7 +59,7 @@ package() {
   local lib="$pkgdir/usr/lib/open-parsec" unit
 
   install -Dm755 -t "$lib/bin" target/release/open-parsecd target/release/open-parsec-probe
-  install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-apply
+  install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-{apply,system}
   install -Dm644 -t "$lib" scripts/setup-desktop.py packaging/openparsec/49-openparsec.rules
   install -Dm644 -t "$lib/apps/control" apps/control/{*.py,index.html,app.js,style.css}
   install -Dm644 -t "$lib/apps/control/assets" apps/control/assets/*

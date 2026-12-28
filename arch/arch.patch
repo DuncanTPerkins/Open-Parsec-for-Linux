@@ -62,10 +62,16 @@ index 666541f..52c8ae9 100755
              f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
              f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
 diff --git a/apps/control/desktop_app.py b/apps/control/desktop_app.py
-index 6d45554..63f3ba0 100644
+index 6d45554..d9be5db 100644
 --- a/apps/control/desktop_app.py
 +++ b/apps/control/desktop_app.py
-@@ -10,17 +10,21 @@ from i18n import _
+@@ -5,22 +5,26 @@ from pathlib import Path
+ import gi
+ gi.require_version('Gtk', '3.0')
+ from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
+-import control, displays, i18n
++import control, displays, i18n, system
+ from i18n import _
  from host_channel import Channel
  
  LOGO = Path(__file__).with_name('assets') / 'openparsec.png'
@@ -109,7 +115,32 @@ index 6d45554..63f3ba0 100644
  textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
  infobar revealer > box { background: #3a2a55; color: #ffffff; }
  '''
-@@ -122,7 +126,7 @@ class App(Gtk.Application):
+@@ -58,6 +62,15 @@ def background(argv, done, timeout=60):
+     threading.Thread(target=lambda: GLib.idle_add(done, *run(argv, timeout)), daemon=True).start()
+ 
+ 
++def later(work, done):
++    """Run a function off the UI thread and hand (result, error) back to it."""
++    def body():
++        try: result = (work(), None)
++        except (OSError, ValueError) as error: result = (None, error)
++        GLib.idle_add(lambda: done(*result) and False)
++    threading.Thread(target=body, daemon=True).start()
++
++
+ def fps_text(value):
+     return _('Native') if value == 0 else f'{value} FPS'
+ 
+@@ -115,14 +128,15 @@ class App(Gtk.Application):
+         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
+         self.state = {}; self.online = False; self.stats = {}
+         self.config = control.load(self.directory); self.applied = dict(self.config)
+-        self.loading = False; self.seen_state = False; self.connected = set(); self.guest_names = {}; self.guest_signature = None
++        self.loading = False; self.wifi_saving = None; self.wifi_loading = self.wifi_busy = self.update_busy = False; self.update_found = self.update_text = None
++        self.seen_state = False; self.connected = set(); self.guest_names = {}; self.guest_signature = None
+         self.background = '--background' in sys.argv
+         self.connect('activate', self.activate_ui)
+ 
      # ---------- window ----------
      def activate_ui(self, *_args):
          if hasattr(self, 'window'):
@@ -118,7 +149,7 @@ index 6d45554..63f3ba0 100644
          self.hold()
          kick = Gio.SimpleAction.new('kick', GLib.VariantType.new('i'))
          kick.connect('activate', lambda _a, ident: self.request({'kick': ident.get_int32()}))
-@@ -165,7 +169,7 @@ class App(Gtk.Application):
+@@ -165,7 +179,7 @@ class App(Gtk.Application):
          if not self.background:
              self.window.show_all()
          self.background = False
@@ -127,7 +158,7 @@ index 6d45554..63f3ba0 100644
  
      def page(self, title, key):
          scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-@@ -219,7 +223,9 @@ class App(Gtk.Application):
+@@ -219,7 +233,9 @@ class App(Gtk.Application):
          self.tell(_('Changes discarded.'))
  
      def apply(self, config=None):
@@ -138,7 +169,7 @@ index 6d45554..63f3ba0 100644
          try:
              config = control.save(self.directory, config)
          except (ValueError, OSError) as error:
-@@ -227,7 +233,7 @@ class App(Gtk.Application):
+@@ -227,7 +243,7 @@ class App(Gtk.Application):
          self.config = dict(config)
          if Path(HELPER).exists():
              self.tell(_('Applying settings and restarting the service…'))
@@ -147,7 +178,7 @@ index 6d45554..63f3ba0 100644
          else:
              source = self.directory / 'settings.env'
              self.terminal(['/bin/sh', '-c', f"sudo install -m 600 '{source}' /etc/openparsec/settings.env && sudo systemctl restart {UNIT}"])
-@@ -243,18 +249,21 @@ class App(Gtk.Application):
+@@ -243,18 +259,21 @@ class App(Gtk.Application):
  
      def service(self, verb):
          def done(code, output):
@@ -173,7 +204,16 @@ index 6d45554..63f3ba0 100644
          self.tell(_('Opened in a terminal: enter your password there.'))
  
      def request(self, message):
-@@ -298,12 +307,21 @@ class App(Gtk.Application):
+@@ -294,16 +313,30 @@ class App(Gtk.Application):
+             value = Gtk.Label(label='—', xalign=0); value.get_style_context().add_class('value')
+             caption = Gtk.Label(label=_(title), xalign=0); caption.get_style_context().add_class('dim')
+             grid.attach(value, i, 0, 1, 1); grid.attach(caption, i, 1, 1, 1); self.stat_values[key] = value
++        # Last on the page: it is filled in late and must not move anything.
++        self.wifi_notice = self.card(box, _('Wi-Fi power saving detected'))
++        self.text(self.wifi_notice, _('It can freeze the stream for a moment, again and again.'), 'warn')
++        self.button(self.wifi_notice, _('Turn off Wi-Fi power saving'), lambda: self.set_wifi_saving(False), 'primary').set_halign(Gtk.Align.START)
++        self.wifi_notice.show_all(); self.wifi_notice.set_no_show_all(True); self.wifi_notice.hide()
+         self.update_dashboard_screens()
  
      def read_monitors(self):
          try: return {m['connector']: m for m in displays.monitors()}
@@ -198,7 +238,15 @@ index 6d45554..63f3ba0 100644
              monitor = found.get(connector)
              labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
              labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
-@@ -330,7 +348,7 @@ class App(Gtk.Application):
+@@ -323,6 +356,7 @@ class App(Gtk.Application):
+     def watch_stats(self):
+         if hasattr(self, 'stats_reader'):
+             (self.stats_reader.active.set if self.window.get_visible() else self.stats_reader.active.clear)()
++        if self.window.get_visible(): self.read_wifi()
+ 
+     # ---------- screens ----------
+     def screens_page(self):
+@@ -330,7 +364,7 @@ class App(Gtk.Application):
          intro = Gtk.Box(spacing=12); box.pack_start(intro, False, False, 0)
          label = self.text(intro, _('Mode of each screen, and the FPS, bitrate and codec of each stream. A stream never goes above its screen’s refresh rate.'), 'dim')
          label.set_hexpand(True); label.set_halign(Gtk.Align.START)
@@ -207,7 +255,7 @@ index 6d45554..63f3ba0 100644
          self.screens_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16); box.pack_start(self.screens_box, False, False, 0)
          self.fill_screens()
  
-@@ -338,7 +356,7 @@ class App(Gtk.Application):
+@@ -338,7 +372,7 @@ class App(Gtk.Application):
          self.loading = True; self.clear(self.screens_box)
          found = self.read_monitors()
          customs = self.custom_modes()
@@ -216,7 +264,7 @@ index 6d45554..63f3ba0 100644
              monitor = found.get(connector)
              card = self.card(self.screens_box)
              head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
-@@ -350,6 +368,7 @@ class App(Gtk.Application):
+@@ -350,6 +384,7 @@ class App(Gtk.Application):
                  head.pack_end(switch, False, False, 0); head.pack_end(Gtk.Label(label=_('Stream this screen')), False, False, 0)
              grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
              line = 0
@@ -224,7 +272,7 @@ index 6d45554..63f3ba0 100644
              if monitor:
                  modes = Gtk.Box(spacing=8)
                  combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
-@@ -382,10 +401,42 @@ class App(Gtk.Application):
+@@ -382,10 +417,42 @@ class App(Gtk.Application):
              hint = _('Falls back to H.264 if the Parsec client cannot decode HEVC.') if codec_key == 'codec' else \
                  _('Falls back to H.264 if the Parsec client does not offer HEVC for this screen. Experimental.')
              self.row(grid, line, _('Codec'), codec, hint); line += 2
@@ -268,7 +316,7 @@ index 6d45554..63f3ba0 100644
      # ---------- custom resolutions ----------
      def custom_file(self): return self.directory / 'custom-modes.json'
  
-@@ -455,7 +506,7 @@ class App(Gtk.Application):
+@@ -455,7 +522,7 @@ class App(Gtk.Application):
                  self.tell(_('The screen refused: {}').format(last_line(output))); return
              data = self.custom_modes(); data[connector] = saved; self.save_custom_modes(data)
              GLib.timeout_add(2000, lambda: self.after_custom(connector, trying) or False)
@@ -277,7 +325,7 @@ index 6d45554..63f3ba0 100644
  
      def after_custom(self, connector, trying):
          self.fill_screens()
-@@ -465,7 +516,7 @@ class App(Gtk.Application):
+@@ -465,7 +532,7 @@ class App(Gtk.Application):
          match = monitor and next((m for m in monitor['modes'] if m['width'] == width and m['height'] == height
                                    and abs(m['refresh'] - hz) < 0.6 and not m['vrr']), None)
          if not match:
@@ -286,7 +334,7 @@ index 6d45554..63f3ba0 100644
          self.tell(_('Mode {} added.').format(trying))
          self.change_mode(connector, match['id'])
  
-@@ -474,7 +525,7 @@ class App(Gtk.Application):
+@@ -474,7 +541,7 @@ class App(Gtk.Application):
          try:
              before = displays.snapshot()
              displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
@@ -295,7 +343,7 @@ index 6d45554..63f3ba0 100644
              self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
          self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
  
-@@ -497,7 +548,7 @@ class App(Gtk.Application):
+@@ -497,7 +564,7 @@ class App(Gtk.Application):
                  displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
              else:
                  displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
@@ -304,7 +352,7 @@ index 6d45554..63f3ba0 100644
              self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
          GLib.timeout_add(800, lambda: self.fill_screens() or False)
  
-@@ -553,7 +604,7 @@ class App(Gtk.Application):
+@@ -553,7 +620,7 @@ class App(Gtk.Application):
          profile = {k: self.config[k] for k in PROFILE_KEYS}
          if self.profile_modes.get_active():
              try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
@@ -313,7 +361,7 @@ index 6d45554..63f3ba0 100644
          data = self.custom_profiles(); data[name] = profile
          control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
          self.profile_name.set_text(''); self.fill_profiles(); self.tell(_('Profile “{}” saved.').format(name))
-@@ -574,7 +625,7 @@ class App(Gtk.Application):
+@@ -574,7 +641,7 @@ class App(Gtk.Application):
                  for connector, mode_id in modes.items():
                      displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
                  self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
@@ -322,7 +370,7 @@ index 6d45554..63f3ba0 100644
                  self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
          self.config = config; self.fill_screens(); self.apply()
          self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
-@@ -669,10 +720,13 @@ class App(Gtk.Application):
+@@ -669,10 +736,27 @@ class App(Gtk.Application):
          self.row(grid, 1, _('Allow Parsec guests'), guests)
  
          clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
@@ -337,10 +385,24 @@ index 6d45554..63f3ba0 100644
 +            switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
 +            line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
 +            clip.pack_start(line, False, False, 0)
++
++        self.wifi_card = self.card(self.settings_box, _('Wi-Fi power saving'), _('Power saving can freeze the stream for a moment, again and again. Turning it off covers every Wi-Fi network on this PC and lasts after a restart. A laptop uses a little more battery.'))
++        line = Gtk.Box(spacing=12); self.wifi_card.pack_start(line, False, False, 0)
++        line.pack_start(Gtk.Label(label=_('Keep Wi-Fi power saving off')), False, False, 0)
++        self.wifi_switch = Gtk.Switch(); line.pack_start(self.wifi_switch, False, False, 0)
++        self.wifi_state = Gtk.Label(xalign=0); line.pack_start(self.wifi_state, False, False, 0)
++        self.wifi_switch.connect('notify::active', lambda s, _p: self.wifi_loading or self.set_wifi_saving(not s.get_active()))
++        self.show_wifi(self.wifi_saving, None)
++
++        update = self.card(self.settings_box, _('Updates'), _('From this project’s GitHub releases, test versions included. Installing one asks for your password and disconnects the current session.'))
++        line = Gtk.Box(spacing=12); update.pack_start(line, False, False, 0)
++        self.update_button = Gtk.Button(); self.update_button.connect('clicked', lambda *_a: self.update_clicked()); line.pack_start(self.update_button, False, False, 0)
++        self.update_state = Gtk.Label(xalign=0); line.pack_start(self.update_state, False, False, 0)
++        self.show_update(self.update_text, self.update_busy)
  
          account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
          line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
-@@ -680,7 +734,9 @@ class App(Gtk.Application):
+@@ -680,7 +764,9 @@ class App(Gtk.Application):
          self.button(line, _('Open the Parsec client'), self.open_parsec)
  
          rights = self.card(self.settings_box, _('Password-free actions'))
@@ -351,6 +413,76 @@ index 6d45554..63f3ba0 100644
              self.text(rights, _('Active: settings, service and custom resolutions work without a password.'), 'ok')
          else:
              self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
+@@ -688,9 +774,68 @@ class App(Gtk.Application):
+ 
+     def switch_language(self, code):
+         if self.loading or not code or code == i18n.LANGUAGE: return
+-        i18n.save_language(code)
++        i18n.save_language(code); self.reopen()
++
++    def reopen(self):
+         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+ 
++    # ---------- Wi-Fi power saving ----------
++    def read_wifi(self): later(system.wifi_power_saving, self.show_wifi)
++
++    def show_wifi(self, saving, _error):
++        self.wifi_saving = saving; self.wifi_loading = True
++        self.wifi_switch.set_active(saving is False); self.wifi_loading = False
++        self.wifi_switch.set_sensitive(saving is not None and system.HELPER.exists() and not self.wifi_busy)
++        self.wifi_state.set_text({True: _('Power saving is on'), False: _('Power saving is off'), None: _('Not on Wi-Fi')}[saving])
++        style = self.wifi_state.get_style_context()
++        for name, wanted in (('warn', saving is True), ('ok', saving is False), ('dim', saving is None)):
++            (style.add_class if wanted else style.remove_class)(name)
++        self.wifi_notice.set_visible(saving is True and system.HELPER.exists())
++
++    def set_wifi_saving(self, saving):
++        if self.wifi_busy: return
++        def done(code, output):
++            self.wifi_busy = False; self.read_wifi()
++            if code != 0: self.tell(_('Wi-Fi power saving not changed: {}').format(last_line(output)))
++            else: self.tell(_('Wi-Fi power saving is on again.') if saving else _('Wi-Fi power saving is off, now and after a restart.'))
++        self.wifi_busy = True; self.wifi_switch.set_sensitive(False)
++        background(['pkexec', str(system.HELPER), 'wifi-power-save', 'on' if saving else 'off'], done, PASSWORD_WAIT)
++
++    # ---------- updates ----------
++    def show_update(self, text=None, busy=False):
++        """One button in one place: it checks, then installs what was found."""
++        self.update_text = text; self.update_busy = busy; version = system.installed()
++        self.update_button.set_label(_('Install {}').format(self.update_found) if self.update_found else _('Check for updates'))
++        self.update_button.set_sensitive(bool(version) and system.HELPER.exists() and not busy)
++        self.update_state.set_text(text or (_('Installed: {}').format(version) if version else _('Only for the Arch package.')))
++
++    def update_clicked(self):
++        if self.update_busy: return
++        if self.update_found: self.install_update(self.update_found); return
++        def done(found, error):
++            self.update_found = found
++            self.show_update(_('Could not check: {}').format(error) if error else
++                             _('Installed: {}').format(system.installed()) + ('' if found else '  ·  ' + _('up to date')))
++        self.show_update(_('Checking…'), True); later(system.latest, done)
++
++    def install_update(self, version):
++        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.QUESTION,
++                                   buttons=Gtk.ButtonsType.NONE, text=_('Install Open Parsec {}?').format(version))
++        dialog.format_secondary_text(_('The service restarts and anyone connected is disconnected. If you are connected through Parsec yourself, reconnect after a moment.'))
++        dialog.add_buttons(_('Cancel'), Gtk.ResponseType.CANCEL, _('Install'), Gtk.ResponseType.OK)
++        answer = dialog.run(); dialog.destroy()
++        if answer != Gtk.ResponseType.OK: return
++        def done(code, output):
++            # Failed after installing, too, leaves new files under this window.
++            if system.installed() != version:
++                self.show_update(); self.tell(_('Not updated: {}').format(last_line(output))); return
++            run(['systemctl', '--user', 'daemon-reload'], 20)
++            run(['systemctl', '--user', 'try-restart', 'open-parsec-session.service', 'openparsec-clipboard.service'], 30)
++            if code == 0: self.reopen()
++            self.update_found = None; self.show_update(); self.tell(last_line(output))
++        self.show_update(_('Downloading and installing…'), True)
++        background(['pkexec', str(system.HELPER), 'update', version], done, None)
++
+     def clipboard_enabled(self):
+         return run(['systemctl', '--user', 'is-enabled', '--quiet', 'openparsec-clipboard.service'], 4)[0] == 0
+ 
 diff --git a/apps/control/displays.py b/apps/control/displays.py
 index aa36797..c50a621 100644
 --- a/apps/control/displays.py
@@ -594,7 +726,7 @@ index 0000000..8cb800f
 +    config[connector]['mode'] = ident
 +    return config
 diff --git a/apps/control/i18n.py b/apps/control/i18n.py
-index cd65918..fa4161b 100644
+index cd65918..e4d6869 100644
 --- a/apps/control/i18n.py
 +++ b/apps/control/i18n.py
 @@ -64,6 +64,12 @@ FRENCH = {
@@ -621,6 +753,34 @@ index cd65918..fa4161b 100644
      'At most 6 custom resolutions per screen.': 'Au plus 6 résolutions personnalisées par écran.',
      'Mode refused: {}': 'Mode refusé : {}',
      'Keep this display mode?': 'Garder ce mode d’affichage ?',
+@@ -162,6 +168,27 @@ FRENCH = {
+         'Inactif : chaque action ouvre un terminal pour ton mot de passe. Une installation unique règle ça.',
+     'Install (once)': 'Installer (une seule fois)',
+     'Language': 'Langue', 'The window restarts in the chosen language.': 'La fenêtre redémarre dans la langue choisie.',
++    # Wi-Fi power saving
++    'Wi-Fi power saving detected': 'Économie d’énergie du Wi-Fi détectée', 'Wi-Fi power saving': 'Économie d’énergie du Wi-Fi',
++    'It can freeze the stream for a moment, again and again.': 'Elle peut figer le flux un instant, à répétition.',
++    'Turn off Wi-Fi power saving': 'Désactiver l’économie d’énergie du Wi-Fi',
++    'Power saving can freeze the stream for a moment, again and again. Turning it off covers every Wi-Fi network on this PC and lasts after a restart. A laptop uses a little more battery.':
++        'L’économie d’énergie peut figer le flux un instant, à répétition. La désactivation vaut pour tous les réseaux Wi-Fi de ce PC et reste après un redémarrage. Un portable consomme un peu plus de batterie.',
++    'Keep Wi-Fi power saving off': 'Garder l’économie d’énergie désactivée',
++    'Power saving is on': 'Économie d’énergie activée', 'Power saving is off': 'Économie d’énergie désactivée', 'Not on Wi-Fi': 'Pas en Wi-Fi',
++    'Wi-Fi power saving not changed: {}': 'Économie d’énergie du Wi-Fi non modifiée : {}',
++    'Wi-Fi power saving is on again.': 'L’économie d’énergie du Wi-Fi est réactivée.',
++    'Wi-Fi power saving is off, now and after a restart.': 'L’économie d’énergie du Wi-Fi est désactivée, maintenant et après un redémarrage.',
++    # updates
++    'Updates': 'Mises à jour',
++    'From this project’s GitHub releases, test versions included. Installing one asks for your password and disconnects the current session.':
++        'Depuis les versions GitHub de ce projet, versions de test comprises. L’installation demande ton mot de passe et déconnecte la session en cours.',
++    'Check for updates': 'Rechercher une mise à jour', 'Install {}': 'Installer {}', 'Install': 'Installer', 'Installed: {}': 'Installée : {}',
++    'Only for the Arch package.': 'Seulement pour le paquet Arch.', 'Checking…': 'Recherche…', 'up to date': 'à jour',
++    'Could not check: {}': 'Recherche impossible : {}', 'Install Open Parsec {}?': 'Installer Open Parsec {} ?',
++    'The service restarts and anyone connected is disconnected. If you are connected through Parsec yourself, reconnect after a moment.':
++        'Le service redémarre et toute personne connectée est déconnectée. Si tu es toi-même connecté via Parsec, reconnecte-toi après un instant.',
++    'Not updated: {}': 'Mise à jour non effectuée : {}', 'Downloading and installing…': 'Téléchargement et installation…',
+     # tray
+     'Show Open Parsec': 'Afficher Open Parsec', 'Quit': 'Quitter',
+     'Start the service': 'Démarrer le service', 'Stop the service': 'Arrêter le service',
 diff --git a/apps/control/index.html b/apps/control/index.html
 index 582f8a4..7717d16 100644
 --- a/apps/control/index.html
@@ -628,6 +788,69 @@ index 582f8a4..7717d16 100644
 @@ -1 +1 @@
 -<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS<input name="fps" type="number" min="15" max="144"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
 +<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="vaapi">VA-API (AMD, Intel)</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS (0: native)<input name="fps" type="number" min="0" max="240"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
+diff --git a/apps/control/system.py b/apps/control/system.py
+new file mode 100644
+index 0000000..9cdb2c1
+--- /dev/null
++++ b/apps/control/system.py
+@@ -0,0 +1,57 @@
++"""What the panel reads for the Wi-Fi and update cards. Changes go through openparsec-system."""
++import json, re, subprocess, urllib.request
++from pathlib import Path
++
++HELPER = Path('/usr/lib/open-parsec/openparsec-system')
++NET = Path('/sys/class/net')
++RELEASES = 'https://api.github.com/repos/Imdabossou/OpenParsec/releases?per_page=30'
++TAG = re.compile(r'v(\d{1,4}(?:\.\d{1,4}){2}-\d{1,4})')
++
++
++def output(*argv):
++    try:
++        done = subprocess.run(argv, capture_output=True, text=True, timeout=8)
++    except (OSError, subprocess.TimeoutExpired):
++        return ''
++    return done.stdout.strip() if done.returncode == 0 else ''
++
++
++def wifi_power_saving():
++    """True or False for the Wi-Fi link in use, None without one or when it does not say."""
++    states = set()
++    for path in NET.glob('*'):
++        try:
++            if (path / 'wireless').is_dir() and (path / 'operstate').read_text().strip() == 'up':
++                states.add(output('iw', 'dev', path.name, 'get', 'power_save').rpartition(' ')[2])
++        except OSError:
++            continue
++    return True if 'on' in states else False if 'off' in states else None
++
++
++def installed():
++    """The package's version, empty when pacman did not install it."""
++    return output('pacman', '-Q', 'open-parsec').rpartition(' ')[2]
++
++
++def versions(releases):
++    """Versions that can be installed: published, with a package and its checksum."""
++    for release in releases:
++        match = TAG.fullmatch(release.get('tag_name') or '')
++        name = match and f'open-parsec-{match[1]}-x86_64.pkg.tar.zst'
++        if match and not release.get('draft') and any(
++                asset.get('name') == name and asset.get('digest') for asset in release.get('assets', [])):
++            yield match[1]
++
++
++def latest():
++    """The newest version on GitHub that is newer than this one, or None."""
++    request = urllib.request.Request(RELEASES, headers={'User-Agent': 'open-parsec'})
++    with urllib.request.urlopen(request, timeout=15) as reply:
++        found = list(versions(json.load(reply)))
++    if not found:
++        raise ValueError('no packages found')
++    best = installed()
++    for version in found:
++        if int(output('vercmp', version, best) or 0) > 0:
++            best = version
++    return best if best != installed() else None
 diff --git a/crates/capture/examples/convert-probe.rs b/crates/capture/examples/convert-probe.rs
 index 38cbd78..661b2b8 100644
 --- a/crates/capture/examples/convert-probe.rs
@@ -3049,8 +3272,150 @@ index 0000000..ce9f775
 +
 +[Install]
 +WantedBy=graphical-session.target
+diff --git a/packaging/openparsec/openparsec-system b/packaging/openparsec/openparsec-system
+new file mode 100755
+index 0000000..4e16fc5
+--- /dev/null
++++ b/packaging/openparsec/openparsec-system
+@@ -0,0 +1,136 @@
++#!/usr/bin/python3 -I
++"""Open Parsec: update the package and set Wi-Fi power saving, as root.
++
++Run through pkexec only, and apart from openparsec-apply on purpose: that one
++may be used without a password, and nothing here ever may. It takes a version
++or on/off from the caller and nothing else.
++"""
++import hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
++from pathlib import Path
++
++REPO = "Imdabossou/OpenParsec"
++PACKAGE = "open-parsec"
++UNIT = "open-parsecd.service"
++VERSION = re.compile(r"\d{1,4}(?:\.\d{1,4}){2}-\d{1,4}")
++LIMIT = 200 * 1024 * 1024
++LOG = "/var/log/open-parsec-update.log"
++NM_FILE = Path("/etc/NetworkManager/conf.d/wifi-powersave-off.conf")
++NM_TEXT = "[connection]\nwifi.powersave=2\n"
++NET = Path("/sys/class/net")
++
++
++def fail(message):
++    print("openparsec-system: " + message, file=sys.stderr)
++    sys.exit(2)
++
++
++def output(*argv):
++    done = subprocess.run(argv, capture_output=True, text=True)
++    return done.stdout.strip() if done.returncode == 0 else None
++
++
++# ---- Wi-Fi power saving ----
++
++def interfaces():
++    return sorted(p.name for p in NET.glob("*")
++                  if (p / "wireless").is_dir() and (p / "operstate").read_text().strip() == "up")
++
++
++def wifi(saving):
++    """Set the default for every Wi-Fi network, and the live link with it, so
++    nothing has to reconnect."""
++    if subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "NetworkManager.service"]).returncode != 0:
++        fail("NetworkManager is not running")
++    ours = NM_FILE.is_file() and NM_FILE.read_text().split() == NM_TEXT.split()
++    if NM_FILE.exists() and not ours:
++        fail(f"{NM_FILE} has other settings in it; change it by hand")
++    if saving:
++        NM_FILE.unlink(missing_ok=True)
++    else:
++        NM_FILE.parent.mkdir(parents=True, exist_ok=True)
++        NM_FILE.write_text(NM_TEXT)
++        NM_FILE.chmod(0o644)
++    if subprocess.run(["/usr/bin/nmcli", "general", "reload", "conf"]).returncode != 0:
++        fail("saved, but NetworkManager did not reload; it applies after a restart")
++    for name in interfaces():
++        if subprocess.run(["/usr/bin/iw", "dev", name, "set", "power_save", "on" if saving else "off"]).returncode != 0:
++            fail(f"saved, but {name} did not take it now; reconnect the Wi-Fi")
++
++
++# ---- updates ----
++
++def get(url, limit):
++    request = urllib.request.Request(url, headers={"User-Agent": PACKAGE})
++    with urllib.request.urlopen(request, timeout=30) as reply:
++        if not reply.geturl().startswith("https://"):
++            fail("the download left HTTPS")
++        data = reply.read(limit + 1)
++    if len(data) > limit:
++        fail("the download is too large")
++    return data
++
++
++def newer(version, installed):
++    return int(output("/usr/bin/vercmp", version, installed) or 0) > 0
++
++
++def digest_of(release, name):
++    """The SHA-256 GitHub states for the package in this release."""
++    for asset in release.get("assets", []):
++        match = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
++        if asset.get("name") == name and match:
++            return match[1]
++    fail("the release has no package with a checksum")
++
++
++def update(version):
++    if not VERSION.fullmatch(version):
++        fail("version refused")
++    installed = (output("/usr/bin/pacman", "-Q", PACKAGE) or " ").split()[-1:]
++    if not installed:
++        fail("Open Parsec was not installed with pacman")
++    if not newer(version, installed[0]):
++        fail(f"{version} is not newer than {installed[0]}")
++    name = f"{PACKAGE}-{version}-x86_64.pkg.tar.zst"
++    try:
++        release = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/tags/v{version}", 4 * 1024 * 1024))
++        wanted = digest_of(release, name)
++        data = get(f"https://github.com/{REPO}/releases/download/v{version}/{name}", LIMIT)
++    except (OSError, ValueError) as error:
++        fail(f"download failed ({error})")
++    if hashlib.sha256(data).hexdigest() != wanted:
++        fail("the package does not match its checksum; nothing was installed")
++    with tempfile.TemporaryDirectory(prefix="open-parsec-") as folder:
++        path = os.path.join(folder, name)
++        Path(path).write_bytes(data)
++        # pacman drops to its own user to read it.
++        os.chmod(folder, 0o755)
++        if output("/usr/bin/pacman", "-Qp", path) != f"{PACKAGE} {version}":
++            fail("the package is not what the release says; nothing was installed")
++        # Not to the caller's pipe, and not in its group: closing the panel
++        # must not stop pacman half way.
++        with open(LOG, "w") as log:
++            code = subprocess.run(["/usr/bin/pacman", "-U", "--noconfirm", path], stdin=subprocess.DEVNULL,
++                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True).returncode
++    if code != 0:
++        errors = [line for line in Path(LOG).read_text().splitlines() if line.startswith("error:")]
++        fail(f"pacman: {errors[-1][7:] if errors else 'failed'} (see {LOG})")
++    if subprocess.run(["/usr/bin/systemctl", "try-restart", UNIT]).returncode != 0:
++        fail("updated, but the service did not restart")
++
++
++def main():
++    os.environ["PATH"], os.environ["LC_ALL"] = "/usr/bin", "C.UTF-8"
++    if not os.environ.get("PKEXEC_UID", "0").isdecimal() or os.environ.get("PKEXEC_UID", "0") == "0":
++        fail("must run through pkexec")
++    match sys.argv[1:]:
++        case ["wifi-power-save", ("on" | "off") as wanted]:
++            wifi(wanted == "on")
++        case ["update", version]:
++            update(version)
++        case _:
++            fail("usage: openparsec-system update VERSION | wifi-power-save on|off")
++
++
++if __name__ == "__main__":
++    main()
 diff --git a/packaging/openparsec/org.openparsec.apply.policy b/packaging/openparsec/org.openparsec.apply.policy
-index 26cd5fb..148eb9c 100644
+index 26cd5fb..d85afe7 100644
 --- a/packaging/openparsec/org.openparsec.apply.policy
 +++ b/packaging/openparsec/org.openparsec.apply.policy
 @@ -3,8 +3,10 @@
@@ -3066,6 +3431,24 @@ index 26cd5fb..148eb9c 100644
      <defaults>
        <allow_any>no</allow_any>
        <allow_inactive>no</allow_inactive>
+@@ -12,4 +14,17 @@
+     </defaults>
+     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/openparsec-apply</annotate>
+   </action>
++  <!-- Installs software, so it always asks: 49-openparsec.rules must not name it. -->
++  <action id="org.openparsec.system">
++    <description>Update Open Parsec or change Wi-Fi power saving</description>
++    <description xml:lang="fr">Mettre à jour Open Parsec ou changer l’économie d’énergie du Wi-Fi</description>
++    <message>Open Parsec needs permission to install an update or change Wi-Fi power saving</message>
++    <message xml:lang="fr">Open Parsec veut installer une mise à jour ou changer l’économie d’énergie du Wi-Fi</message>
++    <defaults>
++      <allow_any>no</allow_any>
++      <allow_inactive>no</allow_inactive>
++      <allow_active>auth_admin</allow_active>
++    </defaults>
++    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/open-parsec/openparsec-system</annotate>
++  </action>
+ </policyconfig>
 diff --git a/tests/openparsec/test_apply.py b/tests/openparsec/test_apply.py
 new file mode 100644
 index 0000000..ec21d1b
@@ -3238,6 +3621,102 @@ index 0000000..613aa20
 +                folder = Path(tmp) / name; folder.mkdir()
 +                (folder / 'status').write_text(status + '\n'); (folder / 'enabled').write_text(enabled + '\n')
 +            self.assertEqual(displays.connected(tmp), [('card1', 'HDMI-A-1')])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/openparsec/test_system.py b/tests/openparsec/test_system.py
+new file mode 100644
+index 0000000..ac877f5
+--- /dev/null
++++ b/tests/openparsec/test_system.py
+@@ -0,0 +1,90 @@
++import hashlib
++import importlib.machinery
++import importlib.util
++import json
++import re
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest import mock
++ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / 'apps/control'))
++import system
++
++loader = importlib.machinery.SourceFileLoader('openparsec_system', str(ROOT / 'packaging/openparsec/openparsec-system'))
++helper = importlib.util.module_from_spec(importlib.util.spec_from_loader('openparsec_system', loader))
++loader.exec_module(helper)
++
++NAME = 'open-parsec-0.2.0-9-x86_64.pkg.tar.zst'
++DATA = b'package'
++
++
++def release(tag='v0.2.0-9', name=NAME, data=DATA, **extra):
++    return {'tag_name': tag, 'assets': [{'name': name, 'digest': 'sha256:' + hashlib.sha256(data).hexdigest()}]} | extra
++
++
++class UpdateTests(unittest.TestCase):
++    def update(self, version='0.2.0-9', installed='open-parsec 0.2.0-6', order='1', given=None, contains='open-parsec 0.2.0-9', code=0):
++        """What the helper runs, with pacman and the network stood in for."""
++        answers = {'-Q': installed, '-Qp': contains}
++        out = lambda *argv: order if 'vercmp' in argv[0] else answers[argv[1]]
++        get = lambda url, _limit: json.dumps(given or release()).encode() if 'api.github.com' in url else DATA
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(helper, 'LOG', tmp + '/log'), \
++                mock.patch.object(helper, 'output', out), mock.patch.object(helper, 'get', get), mock.patch('sys.stderr'), \
++                mock.patch.object(helper.subprocess, 'run', return_value=mock.Mock(returncode=code)) as run:
++            try: helper.update(version)
++            except SystemExit: return None
++            return [call.args[0][:2] for call in run.call_args_list]
++
++    def test_a_checked_newer_package_is_installed_and_the_service_restarted(self):
++        self.assertEqual(self.update(), [['/usr/bin/pacman', '-U'], ['/usr/bin/systemctl', 'try-restart']])
++
++    def test_anything_else_installs_nothing(self):
++        for case in ({'version': '../x'}, {'version': '0.2.0-9;x'}, {'installed': None}, {'order': '0'}, {'order': '-1'},
++                     {'given': release(data=b'other')}, {'given': release(name='other')}, {'given': {'assets': [{'name': NAME}]}},
++                     {'contains': 'other 0.2.0-9'}, {'code': 1}):
++            with self.subTest(**case): self.assertIsNone(self.update(**case))
++
++    def test_only_published_packages_with_a_checksum_are_offered(self):
++        found = system.versions([release(), release(draft=True), release(tag='v1'), release(name='x'),
++                                 {'tag_name': 'v0.2.0-9', 'assets': [{'name': NAME}]}, {'tag_name': None}])
++        self.assertEqual(list(found), ['0.2.0-9'])
++
++    def test_the_passwordless_rule_never_covers_updates(self):
++        rules = (ROOT / 'packaging/openparsec/49-openparsec.rules').read_text()
++        policy = (ROOT / 'packaging/openparsec/org.openparsec.apply.policy').read_text()
++        action = policy.split('id="org.openparsec.system"')[1]
++        self.assertNotIn('org.openparsec.system', rules)
++        self.assertEqual(re.findall(r'<allow_active>(\w+)', action), ['auth_admin'])
++
++
++class WifiTests(unittest.TestCase):
++    def test_the_setting_is_written_and_removed_but_a_foreign_file_is_kept(self):
++        with tempfile.TemporaryDirectory() as tmp, mock.patch('sys.stderr'), \
++                mock.patch.object(helper.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
++                mock.patch.object(helper, 'NM_FILE', Path(tmp) / 'conf.d/off.conf'), mock.patch.object(helper, 'NET', Path(tmp)):
++            file = helper.NM_FILE
++            helper.wifi(False); self.assertEqual(file.read_text(), helper.NM_TEXT)
++            helper.wifi(False); helper.wifi(True); self.assertFalse(file.exists())
++            helper.wifi(True)
++            file.write_text('[connection]\nwifi.powersave=2\nipv6.method=disabled\n')
++            for saving in (True, False):
++                with self.assertRaises(SystemExit): helper.wifi(saving)
++            self.assertIn('ipv6', file.read_text())
++
++    def test_only_a_wifi_link_in_use_is_read(self):
++        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(system, 'NET', Path(tmp)):
++            for name, wireless, state in (('eth0', False, 'up'), ('wlan1', True, 'down')):
++                (Path(tmp) / name).mkdir(); (Path(tmp) / name / 'operstate').write_text(state + '\n')
++                if wireless: (Path(tmp) / name / 'wireless').mkdir()
++            with mock.patch.object(system, 'output', return_value='Power save: on'):
++                self.assertIsNone(system.wifi_power_saving())
++                (Path(tmp) / 'wlan1/operstate').write_text('up\n')
++                self.assertTrue(system.wifi_power_saving())
++            with mock.patch.object(system, 'output', return_value='Power save: off'): self.assertIs(system.wifi_power_saving(), False)
++            with mock.patch.object(system, 'output', return_value=''): self.assertIsNone(system.wifi_power_saving())
 +
 +
 +if __name__ == '__main__':
