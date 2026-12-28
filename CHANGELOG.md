@@ -1,3 +1,11 @@
+# Arch package 0.2.0-8 — 2026-12-28
+
+- The bitrate is no longer limited to 100 Mbit/s: any value from 1 to 2000 works, with suggested values and a warning above 100.
+- NVIDIA: a high bitrate is now really used. Each frame was held to a fixed size, about 46 Mbit/s at 60 FPS and 127 at 165, whatever the panel said.
+- Black on an HDR desktop is sent as black. It was sent as the screen's own darkest level, which showed as dark grey.
+- New switch "Full colour range" in Settings, off by default, for Parsec apps that still show black as grey.
+- Opening the panel replaces an older or frozen one that is still running, instead of waking it.
+
 # Arch package 0.2.0-7 — 2026-12-28
 
 - The panel can update Open Parsec from its GitHub releases: Settings → Updates. It checks only when asked, verifies the package's checksum, name and version, installs it with pacman and restarts the services. It always asks for a password.

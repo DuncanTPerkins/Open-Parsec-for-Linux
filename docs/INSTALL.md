@@ -39,6 +39,8 @@ Before sharing any output, remove tokens, account details, hostnames, IP address
 
 If the stream freezes for a moment again and again on Wi-Fi, power saving may be the cause. The panel says when it is on and can turn it off in Settings, for every Wi-Fi network on the PC. This needs NetworkManager and writes `/etc/NetworkManager/conf.d/wifi-powersave-off.conf`.
 
+If black looks grey in the Parsec app, try **Full colour range** in Settings. If dark areas lose their detail instead, turn it off again.
+
 If your sign-in expired, run `sudo open-parsec-login --install`. Closing the panel does not stop hosting, because the service runs separately.
 
 The official Parsec client for Linux can fail to decode with FFmpeg 8; see [client compatibility](CLIENT-COMPATIBILITY.md).

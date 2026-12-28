@@ -31,19 +31,35 @@ index b6259a4..739a3b1 100644
    for(const key of ['fps','bitrate','owner_uid']) config[key]=Number(form.elements.namedItem(key).value);
    config.allow_guests=form.elements.namedItem('allow_guests').checked;
 diff --git a/apps/control/control.py b/apps/control/control.py
-index 666541f..52c8ae9 100755
+index 666541f..bb0cfb1 100755
 --- a/apps/control/control.py
 +++ b/apps/control/control.py
-@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
+@@ -16,7 +16,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
  
  DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
             "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
 -           "bitrate2": 15, "dual": True, "codec2": "h264"}
-+           "bitrate2": 15, "dual": False, "codec2": "h264", "output2": ""}
++           "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
++# Mbit/s. The top is where the encoders' own numbers would soon run out, far past any network.
++BITRATE = (1, 2000)
  ROOT = Path(__file__).resolve().parents[2]
  
  def checked(value):
-@@ -39,6 +39,8 @@ def checked(value):
+@@ -28,17 +30,19 @@ def checked(value):
+     for key in ("fps", "fps2"):
+         if type(config[key]) is not int or not (config[key] == 0 or 15 <= config[key] <= 240):
+             raise ValueError(f"{key}: 0 (native) or an integer between 15 and 240")
+-    for key, lo, hi in (("bitrate", 2, 100), ("bitrate2", 2, 100), ("owner_uid", 0, 4294967295)):
++    for key, lo, hi in (("bitrate", *BITRATE), ("bitrate2", *BITRATE), ("owner_uid", 0, 4294967295)):
+         if type(config[key]) is not int or not lo <= config[key] <= hi:
+             raise ValueError(f"{key}: integer between {lo} and {hi}")
+     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
+         raise ValueError("Invalid codec/encoder")
+-    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool:
+-        raise ValueError("allow_guests/dual: boolean required")
++    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool or type(config["full_range"]) is not bool:
++        raise ValueError("allow_guests/dual/full_range: boolean required")
+     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
          raise ValueError("Name: 1–60 letters, digits, spaces, dots or hyphens")
      if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
          raise ValueError("Display: empty or a DRM connector such as card0:DP-1")
@@ -52,7 +68,7 @@ index 666541f..52c8ae9 100755
      return config
  
  def load(directory):
-@@ -70,7 +72,7 @@ def environment(config):
+@@ -70,10 +74,11 @@ def environment(config):
              f"OPEN_PARSEC_OWNER_UID={config['owner_uid']}\n"
              f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
              "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
@@ -61,11 +77,20 @@ index 666541f..52c8ae9 100755
              f"LOWLAT_SECOND_FPS={config['fps2']}\n"
              f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
              f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
++            f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
+             f"PULSE_SERVER=unix:/run/user/{config['owner_uid']}/pulse/native\n"
+             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
+ 
 diff --git a/apps/control/desktop_app.py b/apps/control/desktop_app.py
-index 6d45554..d9be5db 100644
+index 6d45554..f0e2591 100644
 --- a/apps/control/desktop_app.py
 +++ b/apps/control/desktop_app.py
-@@ -5,22 +5,26 @@ from pathlib import Path
+@@ -1,26 +1,32 @@
+ #!/usr/bin/env python3
+ """Open Parsec native management UI, using the authenticated local host channel."""
+-import ctypes, json, os, re, socket, subprocess, threading, sys
++import ctypes, json, os, re, signal, socket, subprocess, threading, time, sys
+ from pathlib import Path
  import gi
  gi.require_version('Gtk', '3.0')
  from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
@@ -83,6 +108,8 @@ index 6d45554..d9be5db 100644
 -# Config keys of each screen: FPS, bitrate, codec, Mutter connector, DRM connector, role.
 -SCREENS = (('fps', 'bitrate', 'codec', 'DP-1', 'DP-1', 'Main screen'),
 -           ('fps2', 'bitrate2', 'codec2', 'HDMI-1', 'HDMI-A-1', 'Second screen'))
++APP_ID = 'org.openparsec.Desktop'
++SUGGESTED = (10, 20, 50, 100)  # Mbit/s; more than the last comes with a warning.
 +PASSWORD_WAIT = 300  # Seconds to type a password into the system's prompt.
 +# Config keys of each screen: FPS, bitrate, codec, role.
 +SCREENS = (('fps', 'bitrate', 'codec', 'Main screen'), ('fps2', 'bitrate2', 'codec2', 'Second screen'))
@@ -100,7 +127,7 @@ index 6d45554..d9be5db 100644
      'Single screen': {'fps': 0, 'fps2': 60, 'bitrate': 30, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': False},
  }
  CSS = b'''
-@@ -36,10 +40,10 @@ stacksidebar row:selected { background: #a040ff; color: #ffffff; }
+@@ -36,10 +42,10 @@ stacksidebar row:selected { background: #a040ff; color: #ffffff; }
  .dim { color: #9a9aa3; }
  .value { font-size: 22px; font-weight: 600; color: #c99bff; }
  .ok { color: #6fdc8c; } .warn { color: #ffb454; } .off { color: #ff6b6b; }
@@ -115,7 +142,7 @@ index 6d45554..d9be5db 100644
  textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
  infobar revealer > box { background: #3a2a55; color: #ffffff; }
  '''
-@@ -58,6 +62,15 @@ def background(argv, done, timeout=60):
+@@ -58,6 +64,49 @@ def background(argv, done, timeout=60):
      threading.Thread(target=lambda: GLib.idle_add(done, *run(argv, timeout)), daemon=True).start()
  
  
@@ -128,10 +155,49 @@ index 6d45554..d9be5db 100644
 +    threading.Thread(target=body, daemon=True).start()
 +
 +
++def panel_mark(pid):
++    """Which panel runs, and from which install: a package update changes the file's ctime."""
++    return f'{pid} {os.stat(__file__).st_ctime_ns}'
++
++
++def mark_file(): return Path(GLib.get_user_runtime_dir()) / 'open-parsec-panel'
++
++
++def replace_old():
++    """Close a panel left over from before an update, or one that hangs.
++
++    Opening the panel only wakes the one already running, so without this an
++    old one keeps the new one from ever appearing."""
++    try:
++        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
++        ask = lambda name, path, face, method, args, wait: bus.call_sync(name, path, face, method, args, None, 0, wait, None).unpack()
++        daemon = ('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
++        name = GLib.Variant('(s)', (APP_ID,))
++        pid = ask(*daemon, 'GetConnectionUnixProcessID', name, 3000)[0]
++        if b'desktop_app.py' not in Path(f'/proc/{pid}/cmdline').read_bytes(): return
++    except (GLib.Error, OSError): return  # Nothing runs.
++    try:
++        if mark_file().read_text() == panel_mark(pid):
++            ask(APP_ID, '/org/openparsec/Desktop', 'org.gtk.Actions', 'List', None, 3000); return
++    except (GLib.Error, OSError): pass
++    for how, tries in ((signal.SIGTERM, 30), (signal.SIGKILL, 30)):
++        try:
++            os.kill(pid, how)
++            for _try in range(tries):
++                if not ask(*daemon, 'NameHasOwner', name, 3000)[0]: return
++                time.sleep(0.1)
++        except (GLib.Error, OSError): return
++
++
  def fps_text(value):
      return _('Native') if value == 0 else f'{value} FPS'
  
-@@ -115,14 +128,15 @@ class App(Gtk.Application):
+@@ -111,19 +160,22 @@ class Stats:
+ 
+ class App(Gtk.Application):
+     def __init__(self):
+-        super().__init__(application_id='org.openparsec.Desktop', flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
++        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
          self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
          self.state = {}; self.online = False; self.stats = {}
          self.config = control.load(self.directory); self.applied = dict(self.config)
@@ -147,9 +213,12 @@ index 6d45554..d9be5db 100644
 -            self.window.show_all(); self.window.present(); self.refresh_dirty(); return
 +            self.window.show_all(); self.window.present(); self.reload_screens(); return
          self.hold()
++        try: mark_file().write_text(panel_mark(os.getpid()))
++        except OSError: pass
          kick = Gio.SimpleAction.new('kick', GLib.VariantType.new('i'))
          kick.connect('activate', lambda _a, ident: self.request({'kick': ident.get_int32()}))
-@@ -165,7 +179,7 @@ class App(Gtk.Application):
+         self.add_action(kick)
+@@ -165,7 +217,7 @@ class App(Gtk.Application):
          if not self.background:
              self.window.show_all()
          self.background = False
@@ -158,7 +227,16 @@ index 6d45554..d9be5db 100644
  
      def page(self, title, key):
          scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-@@ -219,7 +233,9 @@ class App(Gtk.Application):
+@@ -195,7 +247,7 @@ class App(Gtk.Application):
+         label = Gtk.Label(label=title, xalign=0); label.set_size_request(190, -1); grid.attach(label, 0, line, 1, 1)
+         widget.set_hexpand(True); grid.attach(widget, 1, line, 1, 1)
+         if hint:
+-            note = Gtk.Label(label=hint, xalign=0, wrap=True); note.get_style_context().add_class('dim'); grid.attach(note, 1, line + 1, 1, 1)
++            note = Gtk.Label(label=hint, xalign=0, wrap=True); note.get_style_context().add_class('dim'); grid.attach(note, 1, line + 1, 1, 1); return note
+ 
+     def clear(self, box):
+         for child in box.get_children(): box.remove(child)
+@@ -219,7 +271,9 @@ class App(Gtk.Application):
          self.tell(_('Changes discarded.'))
  
      def apply(self, config=None):
@@ -169,7 +247,7 @@ index 6d45554..d9be5db 100644
          try:
              config = control.save(self.directory, config)
          except (ValueError, OSError) as error:
-@@ -227,7 +243,7 @@ class App(Gtk.Application):
+@@ -227,7 +281,7 @@ class App(Gtk.Application):
          self.config = dict(config)
          if Path(HELPER).exists():
              self.tell(_('Applying settings and restarting the service…'))
@@ -178,7 +256,7 @@ index 6d45554..d9be5db 100644
          else:
              source = self.directory / 'settings.env'
              self.terminal(['/bin/sh', '-c', f"sudo install -m 600 '{source}' /etc/openparsec/settings.env && sudo systemctl restart {UNIT}"])
-@@ -243,18 +259,21 @@ class App(Gtk.Application):
+@@ -243,18 +297,21 @@ class App(Gtk.Application):
  
      def service(self, verb):
          def done(code, output):
@@ -204,7 +282,7 @@ index 6d45554..d9be5db 100644
          self.tell(_('Opened in a terminal: enter your password there.'))
  
      def request(self, message):
-@@ -294,16 +313,30 @@ class App(Gtk.Application):
+@@ -294,16 +351,30 @@ class App(Gtk.Application):
              value = Gtk.Label(label='—', xalign=0); value.get_style_context().add_class('value')
              caption = Gtk.Label(label=_(title), xalign=0); caption.get_style_context().add_class('dim')
              grid.attach(value, i, 0, 1, 1); grid.attach(caption, i, 1, 1, 1); self.stat_values[key] = value
@@ -238,7 +316,7 @@ index 6d45554..d9be5db 100644
              monitor = found.get(connector)
              labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
              labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
-@@ -323,6 +356,7 @@ class App(Gtk.Application):
+@@ -323,6 +394,7 @@ class App(Gtk.Application):
      def watch_stats(self):
          if hasattr(self, 'stats_reader'):
              (self.stats_reader.active.set if self.window.get_visible() else self.stats_reader.active.clear)()
@@ -246,7 +324,7 @@ index 6d45554..d9be5db 100644
  
      # ---------- screens ----------
      def screens_page(self):
-@@ -330,7 +364,7 @@ class App(Gtk.Application):
+@@ -330,7 +402,7 @@ class App(Gtk.Application):
          intro = Gtk.Box(spacing=12); box.pack_start(intro, False, False, 0)
          label = self.text(intro, _('Mode of each screen, and the FPS, bitrate and codec of each stream. A stream never goes above its screen’s refresh rate.'), 'dim')
          label.set_hexpand(True); label.set_halign(Gtk.Align.START)
@@ -255,7 +333,7 @@ index 6d45554..d9be5db 100644
          self.screens_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16); box.pack_start(self.screens_box, False, False, 0)
          self.fill_screens()
  
-@@ -338,7 +372,7 @@ class App(Gtk.Application):
+@@ -338,7 +410,7 @@ class App(Gtk.Application):
          self.loading = True; self.clear(self.screens_box)
          found = self.read_monitors()
          customs = self.custom_modes()
@@ -264,7 +342,7 @@ index 6d45554..d9be5db 100644
              monitor = found.get(connector)
              card = self.card(self.screens_box)
              head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
-@@ -350,6 +384,7 @@ class App(Gtk.Application):
+@@ -350,6 +422,7 @@ class App(Gtk.Application):
                  head.pack_end(switch, False, False, 0); head.pack_end(Gtk.Label(label=_('Stream this screen')), False, False, 0)
              grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
              line = 0
@@ -272,7 +350,17 @@ index 6d45554..d9be5db 100644
              if monitor:
                  modes = Gtk.Box(spacing=8)
                  combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
-@@ -382,10 +417,42 @@ class App(Gtk.Application):
+@@ -373,19 +446,62 @@ class App(Gtk.Application):
+             natif.connect('toggled', fps_changed); spin.connect('value-changed', fps_changed)
+             fps_box.pack_start(natif, False, False, 0); fps_box.pack_start(spin, True, True, 0)
+             self.row(grid, line, _('Stream FPS'), fps_box, _('Above {} Hz the stream stays capped at {} FPS.').format(native, native) if native else None); line += 2
+-            rate = Gtk.SpinButton.new_with_range(2, 100, 1); rate.set_value(self.config[rate_key])
+-            rate.connect('value-changed', lambda s, key=rate_key: self.change(key, s.get_value_as_int()))
+-            self.row(grid, line, _('Max bitrate (Mbit/s)'), rate); line += 1
++            line = self.bitrate_row(grid, line, rate_key)
+             codec = Gtk.ComboBoxText()
+             codec.append('h264', _('H.264  (most compatible)')); codec.append('hevc', _('HEVC / H.265  (better picture at the same bitrate)'))
+             codec.set_active_id(self.config[codec_key]); codec.connect('changed', lambda c, key=codec_key: self.change(key, c.get_active_id()))
              hint = _('Falls back to H.264 if the Parsec client cannot decode HEVC.') if codec_key == 'codec' else \
                  _('Falls back to H.264 if the Parsec client does not offer HEVC for this screen. Experimental.')
              self.row(grid, line, _('Codec'), codec, hint); line += 2
@@ -281,6 +369,19 @@ index 6d45554..d9be5db 100644
          self.screens_box.show_all(); self.loading = False
          if hasattr(self, 'screen_cards'): self.update_dashboard_screens()
  
++    def bitrate_row(self, grid, line, key):
++        box = Gtk.Box(spacing=8)
++        rate = Gtk.SpinButton.new_with_range(*control.BITRATE, 1); rate.set_numeric(True); rate.set_value(self.config[key]); box.pack_start(rate, True, True, 0)
++        for value in SUGGESTED: self.button(box, str(value), lambda v=value: rate.set_value(v))
++        note = self.row(grid, line, _('Max bitrate (Mbit/s)'), box, ' ')
++        def show():
++            high = rate.get_value_as_int() > SUGGESTED[-1]
++            note.set_text(_('Very high: the stream can stutter, freeze or become unusable, even on a fast network. Lower it if that happens.') if high else
++                          _('Suggested: 10 over the internet, 20 for desktop work, 50 for games, 100 on a cable. Any value works.'))
++            style = note.get_style_context(); style.remove_class('dim' if high else 'warn'); style.add_class('warn' if high else 'dim')
++        rate.connect('value-changed', lambda s: (self.change(key, s.get_value_as_int()), show())); show()
++        return line + 2
++
 +    def output_choice(self, second, drm):
 +        """Which connector a stream takes. The host knows the main one by card and name."""
 +        combo = Gtk.ComboBoxText(); lit = displays.connected()
@@ -316,7 +417,7 @@ index 6d45554..d9be5db 100644
      # ---------- custom resolutions ----------
      def custom_file(self): return self.directory / 'custom-modes.json'
  
-@@ -455,7 +522,7 @@ class App(Gtk.Application):
+@@ -455,7 +571,7 @@ class App(Gtk.Application):
                  self.tell(_('The screen refused: {}').format(last_line(output))); return
              data = self.custom_modes(); data[connector] = saved; self.save_custom_modes(data)
              GLib.timeout_add(2000, lambda: self.after_custom(connector, trying) or False)
@@ -325,7 +426,7 @@ index 6d45554..d9be5db 100644
  
      def after_custom(self, connector, trying):
          self.fill_screens()
-@@ -465,7 +532,7 @@ class App(Gtk.Application):
+@@ -465,7 +581,7 @@ class App(Gtk.Application):
          match = monitor and next((m for m in monitor['modes'] if m['width'] == width and m['height'] == height
                                    and abs(m['refresh'] - hz) < 0.6 and not m['vrr']), None)
          if not match:
@@ -334,7 +435,7 @@ index 6d45554..d9be5db 100644
          self.tell(_('Mode {} added.').format(trying))
          self.change_mode(connector, match['id'])
  
-@@ -474,7 +541,7 @@ class App(Gtk.Application):
+@@ -474,7 +590,7 @@ class App(Gtk.Application):
          try:
              before = displays.snapshot()
              displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
@@ -343,7 +444,7 @@ index 6d45554..d9be5db 100644
              self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
          self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
  
-@@ -497,7 +564,7 @@ class App(Gtk.Application):
+@@ -497,7 +613,7 @@ class App(Gtk.Application):
                  displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
              else:
                  displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
@@ -352,7 +453,7 @@ index 6d45554..d9be5db 100644
              self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
          GLib.timeout_add(800, lambda: self.fill_screens() or False)
  
-@@ -553,7 +620,7 @@ class App(Gtk.Application):
+@@ -553,7 +669,7 @@ class App(Gtk.Application):
          profile = {k: self.config[k] for k in PROFILE_KEYS}
          if self.profile_modes.get_active():
              try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
@@ -361,7 +462,7 @@ index 6d45554..d9be5db 100644
          data = self.custom_profiles(); data[name] = profile
          control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
          self.profile_name.set_text(''); self.fill_profiles(); self.tell(_('Profile “{}” saved.').format(name))
-@@ -574,7 +641,7 @@ class App(Gtk.Application):
+@@ -574,7 +690,7 @@ class App(Gtk.Application):
                  for connector, mode_id in modes.items():
                      displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
                  self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
@@ -370,8 +471,13 @@ index 6d45554..d9be5db 100644
                  self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
          self.config = config; self.fill_screens(); self.apply()
          self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
-@@ -669,10 +736,27 @@ class App(Gtk.Application):
+@@ -667,12 +783,32 @@ class App(Gtk.Application):
+         guests = Gtk.Switch(active=self.config['allow_guests'], halign=Gtk.Align.START)
+         guests.connect('notify::active', lambda s, _p: self.change('allow_guests', s.get_active()))
          self.row(grid, 1, _('Allow Parsec guests'), guests)
++        full = Gtk.Switch(active=self.config['full_range'], halign=Gtk.Align.START)
++        full.connect('notify::active', lambda s, _p: self.change('full_range', s.get_active()))
++        self.row(grid, 2, _('Full colour range'), full, _('Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.'))
  
          clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
 -        switch = Gtk.Switch(active=self.state.get('clipboard_ready', False) or self.clipboard_enabled(), halign=Gtk.Align.START)
@@ -402,7 +508,7 @@ index 6d45554..d9be5db 100644
  
          account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
          line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
-@@ -680,7 +764,9 @@ class App(Gtk.Application):
+@@ -680,7 +816,9 @@ class App(Gtk.Application):
          self.button(line, _('Open the Parsec client'), self.open_parsec)
  
          rights = self.card(self.settings_box, _('Password-free actions'))
@@ -413,7 +519,7 @@ index 6d45554..d9be5db 100644
              self.text(rights, _('Active: settings, service and custom resolutions work without a password.'), 'ok')
          else:
              self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
-@@ -688,9 +774,68 @@ class App(Gtk.Application):
+@@ -688,9 +826,68 @@ class App(Gtk.Application):
  
      def switch_language(self, code):
          if self.loading or not code or code == i18n.LANGUAGE: return
@@ -483,6 +589,17 @@ index 6d45554..d9be5db 100644
      def clipboard_enabled(self):
          return run(['systemctl', '--user', 'is-enabled', '--quiet', 'openparsec-clipboard.service'], 4)[0] == 0
  
+@@ -760,7 +957,8 @@ class App(Gtk.Application):
+ 
+ 
+ if __name__ == '__main__':
+-    GLib.set_prgname('org.openparsec.Desktop')
++    GLib.set_prgname(APP_ID)
+     GLib.set_application_name('Open Parsec')
+-    Gtk.Window.set_default_icon_name('org.openparsec.Desktop')
++    Gtk.Window.set_default_icon_name(APP_ID)
++    replace_old()
+     App().run([arg for arg in sys.argv if arg != '--background'])
 diff --git a/apps/control/displays.py b/apps/control/displays.py
 index aa36797..c50a621 100644
 --- a/apps/control/displays.py
@@ -726,7 +843,7 @@ index 0000000..8cb800f
 +    config[connector]['mode'] = ident
 +    return config
 diff --git a/apps/control/i18n.py b/apps/control/i18n.py
-index cd65918..e4d6869 100644
+index cd65918..96148b9 100644
 --- a/apps/control/i18n.py
 +++ b/apps/control/i18n.py
 @@ -64,6 +64,12 @@ FRENCH = {
@@ -742,7 +859,21 @@ index cd65918..e4d6869 100644
      'NVENC load': 'Charge NVENC', 'Encoding': 'Encodage', 'Network latency': 'Latence réseau',
      'Encoder latency': 'Latence encodeur', 'Encoded streams': 'Flux encodés',
      'Sent: {}': 'Débit envoyé : {}',
-@@ -111,8 +117,8 @@ FRENCH = {
+@@ -91,6 +97,13 @@ FRENCH = {
+     'Stream FPS': 'FPS du flux',
+     'Above {} Hz the stream stays capped at {} FPS.': 'Au-delà de {} Hz, le flux reste plafonné à {} FPS.',
+     'Max bitrate (Mbit/s)': 'Débit maximal (Mbit/s)',
++    'Suggested: 10 over the internet, 20 for desktop work, 50 for games, 100 on a cable. Any value works.':
++        'Conseillé : 10 par Internet, 20 pour la bureautique, 50 pour les jeux, 100 par câble. Toute valeur est possible.',
++    'Very high: the stream can stutter, freeze or become unusable, even on a fast network. Lower it if that happens.':
++        'Très élevé : le flux peut saccader, se figer ou devenir inutilisable, même sur un réseau rapide. Baissez-le dans ce cas.',
++    'Full colour range': 'Plage de couleurs complète',
++    'Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.':
++        'À essayer si le noir paraît gris dans l’application Parsec. Si les zones sombres perdent leurs détails, désactivez-la.',
+     'Codec': 'Codec',
+     'H.264  (most compatible)': 'H.264  (le plus compatible)',
+     'HEVC / H.265  (better picture at the same bitrate)': 'HEVC / H.265  (meilleure image à débit égal)',
+@@ -111,8 +124,8 @@ FRENCH = {
      'Updating the screen’s modes…': 'Mise à jour des modes de l’écran…',
      'The screen refused: {}': 'L’écran a refusé : {}',
      'Mode {} added.': 'Mode {} ajouté.',
@@ -753,7 +884,7 @@ index cd65918..e4d6869 100644
      'At most 6 custom resolutions per screen.': 'Au plus 6 résolutions personnalisées par écran.',
      'Mode refused: {}': 'Mode refusé : {}',
      'Keep this display mode?': 'Garder ce mode d’affichage ?',
-@@ -162,6 +168,27 @@ FRENCH = {
+@@ -162,6 +175,27 @@ FRENCH = {
          'Inactif : chaque action ouvre un terminal pour ton mot de passe. Une installation unique règle ça.',
      'Install (once)': 'Installer (une seule fois)',
      'Language': 'Langue', 'The window restarts in the chosen language.': 'La fenêtre redémarre dans la langue choisie.',
@@ -782,12 +913,12 @@ index cd65918..e4d6869 100644
      'Show Open Parsec': 'Afficher Open Parsec', 'Quit': 'Quitter',
      'Start the service': 'Démarrer le service', 'Stop the service': 'Arrêter le service',
 diff --git a/apps/control/index.html b/apps/control/index.html
-index 582f8a4..7717d16 100644
+index 582f8a4..561bf5b 100644
 --- a/apps/control/index.html
 +++ b/apps/control/index.html
 @@ -1 +1 @@
 -<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS<input name="fps" type="number" min="15" max="144"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
-+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="vaapi">VA-API (AMD, Intel)</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS (0: native)<input name="fps" type="number" min="0" max="240"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="2" max="100"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
++<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open Parsec</title><link rel="stylesheet" href="/style.css"><main><p class="tag">LINUX HOST · EXPERIMENTAL VERSION 0.1</p><h1>Open Parsec</h1><p>Your Linux desktop, available to compatible Parsec clients.</p><section id="login"><label>PIN displayed in the terminal<input id="pin" inputmode="numeric" autocomplete="off" maxlength="8" type="password"></label><button id="unlock">Unlock panel</button></section><div id="panel" hidden><section><h2>Host settings</h2><form id="settings"><label>Computer name<input name="name" maxlength="60" required></label><div class="row"><label>Codec<select name="codec"><option value="h264">H.264</option><option value="hevc">HEVC</option></select></label><label>Encoder<select name="encoder"><option value="nvenc">NVIDIA NVENC</option><option value="vaapi">VA-API (AMD, Intel)</option><option value="auto">Automatic</option></select></label></div><div class="row"><label>Maximum FPS (0: native)<input name="fps" type="number" min="0" max="240"></label><label>Bitrate (Mbps)<input name="bitrate" type="number" min="1" max="2000"></label></div><label>Default display<input name="output" placeholder="Empty: automatic selection"></label><label>Local owner UID<input name="owner_uid" type="number" min="0"></label><label class="check"><input name="allow_guests" type="checkbox">Allow Parsec guests</label><button>Save settings</button></form><p>Saves local settings. Apply settings.env and restart the host to use them. Account authentication is handled separately by open-parsec-login.</p></section><section><h2>Diagnostics</h2><button id="diagnose">Check this computer</button><pre id="diagnostic">Run a check to inspect the host.</pre></section></div><p id="message" role="status"></p><footer>Rust host based on Lowlat · Independent of Parsec/Unity · DRM/Vulkan capture, H.264/HEVC. PipeWire capture and AV1 are not available in this version.</footer></main><script src="/app.js"></script></html>
 diff --git a/apps/control/system.py b/apps/control/system.py
 new file mode 100644
 index 0000000..9cdb2c1
@@ -987,7 +1118,7 @@ index 44d9649..bfafe26 100644
                  _ => (quad[0], quad[1], quad[2]),
              };
 diff --git a/crates/capture/shaders/convert.comp b/crates/capture/shaders/convert.comp
-index dbf8afc..15c7ea2 100644
+index dbf8afc..5304cc6 100644
 --- a/crates/capture/shaders/convert.comp
 +++ b/crates/capture/shaders/convert.comp
 @@ -62,10 +62,16 @@ layout(binding = 5) uniform writeonly uimage2D packed_plane;
@@ -1007,7 +1138,43 @@ index dbf8afc..15c7ea2 100644
  #endif
  
  // The source size in pixels, and a nonzero flag to spread the quantisation
-@@ -185,11 +191,88 @@ float spread(ivec2 at) {
+@@ -79,15 +85,18 @@ layout(push_constant) uniform Params {
+ } params;
+ #define EXTENT params.extent
+ #define DITHER params.dither
+-#define TEN_BIT (params.ten_bit != 0u)
++#define FORM params.ten_bit
+ #else
+ layout(location = 0) uniform ivec2 given_extent;
+ layout(location = 1) uniform uint given_dither;
+ layout(location = 2) uniform uint given_ten_bit;
+ #define EXTENT given_extent
+ #define DITHER given_dither
+-#define TEN_BIT (given_ten_bit != 0u)
++#define FORM given_ten_bit
+ #endif
++// One bit for the depth and one for the range.
++#define TEN_BIT ((FORM & 1u) != 0u)
++#define FULL_RANGE ((FORM & 2u) != 0u)
+ 
+ // BT.709, and not selectable. A receiver applies the inverse unconditionally
+ // with nothing on the wire saying which matrix was used, so emitting anything
+@@ -116,9 +125,11 @@ const float Y_OFFSET_10 = 64.0 / 1023.0;
+ const float C_SCALE_10 = 896.0 / 1023.0;
+ const float C_OFFSET_10 = 512.0 / 1023.0;
+ 
+-float y_scale() { return TEN_BIT ? Y_SCALE_10 : Y_SCALE_8; }
+-float y_offset() { return TEN_BIT ? Y_OFFSET_10 : Y_OFFSET_8; }
+-float c_scale() { return TEN_BIT ? C_SCALE_10 : C_SCALE_8; }
++// Full range, where the owner asked for it, uses every value and moves only the
++// centre of the colour planes.
++float y_scale() { return FULL_RANGE ? 1.0 : TEN_BIT ? Y_SCALE_10 : Y_SCALE_8; }
++float y_offset() { return FULL_RANGE ? 0.0 : TEN_BIT ? Y_OFFSET_10 : Y_OFFSET_8; }
++float c_scale() { return FULL_RANGE ? 1.0 : TEN_BIT ? C_SCALE_10 : C_SCALE_8; }
+ float c_offset() { return TEN_BIT ? C_OFFSET_10 : C_OFFSET_8; }
+ 
+ // The largest sample value the target holds, which is what a normalised
+@@ -185,11 +196,88 @@ float spread(ivec2 at) {
      return (BAYER[(at.y & 3) * 4 + (at.x & 3)] / 16.0 - 0.5) / top();
  }
  
@@ -1099,10 +1266,10 @@ index dbf8afc..15c7ea2 100644
  float luma_of(vec3 colour) {
 diff --git a/crates/capture/src/colour.rs b/crates/capture/src/colour.rs
 new file mode 100644
-index 0000000..314419c
+index 0000000..75e2510
 --- /dev/null
 +++ b/crates/capture/src/colour.rs
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,748 @@
 +//! What the framebuffer's numbers mean, when they are not plain SDR.
 +//!
 +//! **An HDR desktop is not stored the way it is sent.** A compositor may draw
@@ -1131,8 +1298,9 @@ index 0000000..314419c
 +/// More steps than any display engine here has.
 +const STEPS: usize = 32;
 +
-+/// SDR white where no session says, which is the broadcast reference.
-+const WHITE: u32 = 203;
++/// SDR white and black where no session says: the broadcast reference in nits,
++/// and zero.
++const LEVELS: (u32, u32) = (203, 0);
 +
 +/// The brightest the HDR curve can say, in nits.
 +const PQ_PEAK: f32 = 10_000.0;
@@ -1153,6 +1321,10 @@ index 0000000..314419c
 +    -0.100_578_9,
 +    1.118_729_7,
 +    0.0,
++];
++
++const IDENTITY: [f32; 12] = [
++    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
 +];
 +
 +/// The curves, numbered as the shader numbers them.
@@ -1271,13 +1443,31 @@ index 0000000..314419c
 +    }
 +
 +    /// From the signal on the connector to the SDR picture.
-+    fn finish(mut steps: Vec<Step>, signal: Signal, white: u32) -> Self {
++    fn finish(mut steps: Vec<Step>, signal: Signal, (white, black): (u32, u32)) -> Self {
++        let white = white.max(1) as f32;
 +        steps.push(match signal.hdr {
-+            true => Step::Curve(Curve::PqDecode, PQ_PEAK / white.max(1) as f32),
++            true => Step::Curve(Curve::PqDecode, PQ_PEAK / white),
 +            false => Step::Curve(Curve::Gamma22Decode, 1.0),
 +        });
-+        if signal.wide {
-+            steps.push(Step::Matrix(BT2020_TO_BT709));
++        // **Black is not zero in HDR.** A compositor draws it at the darkest
++        // the screen is said to show, and that much light on every pixel turns
++        // black into grey here.
++        let lift = match signal.hdr {
++            true => (black as f32 / 10_000.0 / white).min(0.5),
++            false => 0.0,
++        };
++        let mut rows = match signal.wide {
++            true => BT2020_TO_BT709,
++            false => IDENTITY,
++        };
++        for (at, value) in rows.iter_mut().enumerate() {
++            *value = match at % 4 {
++                3 => -lift,
++                _ => *value,
++            } / (1.0 - lift);
++        }
++        if rows != IDENTITY {
++            steps.push(Step::Matrix(rows));
 +        }
 +        steps.push(Step::Peak);
 +        // **The plain power curve, not the piecewise one**, because that is
@@ -1411,9 +1601,9 @@ index 0000000..314419c
 +    /// **Cheap when nothing did**: a handful of small reads. It runs with
 +    /// every picture because a window going fullscreen moves work between the
 +    /// compositor and the display engine from one picture to the next.
-+    pub fn refresh(&mut self, card: &Card, white: Option<u32>) -> bool {
-+        let white = white.unwrap_or(WHITE);
-+        let Some((seen, signal, plane, crtc)) = self.state(card, white) else {
++    pub fn refresh(&mut self, card: &Card, levels: Option<(u32, u32)>) -> bool {
++        let levels = levels.unwrap_or(LEVELS);
++        let Some((seen, signal, plane, crtc)) = self.state(card, levels) else {
 +            return false;
 +        };
 +        self.since = self.since.saturating_add(1);
@@ -1426,7 +1616,7 @@ index 0000000..314419c
 +            Some(signal) => match self.steps(card, &plane, &crtc) {
 +                Ok(steps) => {
 +                    self.refused = None;
-+                    Colour::finish(steps, signal, white)
++                    Colour::finish(steps, signal, levels)
 +                }
 +                Err(what) => {
 +                    if self.refused.as_ref() != Some(&what) {
@@ -1435,7 +1625,7 @@ index 0000000..314419c
 +                        );
 +                        self.refused = Some(what);
 +                    }
-+                    Colour::finish(Vec::new(), signal, white)
++                    Colour::finish(Vec::new(), signal, levels)
 +                }
 +            },
 +        };
@@ -1444,12 +1634,14 @@ index 0000000..314419c
 +            return false;
 +        }
 +        lowlat_common::log_info!(
-+            "display: {}, white {white} nits, {} step(s) to SDR",
++            "display: {}, white {} nits, black {} nits, {} step(s) to SDR",
 +            match signal {
 +                None => "SDR",
 +                Some(Signal { hdr: true, .. }) => "HDR",
 +                Some(_) => "wide gamut",
 +            },
++            levels.0,
++            f64::from(levels.1) / 10_000.0,
 +            built.steps.len()
 +        );
 +        self.colour = built;
@@ -1461,7 +1653,7 @@ index 0000000..314419c
 +    fn state(
 +        &mut self,
 +        card: &Card,
-+        white: u32,
++        (white, black): (u32, u32),
 +    ) -> Option<(Vec<u64>, Option<Signal>, Props, Props)> {
 +        let connector = self.properties(card, self.connector, CONNECTOR)?;
 +        let metadata = self.value(&connector, "HDR_OUTPUT_METADATA");
@@ -1479,7 +1671,13 @@ index 0000000..314419c
 +        }
 +        let plane = self.properties(card, self.plane, PLANE)?;
 +        let crtc = self.properties(card, self.crtc, CRTC)?;
-+        let mut seen = vec![1, u64::from(hdr), u64::from(wide), u64::from(white)];
++        let mut seen = vec![
++            1,
++            u64::from(hdr),
++            u64::from(wide),
++            u64::from(white),
++            u64::from(black),
++        ];
 +        for name in ["DEGAMMA_LUT", "CTM", "GAMMA_LUT"] {
 +            seen.push(self.value(&crtc, name));
 +        }
@@ -1731,10 +1929,34 @@ index 0000000..314419c
 +    #[test]
 +    fn an_hdr_signal_gives_back_the_sdr_picture() {
 +        for white in [100, 203, 480] {
-+            let colour = Colour::finish(Vec::new(), HDR, white);
++            let colour = Colour::finish(Vec::new(), HDR, (white, 0));
 +            for rgb in COLOURS {
 +                close(colour.apply(sent(rgb, white as f32)), rgb);
 +            }
++        }
++    }
++
++    /// **Black comes back as zero** though the screen is sent its own darkest,
++    /// and nothing else moves.
++    #[test]
++    fn the_screens_black_is_taken_off() {
++        for (white, black) in [(100, 50), (203, 2_000), (250, 10_000)] {
++            let floor = black as f32 / 10_000.0;
++            let lifted = |rgb: [f32; 3]| {
++                sent(rgb, white as f32).map(|v| {
++                    let nits = bend(Curve::PqDecode, PQ_PEAK, v);
++                    let up = floor + nits * (white as f32 - floor) / white as f32;
++                    bend(Curve::PqEncode, 1.0 / PQ_PEAK, up)
++                })
++            };
++            let colour = Colour::finish(Vec::new(), HDR, (white, black));
++            for rgb in COLOURS {
++                close(colour.apply(lifted(rgb)), rgb);
++            }
++            let dark = colour.apply(lifted([0.0; 3]));
++            assert!(dark.iter().all(|v| *v < 0.6 / 255.0), "{dark:?}");
++            let grey = Colour::finish(Vec::new(), HDR, (white, 0)).apply(lifted([0.0; 3]));
++            assert!(grey[0] > 2.0 / 255.0, "{grey:?}");
 +        }
 +    }
 +
@@ -1749,7 +1971,7 @@ index 0000000..314419c
 +                [bend(Curve::PqEncode, 1.0 / PQ_PEAK, nits); 3]
 +            })
 +            .collect();
-+        let colour = Colour::finish(vec![Step::Table(table)], HDR, 200);
++        let colour = Colour::finish(vec![Step::Table(table)], HDR, (200, 0));
 +        for rgb in COLOURS {
 +            let nits = sent(rgb, white).map(|v| bend(Curve::PqDecode, PQ_PEAK, v));
 +            close(colour.apply(nits.map(|v| (v / peak).powf(1.0 / 2.2))), rgb);
@@ -1758,7 +1980,7 @@ index 0000000..314419c
 +
 +    #[test]
 +    fn highlights_keep_their_hue() {
-+        let colour = Colour::finish(Vec::new(), HDR, 200);
++        let colour = Colour::finish(Vec::new(), HDR, (200, 0));
 +        let [r, g, b] = colour.apply(sent([1.0, 0.5, 0.25], 800.0));
 +        assert!((r - 1.0).abs() < 0.01 && (g - 0.5).abs() < 0.01 && (b - 0.25).abs() < 0.01);
 +    }
@@ -1786,7 +2008,7 @@ index 0000000..314419c
 +        // HDR white at half cover stays white at half cover.
 +        let white = (sent([1.0; 3], 203.0)[0] * 128.0).round() as u8;
 +        let mut pixels = [white, white, white, 128];
-+        Colour::finish(Vec::new(), HDR, 203).apply_rgba(&mut pixels);
++        Colour::finish(Vec::new(), HDR, (203, 0)).apply_rgba(&mut pixels);
 +        assert!(pixels[0] >= 124 && pixels[3] == 128, "{pixels:?}");
 +    }
 +
@@ -1797,7 +2019,7 @@ index 0000000..314419c
 +    }
 +}
 diff --git a/crates/capture/src/convert.rs b/crates/capture/src/convert.rs
-index da1701d..a8a9819 100644
+index da1701d..6035993 100644
 --- a/crates/capture/src/convert.rs
 +++ b/crates/capture/src/convert.rs
 @@ -16,6 +16,7 @@ use ash::vk;
@@ -1808,7 +2030,19 @@ index da1701d..a8a9819 100644
  use crate::vulkan::{Device, Error, Imported, PlaneLayout, driver};
  
  /// The untiled arrangement, as the display interface numbers it.
-@@ -558,11 +559,22 @@ pub struct Converter {
+@@ -180,6 +181,11 @@ impl Depth {
+         }
+     }
+ 
++    /// The depth and the range together, as the shader is told them.
++    pub(crate) fn form(self) -> u32 {
++        u32::from(self.ten_bit()) | u32::from(lowlat_common::full_range()) << 1
++    }
++
+     pub const fn ten_bit(self) -> bool {
+         matches!(self, Self::Ten)
+     }
+@@ -558,11 +564,22 @@ pub struct Converter {
      readback_memory: vk::DeviceMemory,
      /// Mapped once and left mapped. Coherent, so nothing has to invalidate it.
      mapped: *mut u8,
@@ -1834,7 +2068,7 @@ index da1701d..a8a9819 100644
  unsafe impl Send for Converter {}
  
  impl core::fmt::Debug for Converter {
-@@ -584,16 +596,20 @@ const DIGEST_BYTES: u64 = 8;
+@@ -584,16 +601,20 @@ const DIGEST_BYTES: u64 = 8;
  /// The same figure where a length is wanted rather than a device size.
  const DIGEST: usize = 8;
  
@@ -1856,7 +2090,7 @@ index da1701d..a8a9819 100644
              .usage(usage)
              .sharing_mode(vk::SharingMode::EXCLUSIVE);
          // SAFETY: the create info outlives the call.
-@@ -685,6 +701,11 @@ impl Converter {
+@@ -685,6 +706,11 @@ impl Converter {
                  .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                  .descriptor_count(1)
                  .stage_flags(vk::ShaderStageFlags::COMPUTE),
@@ -1868,7 +2102,7 @@ index da1701d..a8a9819 100644
          ];
          let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
          // SAFETY: the bindings outlive the call.
-@@ -723,7 +744,7 @@ impl Converter {
+@@ -723,7 +749,7 @@ impl Converter {
                  .descriptor_count(4),
              vk::DescriptorPoolSize::default()
                  .ty(vk::DescriptorType::STORAGE_BUFFER)
@@ -1877,7 +2111,7 @@ index da1701d..a8a9819 100644
          ];
          let pool_info = vk::DescriptorPoolCreateInfo::default()
              .max_sets(1)
-@@ -772,9 +793,14 @@ impl Converter {
+@@ -772,9 +798,14 @@ impl Converter {
                  | vk::BufferUsageFlags::TRANSFER_SRC
                  | vk::BufferUsageFlags::TRANSFER_DST,
              false,
@@ -1894,7 +2128,7 @@ index da1701d..a8a9819 100644
          // SAFETY: host visible and coherent, and nothing else maps it. It stays
          // mapped for the life of the converter, which is what makes reading it
          // per frame free.
-@@ -789,6 +815,25 @@ impl Converter {
+@@ -789,6 +820,25 @@ impl Converter {
          .map_err(driver)?
          .cast::<u8>();
  
@@ -1920,7 +2154,7 @@ index da1701d..a8a9819 100644
          // Last, so nothing after it can fail and leak it.
          // SAFETY: the create info outlives the call.
          let fence = unsafe { vk_device.create_fence(&vk::FenceCreateInfo::default(), None) }
-@@ -813,9 +858,21 @@ impl Converter {
+@@ -813,9 +863,21 @@ impl Converter {
              readback,
              readback_memory,
              mapped,
@@ -1942,7 +2176,7 @@ index da1701d..a8a9819 100644
      fn build_pipeline(
          device: &ash::Device,
          layout: vk::PipelineLayout,
-@@ -886,6 +943,11 @@ impl Converter {
+@@ -886,6 +948,11 @@ impl Converter {
                  // SAFETY: the wait above means nothing submitted refers to it.
                  vk_device.destroy_image_view(view, None);
              }
@@ -1954,7 +2188,7 @@ index da1701d..a8a9819 100644
              vk_device.unmap_memory(self.readback_memory);
              vk_device.destroy_buffer(self.readback, None);
              vk_device.free_memory(self.readback_memory, None);
-@@ -2004,6 +2066,10 @@ impl Converter {
+@@ -2004,6 +2071,10 @@ impl Converter {
              .buffer(self.summary)
              .offset(0)
              .range(DIGEST_BYTES)];
@@ -1965,7 +2199,7 @@ index da1701d..a8a9819 100644
          let packed = [vk::DescriptorImageInfo::default()
              .image_view(*target.planes.first().ok_or(Error::BadShader)?)
              .image_layout(vk::ImageLayout::GENERAL)];
-@@ -2038,6 +2104,11 @@ impl Converter {
+@@ -2038,6 +2109,11 @@ impl Converter {
                  .dst_binding(5)
                  .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                  .image_info(&packed),
@@ -1977,7 +2211,7 @@ index da1701d..a8a9819 100644
          ];
          // SAFETY: every borrowed structure outlives the call, and the set is
          // idle because its previous submission's fence has fired.
-@@ -2055,7 +2126,9 @@ impl Converter {
+@@ -2055,7 +2131,9 @@ impl Converter {
          groups: Option<(u32, u32)>,
      ) -> Result<(), Error> {
          self.bind_set(device, view, target)?;
@@ -1988,7 +2222,7 @@ index da1701d..a8a9819 100644
      }
  
      fn record(
-@@ -2089,10 +2162,18 @@ impl Converter {
+@@ -2089,10 +2167,18 @@ impl Converter {
          };
          // The capture was last written by the display, which is not this
          // interface. Naming that as the previous owner is what makes its
@@ -2009,7 +2243,16 @@ index da1701d..a8a9819 100644
              .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
              .src_queue_family_index(if source.foreign {
                  vk::QUEUE_FAMILY_FOREIGN_EXT
-@@ -2193,6 +2274,40 @@ impl Converter {
+@@ -2142,7 +2228,7 @@ impl Converter {
+             width: i32::try_from(source.width).unwrap_or(i32::MAX),
+             height: i32::try_from(source.height).unwrap_or(i32::MAX),
+             dither: u32::from(dither),
+-            ten_bit: u32::from(target.depth.ten_bit()),
++            ten_bit: target.depth.form(),
+         };
+         // SAFETY: `Params` is a plain repr(C) value of four four-byte fields
+         // with no padding and no pointers, so its bytes are its representation.
+@@ -2193,6 +2279,40 @@ impl Converter {
              );
          }
  
@@ -2098,10 +2341,10 @@ index 73b666c..a61b84a 100644
                  &mut self.png,
                  &mut self.held,
 diff --git a/crates/capture/src/desktop.rs b/crates/capture/src/desktop.rs
-index 5ba4e3e..f82896f 100644
+index 5ba4e3e..92b6c35 100644
 --- a/crates/capture/src/desktop.rs
 +++ b/crates/capture/src/desktop.rs
-@@ -136,28 +136,54 @@ pub fn placement_of(connector: &str) -> Option<Placement> {
+@@ -136,28 +136,55 @@ pub fn placement_of(connector: &str) -> Option<Placement> {
      None
  }
  
@@ -2150,31 +2393,32 @@ index 5ba4e3e..f82896f 100644
 +    chosen.or_else(at_corner)?.name.clone()
 +}
 +
-+/// How bright SDR white is on one output, as the reported layout has it.
++/// How bright SDR white and black are on one output, as the reported layout
++/// has it: nits, and ten-thousandths of a nit.
 +///
 +/// **Never asks a socket**, so it can be read with every picture.
-+pub fn told_white(connector: &str) -> Option<u32> {
++pub fn told_levels(connector: &str) -> Option<(u32, u32)> {
 +    let told = TOLD.lock().ok()?;
-+    white_in(told.as_ref()?, connector)
++    levels_in(told.as_ref()?, connector)
 +}
 +
 +/// The same, asking the sessions when nothing was reported.
-+pub fn white_of(connector: &str) -> Option<u32> {
++pub fn levels_of(connector: &str) -> Option<(u32, u32)> {
 +    layouts()
 +        .iter()
-+        .find_map(|outputs| white_in(outputs, connector))
++        .find_map(|outputs| levels_in(outputs, connector))
 +}
 +
-+fn white_in(outputs: &[Output], connector: &str) -> Option<u32> {
++fn levels_in(outputs: &[Output], connector: &str) -> Option<(u32, u32)> {
 +    let name = selected_name(outputs, connector)?;
-+    outputs
++    let output = outputs
 +        .iter()
-+        .find(|output| output.name.as_deref() == Some(name))?
-+        .white
++        .find(|output| output.name.as_deref() == Some(name))?;
++    Some((output.white?, output.black.unwrap_or(0)))
  }
  
  /// One output as the layout describes it.
-@@ -175,6 +201,11 @@ pub struct Output {
+@@ -175,6 +202,14 @@ pub struct Output {
      /// The session's transform, in its own numbering: a quarter turn per
      /// step, with the mirrored ones from four.
      pub transform: Option<u32>,
@@ -2183,10 +2427,13 @@ index 5ba4e3e..f82896f 100644
 +    /// How bright the session draws SDR white, in nits. An HDR picture means
 +    /// nothing in SDR terms without it.
 +    pub white: Option<u32>,
++    /// How bright it draws black, in ten-thousandths of a nit. An HDR screen
++    /// is sent its own black and not zero.
++    pub black: Option<u32>,
  }
  
  /// The session's transform as the wire says it.
-@@ -287,6 +318,9 @@ pub fn place(outputs: &[Output], connector: &str) -> Option<Placement> {
+@@ -287,6 +322,9 @@ pub fn place(outputs: &[Output], connector: &str) -> Option<Placement> {
  #[derive(Debug)]
  pub struct Watch {
      session: Session,
@@ -2196,7 +2443,7 @@ index 5ba4e3e..f82896f 100644
  }
  
  impl Watch {
-@@ -306,7 +340,8 @@ impl Watch {
+@@ -306,7 +344,8 @@ impl Watch {
          let stream = UnixStream::connect(socket).ok()?;
          let mut session = Session::new(stream);
          let outputs = session.snapshot()?;
@@ -2206,7 +2453,7 @@ index 5ba4e3e..f82896f 100644
      }
  
      /// Wait for the layout to change, and answer with what it became.
-@@ -354,7 +389,12 @@ impl Watch {
+@@ -354,7 +393,12 @@ impl Watch {
              .stream
              .set_read_timeout(Some(TIMEOUT))
              .map_err(|_| Ended)?;
@@ -2220,7 +2467,7 @@ index 5ba4e3e..f82896f 100644
      }
  }
  
-@@ -444,6 +484,19 @@ struct Session {
+@@ -444,6 +488,19 @@ struct Session {
      /// removed can be found again: removal names what was advertised, not what
      /// was bound for it.
      named: HashMap<u32, u32>,
@@ -2240,7 +2487,7 @@ index 5ba4e3e..f82896f 100644
      /// Whatever has arrived and is not yet a whole message.
      pending: Vec<u8>,
      /// Whether anything about the layout has actually changed since this was
-@@ -462,6 +515,13 @@ impl Session {
+@@ -462,6 +519,13 @@ impl Session {
              outputs: HashMap::new(),
              described: HashMap::new(),
              named: HashMap::new(),
@@ -2254,7 +2501,7 @@ index 5ba4e3e..f82896f 100644
              pending: Vec::new(),
              moved: false,
          }
-@@ -503,16 +563,78 @@ impl Session {
+@@ -503,16 +567,78 @@ impl Session {
              self.described.insert(described, output);
          }
          self.settle()?;
@@ -2333,7 +2580,7 @@ index 5ba4e3e..f82896f 100644
      fn allocate(&mut self) -> u32 {
          let id = self.next;
          self.next = self.next.saturating_add(1);
-@@ -618,6 +740,38 @@ impl Session {
+@@ -618,6 +744,46 @@ impl Session {
              self.moved |= *output != before;
              return Some(());
          }
@@ -2361,18 +2608,26 @@ index 5ba4e3e..f82896f 100644
 +            return Some(());
 +        }
 +        if let Some(output) = self.contents.get(&object) {
-+            // The darkest, the brightest, and the white SDR is drawn at.
-+            if opcode == 6
-+                && let Some(output) = self.outputs.get_mut(output)
-+            {
-+                output.white = trailing_u32(body);
++            if let Some(output) = self.outputs.get_mut(output) {
++                match opcode {
++                    // The curve's darkest and brightest, and the white SDR is
++                    // drawn at.
++                    6 => {
++                        output.black = read_u32(body);
++                        output.white = trailing_u32(body);
++                    }
++                    // The screen's own darkest, sent after. Black is drawn at
++                    // whichever of the two is higher.
++                    8 => output.black = output.black.max(read_u32(body)),
++                    _ => {}
++                }
 +            }
 +            return Some(());
 +        }
          let Some(&output) = self.described.get(&object) else {
              return Some(());
          };
-@@ -647,7 +801,7 @@ impl Session {
+@@ -647,7 +813,7 @@ impl Session {
          Some(())
      }
  
@@ -2381,7 +2636,7 @@ index 5ba4e3e..f82896f 100644
      fn global(&mut self, body: &[u8]) {
          let (Some(name), Some(interface), Some(version)) = (
              read_u32(body.get(..4).unwrap_or_default()),
-@@ -670,6 +824,13 @@ impl Session {
+@@ -670,6 +836,13 @@ impl Session {
              "zxdg_output_manager_v1" if self.manager.is_none() && version >= 2 => {
                  self.manager = Some(self.bind(name, &interface, version.min(3)));
              }
@@ -2395,7 +2650,7 @@ index 5ba4e3e..f82896f 100644
              _ => {}
          }
      }
-@@ -686,6 +847,7 @@ impl Session {
+@@ -686,6 +859,7 @@ impl Session {
              self.moved = true;
          }
          self.described.retain(|_, output| *output != object);
@@ -2403,7 +2658,7 @@ index 5ba4e3e..f82896f 100644
      }
  
      fn bind(&mut self, name: u32, interface: &str, version: u32) -> u32 {
-@@ -716,8 +878,47 @@ mod tests {
+@@ -716,8 +890,55 @@ mod tests {
              y: Some(y),
              width: Some(width),
              height: Some(height),
@@ -2443,17 +2698,25 @@ index 5ba4e3e..f82896f 100644
 +
 +        session.contents.insert(30, 9);
 +        let mut body = Vec::new();
-+        for value in [0u32, 1000, 250] {
++        for value in [50u32, 10_000, 250] {
 +            put_u32(&mut body, value);
-         }
++        }
 +        session.event(30, 6, &body).expect("luminances");
 +        let outputs: Vec<Output> = session.outputs.values().cloned().collect();
-+        assert_eq!(white_in(&outputs, "DP-1"), Some(250));
++        assert_eq!(levels_in(&outputs, "DP-1"), Some((250, 50)));
++        // The screen's own black counts when it is the brighter of the two.
++        let mut body = Vec::new();
++        for value in [2_000u32, 800] {
++            put_u32(&mut body, value);
+         }
++        session.event(30, 8, &body).expect("target luminance");
++        let outputs: Vec<Output> = session.outputs.values().cloned().collect();
++        assert_eq!(levels_in(&outputs, "DP-1"), Some((250, 2_000)));
      }
  
      #[test]
 diff --git a/crates/capture/src/gl.rs b/crates/capture/src/gl.rs
-index b819828..122b4db 100644
+index b819828..2df3be6 100644
 --- a/crates/capture/src/gl.rs
 +++ b/crates/capture/src/gl.rs
 @@ -780,6 +780,8 @@ pub struct Converter {
@@ -2517,6 +2780,15 @@ index b819828..122b4db 100644
              (gl.BindBufferBase)(raw::SHADER_STORAGE_BUFFER, 4, self.summary);
  
              (gl.Uniform2i)(
+@@ -1224,7 +1253,7 @@ impl Converter {
+             // rather than at link time: one program serves both, and a stale
+             // uniform would convert with the other depth's range constants and
+             // produce a picture that is merely a little washed out.
+-            (gl.Uniform1ui)(2, u32::from(target.depth.ten_bit()));
++            (gl.Uniform1ui)(2, target.depth.form());
+ 
+             (gl.DispatchCompute)(groups_x, groups_y, 1);
+             (gl.MemoryBarrier)(raw::AFTER_DISPATCH);
 @@ -1245,6 +1274,7 @@ impl Converter {
          // them, because every run here waits before it returns.
          unsafe {
@@ -2880,8 +3152,26 @@ index 9d8687b..30cd49f 100644
      }
  
      /// The node numbers have to come out of the encoding the kernel uses, which
+diff --git a/crates/common/src/lib.rs b/crates/common/src/lib.rs
+index 7e923dd..e844efe 100644
+--- a/crates/common/src/lib.rs
++++ b/crates/common/src/lib.rs
+@@ -17,3 +17,13 @@ pub mod wait;
+ pub mod alloc_counter;
+ 
+ pub mod sync;
++
++/// Whether the owner asked for full-range video: black at zero and white at
++/// the top, for a client that shows limited-range black as grey.
++///
++/// Read once, and by the conversion and every encoder alike: pixels in one
++/// range labelled as the other are wrong on every client.
++pub fn full_range() -> bool {
++    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ASKED.get_or_init(|| std::env::var("LOWLAT_FULL_RANGE").is_ok_and(|value| value == "1"))
++}
 diff --git a/crates/daemon/src/channel.rs b/crates/daemon/src/channel.rs
-index d4d006b..dd206ac 100644
+index d4d006b..dfcae95 100644
 --- a/crates/daemon/src/channel.rs
 +++ b/crates/daemon/src/channel.rs
 @@ -799,9 +799,12 @@ fn deliver_clipboard(body: &[u8], active: Option<u32>) -> bool {
@@ -2900,7 +3190,7 @@ index d4d006b..dd206ac 100644
  }
  
  pub(crate) fn clipboard_sender(peer: Peer) -> bool {
-@@ -850,6 +853,10 @@ pub(crate) fn is_layout(body: &[u8]) -> Option<Vec<lowlat::capture::Output>> {
+@@ -850,6 +853,13 @@ pub(crate) fn is_layout(body: &[u8]) -> Option<Vec<lowlat::capture::Output>> {
                  transform: read(output, "transform")
                      .and_then(|value| value.as_u64())
                      .and_then(|value| u32::try_from(value).ok()),
@@ -2908,41 +3198,108 @@ index d4d006b..dd206ac 100644
 +                white: read(output, "white")
 +                    .and_then(|value| value.as_u64())
 +                    .and_then(|value| u32::try_from(value).ok()),
++                black: read(output, "black")
++                    .and_then(|value| value.as_u64())
++                    .and_then(|value| u32::try_from(value).ok()),
              })
              .collect(),
      )
-@@ -867,6 +874,8 @@ pub(crate) fn layout(outputs: &[lowlat::capture::Output]) -> String {
+@@ -867,6 +877,9 @@ pub(crate) fn layout(outputs: &[lowlat::capture::Output]) -> String {
                  "width": output.width,
                  "height": output.height,
                  "transform": output.transform,
 +                "primary": output.primary,
 +                "white": output.white,
++                "black": output.black,
              })
          })
          .collect();
-@@ -1381,6 +1390,8 @@ mod tests {
+@@ -1381,6 +1394,9 @@ mod tests {
                  width: Some(2560),
                  height: Some(1440),
                  transform: Some(0),
 +                primary: false,
 +                white: None,
++                black: None,
              },
              lowlat::capture::Output {
                  name: Some("HDMI-A-1".to_string()),
-@@ -1389,6 +1400,8 @@ mod tests {
+@@ -1389,6 +1405,9 @@ mod tests {
                  width: Some(1080),
                  height: Some(1920),
                  transform: Some(1),
 +                primary: true,
 +                white: Some(250),
++                black: Some(50),
              },
              // Half described, which is an ordinary intermediate state.
              lowlat::capture::Output {
+diff --git a/crates/encode/src/h264.rs b/crates/encode/src/h264.rs
+index 154de58..5931874 100644
+--- a/crates/encode/src/h264.rs
++++ b/crates/encode/src/h264.rs
+@@ -114,7 +114,7 @@ pub fn sequence_parameter_set(params: &Params, out: &mut [u8]) -> Option<usize>
+     w.bit(false); // no overscan information
+     w.bit(true); // video signal type present
+     w.bits(VIDEO_FORMAT_UNSPECIFIED, 3);
+-    w.bit(false); // limited range
++    w.bit(lowlat_common::full_range()); // full range
+     w.bit(true); // colour description present
+     w.bits(BT709, 8); // primaries
+     w.bits(BT709, 8); // transfer
+diff --git a/crates/encode/src/h265.rs b/crates/encode/src/h265.rs
+index 81094c0..d099602 100644
+--- a/crates/encode/src/h265.rs
++++ b/crates/encode/src/h265.rs
+@@ -327,7 +327,7 @@ pub fn sequence_parameter_set(params: &Params, out: &mut [u8]) -> Option<usize>
+     w.bit(false); // overscan_info_present_flag
+     w.bit(true); // video_signal_type_present_flag
+     w.bits(VIDEO_FORMAT_UNSPECIFIED, 3);
+-    w.bit(false); // video_full_range_flag: limited
++    w.bit(lowlat_common::full_range()); // video_full_range_flag
+     w.bit(true); // colour_description_present_flag
+     w.bits(BT709, 8); // primaries
+     w.bits(BT709, 8); // transfer
 diff --git a/crates/encode/src/nvenc.rs b/crates/encode/src/nvenc.rs
-index 87a1b01..03572ff 100644
+index 87a1b01..3beec57 100644
 --- a/crates/encode/src/nvenc.rs
 +++ b/crates/encode/src/nvenc.rs
-@@ -1186,6 +1186,12 @@ impl<'a> Session<'a> {
+@@ -208,8 +208,10 @@ mod tests {
+         // A zero frame rate divides by one rather than panicking.
+         assert_eq!(
+             super::vbv_bits(1_000_000, 0),
+-            super::VBV_MAX_BITS.min(3_100_000)
++            1_000_000
+         );
++        // A high rate is not held under itself.
++        assert_eq!(super::vbv_bits(300_000_000, 60), 5_000_000);
+         // And it is strictly more than the one frame this used to be.
+         for (bps, fps) in [(4_900_000u32, 120u32), (10_000_000, 60), (2_000_000, 30)] {
+             assert!(
+@@ -919,8 +921,6 @@ mod colour {
+     pub(super) const VIDEO_FORMAT_UNSPECIFIED: u32 = 5;
+     /// BT.709 for all three of primaries, transfer and matrix.
+     pub(super) const BT709: u32 = 1;
+-    /// Limited range, measured from a recorded session rather than chosen.
+-    pub(super) const FULL_RANGE: u32 = 0;
+ }
+ 
+ /// One eight-bit plane as ten-bit samples, packed tightly.
+@@ -1083,7 +1083,12 @@ const VBV_MAX_BITS: u32 = 768_000;
+ fn vbv_bits(bitrate_bps: u32, fps: u32) -> u32 {
+     let per_frame = bitrate_bps / fps.max(1);
+     let scaled = u64::from(per_frame) * u64::from(VBV_FRAME_TENTHS) / 10;
+-    u32::try_from(scaled).unwrap_or(u32::MAX).min(VBV_MAX_BITS)
++    // **Never under one frame's budget**, or the buffer and not the rate is
++    // what the picture gets: 46 Mbit/s at sixty frames, whatever was asked.
++    u32::try_from(scaled)
++        .unwrap_or(u32::MAX)
++        .min(VBV_MAX_BITS)
++        .max(per_frame)
+ }
+ 
+ impl<'a> Session<'a> {
+@@ -1186,6 +1191,12 @@ impl<'a> Session<'a> {
              match config.codec {
                  Codec::H264 => {
                      let h264 = &mut encode_config.encodeCodecConfig.h264Config;
@@ -2955,7 +3312,16 @@ index 87a1b01..03572ff 100644
                      h264.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
                      // Parameter sets on every keyframe. A guest that joins
                      // mid-stream is then decodable from the next keyframe
-@@ -1210,6 +1216,11 @@ impl<'a> Session<'a> {
+@@ -1202,7 +1213,7 @@ impl<'a> Session<'a> {
+                     vui.bitstreamRestrictionFlag = 1;
+                     vui.videoSignalTypePresentFlag = 1;
+                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
+-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
++                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
+                     vui.colourDescriptionPresentFlag = 1;
+                     vui.colourPrimaries = colour::BT709;
+                     vui.transferCharacteristics = colour::BT709;
+@@ -1210,12 +1221,17 @@ impl<'a> Session<'a> {
                  }
                  Codec::H265 => {
                      let hevc = &mut encode_config.encodeCodecConfig.hevcConfig;
@@ -2967,8 +3333,28 @@ index 87a1b01..03572ff 100644
                      hevc.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
                      hevc.set_repeatSPSPPS(1);
                      let vui = &mut hevc.hevcVUIParameters;
+                     vui.videoSignalTypePresentFlag = 1;
+                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
+-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
++                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
+                     vui.colourDescriptionPresentFlag = 1;
+                     vui.colourPrimaries = colour::BT709;
+                     vui.transferCharacteristics = colour::BT709;
+diff --git a/crates/encode/src/vulkan.rs b/crates/encode/src/vulkan.rs
+index a970500..08fd9e4 100644
+--- a/crates/encode/src/vulkan.rs
++++ b/crates/encode/src/vulkan.rs
+@@ -1300,7 +1300,7 @@ impl Device {
+         vui.max_dec_frame_buffering = 1;
+         vui.flags.set_video_signal_type_present_flag(1);
+         vui.video_format = VIDEO_FORMAT_UNSPECIFIED;
+-        vui.flags.set_video_full_range_flag(0);
++        vui.flags.set_video_full_range_flag(u32::from(lowlat_common::full_range()));
+         vui.flags.set_color_description_present_flag(1);
+         vui.colour_primaries = BT709;
+         vui.transfer_characteristics = BT709;
 diff --git a/crates/host/src/display.rs b/crates/host/src/display.rs
-index a9e048b..5d88da6 100644
+index a9e048b..ba79e2a 100644
 --- a/crates/host/src/display.rs
 +++ b/crates/host/src/display.rs
 @@ -17,6 +17,7 @@
@@ -3020,7 +3406,7 @@ index a9e048b..5d88da6 100644
      modifier: u64,
  }
  
-@@ -677,6 +696,13 @@ pub struct Display {
+@@ -677,6 +696,14 @@ pub struct Display {
      /// for an answer that does not change.
      cursor_plane: Option<CursorPlane>,
      cursor: Watcher,
@@ -3028,13 +3414,14 @@ index a9e048b..5d88da6 100644
 +    /// device will not say, and then both are taken as plain SDR.
 +    colour: Option<Reader>,
 +    cursor_colour: Option<Reader>,
-+    /// The connector alone, and how bright its session draws SDR white.
++    /// The connector alone, and how bright its session draws SDR white and
++    /// black.
 +    connector: Option<String>,
-+    white: Option<u32>,
++    levels: Option<(u32, u32)>,
      /// Latched when the display changed size, and taken by the loop.
      resized: bool,
      /// What is being captured, by the name one is asked for by.
-@@ -838,9 +864,28 @@ impl Display {
+@@ -838,9 +865,28 @@ impl Display {
              pipeline.depth()
          );
  
@@ -3048,10 +3435,10 @@ index a9e048b..5d88da6 100644
 +            .cursor_plane
 +            .as_ref()
 +            .and_then(|at| Reader::new(&card, at.plane, layout.primary_plane));
-+        let white = layout
++        let levels = layout
 +            .connector
 +            .as_deref()
-+            .and_then(lowlat_capture::desktop::white_of);
++            .and_then(lowlat_capture::desktop::levels_of);
 +
          Ok(Self {
              card,
@@ -3059,11 +3446,11 @@ index a9e048b..5d88da6 100644
 +            colour,
 +            cursor_colour,
 +            connector: layout.connector.clone(),
-+            white,
++            levels,
              plane: layout.primary_plane,
              crtc_index: layout.crtc_index,
              shape,
-@@ -1179,14 +1224,13 @@ impl Display {
+@@ -1179,14 +1225,13 @@ impl Display {
          // **Asked for nothing means the main screen, not the first one found.**
          // Walking the devices in order answers with whichever card the kernel
          // enumerated first, which on a machine with two is a coin flip and on
@@ -3082,7 +3469,7 @@ index a9e048b..5d88da6 100644
              return Ok(found);
          }
          Self::walk(wanted)
-@@ -1195,6 +1239,7 @@ impl Display {
+@@ -1195,6 +1240,7 @@ impl Display {
      /// Open the first device that is lighting the output asked for.
      fn walk(wanted: Option<&str>) -> Result<(std::path::PathBuf, Card, scanout::Layout), Error> {
          let mut last = scanout::Error::NoScanout;
@@ -3090,7 +3477,7 @@ index a9e048b..5d88da6 100644
          for index in 0..NODES {
              let node = std::path::PathBuf::from(format!("/dev/dri/card{index}"));
              if !node.exists() {
-@@ -1221,15 +1266,39 @@ impl Display {
+@@ -1221,15 +1267,39 @@ impl Display {
                          layout.connector.as_deref().unwrap_or("an unnamed output"),
                          node.display()
                      );
@@ -3135,16 +3522,16 @@ index a9e048b..5d88da6 100644
              lowlat_common::log_warn!("display: no output named {wanted} is lit");
          }
          Err(Error::Capture(last))
-@@ -1345,6 +1414,16 @@ impl Display {
+@@ -1345,6 +1415,16 @@ impl Display {
  
          let key = self.ensure_import(&fb)?;
  
-+        let white = self.connector.as_deref();
-+        self.white = white
-+            .and_then(lowlat_capture::desktop::told_white)
-+            .or(self.white);
++        let connector = self.connector.as_deref();
++        self.levels = connector
++            .and_then(lowlat_capture::desktop::told_levels)
++            .or(self.levels);
 +        if let Some(colour) = self.colour.as_mut()
-+            && colour.refresh(&self.card, self.white)
++            && colour.refresh(&self.card, self.levels)
 +        {
 +            self.pipeline.set_colour(colour.colour());
 +        }
@@ -3152,12 +3539,12 @@ index a9e048b..5d88da6 100644
          // The slot is chosen and the cursor advanced before anything is
          // borrowed out of the targets, because the registration handed back
          // borrows them until the caller is done with it.
-@@ -1446,6 +1525,11 @@ impl Display {
+@@ -1446,6 +1526,11 @@ impl Display {
      /// the same thing to a peer: do not draw one.
      pub fn pointer(&mut self) -> Option<Pointer> {
          let at = self.cursor_plane.as_ref()?;
 +        if let Some(colour) = self.cursor_colour.as_mut()
-+            && colour.refresh(&self.card, self.white)
++            && colour.refresh(&self.card, self.levels)
 +        {
 +            self.cursor.set_colour(colour.colour());
 +        }
@@ -3165,7 +3552,7 @@ index a9e048b..5d88da6 100644
              Ok(pointer) => pointer,
              Err(error) => {
 diff --git a/packaging/openparsec/openparsec-apply b/packaging/openparsec/openparsec-apply
-index 5a69a6b..407085b 100755
+index 5a69a6b..c6eb7db 100755
 --- a/packaging/openparsec/openparsec-apply
 +++ b/packaging/openparsec/openparsec-apply
 @@ -9,10 +9,9 @@ import glob, json, math, os, pwd, re, shlex, stat, subprocess, sys, tempfile, ti
@@ -3185,11 +3572,25 @@ index 5a69a6b..407085b 100755
      default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
                 "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
 -               "owner_uid": uid, "dual": True, "codec2": "h264"}
-+               "owner_uid": uid, "dual": False, "codec2": "h264", "output2": ""}
++               "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
      if not isinstance(data, dict) or set(data) - set(default):
          fail("unknown fields")
      config = default | data
-@@ -133,6 +132,8 @@ def checked(data, uid):
+@@ -121,18 +120,20 @@ def checked(data, uid):
+         if type(config[key]) is not int or not (config[key] == 0 or 15 <= config[key] <= 240):
+             fail(f"{key} out of range")
+     for key in ("bitrate", "bitrate2"):
+-        if type(config[key]) is not int or not 2 <= config[key] <= 100:
++        if type(config[key]) is not int or not 1 <= config[key] <= 2000:
+             fail(f"{key} out of range")
+     if config["owner_uid"] != uid:
+         fail("owner differs from caller")
+     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
+         fail("invalid codec or encoder")
+-    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool:
++    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool or type(config["full_range"]) is not bool:
+         fail("boolean expected")
+     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
          fail("invalid name")
      if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
          fail("invalid output")
@@ -3198,7 +3599,7 @@ index 5a69a6b..407085b 100755
      return config
  
  
-@@ -152,7 +153,7 @@ def environment(config):
+@@ -152,10 +153,11 @@ def environment(config):
              f"OPEN_PARSEC_OWNER_UID={uid}\n"
              f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
              "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
@@ -3207,7 +3608,11 @@ index 5a69a6b..407085b 100755
              f"LOWLAT_SECOND_FPS={config['fps2']}\n"
              f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
              f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
-@@ -178,7 +179,8 @@ def connector_paths(name):
++            f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
+             f"PULSE_SERVER=unix:/run/user/{uid}/pulse/native\n"
+             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
+ 
+@@ -178,7 +180,8 @@ def connector_paths(name):
      found = sorted(glob.glob(f"/sys/class/drm/card[0-9]*-{name}"))
      if not found:
          fail(f"{name}: connector not found")
@@ -3217,7 +3622,7 @@ index 5a69a6b..407085b 100755
      card = os.path.basename(sysfs).split("-", 1)[0][4:]
      debug = f"/sys/kernel/debug/dri/{card}/{name}"
      if not os.path.exists(debug + "/edid_override"):
-@@ -186,13 +188,14 @@ def connector_paths(name):
+@@ -186,13 +189,14 @@ def connector_paths(name):
      return sysfs, debug
  
  
@@ -3235,7 +3640,7 @@ index 5a69a6b..407085b 100755
          data = open(sysfs + "/edid", "rb").read()
          if len(data) < 128:
              fail(f"{name}: no EDID to start from")
-@@ -223,7 +226,7 @@ def hotplug(sysfs, debug):
+@@ -223,7 +227,7 @@ def hotplug(sysfs, debug):
  
  
  def custom_modes(name, specs):
@@ -3244,7 +3649,7 @@ index 5a69a6b..407085b 100755
          fail("screen not allowed: " + name)
      modes = []
      for spec in specs:
-@@ -232,7 +235,7 @@ def custom_modes(name, specs):
+@@ -232,7 +236,7 @@ def custom_modes(name, specs):
              fail("mode must look like 2560x1080@120")
          modes.append(tuple(int(v) for v in match.groups()))
      sysfs, debug = connector_paths(name)
@@ -3451,10 +3856,10 @@ index 26cd5fb..d85afe7 100644
  </policyconfig>
 diff --git a/tests/openparsec/test_apply.py b/tests/openparsec/test_apply.py
 new file mode 100644
-index 0000000..ec21d1b
+index 0000000..baf7305
 --- /dev/null
 +++ b/tests/openparsec/test_apply.py
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,45 @@
 +import importlib.machinery
 +import importlib.util
 +import tempfile
@@ -3486,6 +3891,16 @@ index 0000000..ec21d1b
 +                with self.subTest(name=name), self.assertRaises(SystemExit): helper.custom_modes(name, [])
 +            for value in ('DP-1\nX=1', '../DP-1', 3):
 +                with self.subTest(value=value), self.assertRaises(SystemExit): helper.checked({'output2': value}, 1000)
++
++    def test_bitrate_is_free_and_the_colour_range_reaches_the_service(self):
++        with mock.patch('sys.stderr'):
++            for value in ({'bitrate': 0}, {'bitrate': 2001}, {'bitrate2': 1.5}, {'full_range': 1}):
++                with self.subTest(value=value), self.assertRaises(SystemExit): helper.checked(value, 1000)
++        for full in (False, True):
++            text = helper.environment(helper.checked({'bitrate': 400, 'bitrate2': 150, 'full_range': full}, 1000))
++            self.assertIn('--bitrate 400', text)
++            self.assertIn('LOWLAT_SECOND_BITRATE=150\n', text)
++            self.assertIn(f'LOWLAT_FULL_RANGE={int(full)}\n', text)
 +
 +
 +if __name__ == '__main__':

@@ -4,7 +4,7 @@ The official Parsec app on Linux can only connect to other computers. OpenParsec
 
 This is the Arch variant of [Open Parsec for Linux](https://github.com/cottarts/Open-Parsec-for-Linux), which is based on [Lowlat](https://github.com/nomi-san/lowlat). **On Ubuntu, use the original.** It is not the [iPad client](https://github.com/hugeBlack/OpenParsec) of the same name, whose logo it uses.
 
-> **Status:** early. Hosting has been confirmed over a real connection on an AMD card with Plasma 6. On NVIDIA it connects, but H.265 video was smeared in the first test; a fix is in and not confirmed yet.
+> **Status:** early. Hosting has been confirmed over a real connection on AMD and NVIDIA cards.
 
 ## Features
 

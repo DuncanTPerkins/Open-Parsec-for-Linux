@@ -6,6 +6,7 @@ post_upgrade() {
   echo '==> To use the new version (this disconnects clients):'
   echo '      sudo systemctl restart open-parsecd.service'
   echo '      systemctl --user restart open-parsec-session.service'
+  echo '    Open the panel again as well; that closes the old one.'
 }
 
 pre_remove() {
