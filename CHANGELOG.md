@@ -1,3 +1,9 @@
+# Arch package 0.2.0-5 — 2026-12-28
+
+- Fix washed-out colours when HDR or wide color gamut is on in Plasma. The host now converts the picture and the pointer to SDR, using the desktop's own SDR brightness setting. Highlights brighter than SDR white are brought down to it.
+- The automatic main screen is now the primary one chosen in Plasma. Desktops that do not name one still use the screen at the top left.
+- Streaming a second screen is off until you turn it on. Saved settings are kept.
+
 # Arch package 0.2.0-4 — 2026-12-28
 
 - Fix connections with working input but no video. The host rejected some of the pixel formats Plasma picks: ten-bit with red and blue swapped, and sixteen-bit, which "Prefer color accuracy" uses. Plasma's choice between two equal ten-bit formats is arbitrary, so this affected some computers and not others.

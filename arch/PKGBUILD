@@ -2,14 +2,14 @@
 # bundled there are deleted before anything is compiled.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=4
+pkgrel=5
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/Imdabossou/OpenParsec'
 license=('MIT' 'GPL-3.0-only')
 depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libayatana-appindicator' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
-makedepends=('cargo')
+makedepends=('cargo' 'glslang' 'spirv-tools')
 optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
             'libkscreen: display modes on Plasma'
             'vulkan-radeon: AMD capture conversion'
@@ -26,8 +26,8 @@ source=("https://github.com/cottarts/Open-Parsec-for-Linux/raw/v$pkgver/$_archiv
         'arch.patch'
         'open-parsec-setup')
 sha256sums=('ff1bcdcaa74fe682e0c67c70173f47748ba77262b13f11465b244c120c2d707c'
-            'fa1add65fc68d2bb478e7d01a67c772f52c19edc40e7b5535b7fcdb2ba5f22d4'
-            'f8d940c8c6f98f10787fce9954fee1097ef957d68f65e91e0d8093f06e1407ac')
+            'ba168247b67c5d525f9804cae1dd7bd3d5e558b7be3fc71156d6cff35772b18a'
+            'e40f5e7decbdf5a1ad9801f46c71022fc30124e051bd4f4bc2c04c7186298c89')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -43,6 +43,8 @@ prepare() {
 build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # arch.patch changes the shader source; the compiled ones beside it are old.
+  bash scripts/build-shaders.sh
   cargo build --frozen --release -p lowlatd -p open-parsec-probe
 }
 

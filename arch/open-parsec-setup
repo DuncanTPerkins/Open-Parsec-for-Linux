@@ -51,7 +51,7 @@ import control, displays
 directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'openparsec'
 try: config = control.load(directory)
 except (ValueError, OSError) as error: sys.exit(f'{directory}/settings.json: {error}')
-try: first = displays.corner(displays.monitors())
+try: first = displays.main_screen(displays.monitors())
 except displays.ERRORS: first = None
 config['output2'] = displays.choose(config, displays.connected(), first)[1] or ''
 print(control.environment(control.save(directory, config)), end='')
