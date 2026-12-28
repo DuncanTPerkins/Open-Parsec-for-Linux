@@ -43,7 +43,12 @@ The official Parsec client for Linux can fail to decode with FFmpeg 8; see [clie
 
 ## Update
 
-Pull, then run `makepkg -si` again in `arch/` and restart `open-parsecd.service`. Restarting disconnects clients.
+Install the newer package from [Releases](https://github.com/Imdabossou/OpenParsec/releases) with `pacman -U`, or pull and run `makepkg -si` again in `arch/`. Then restart both services, which disconnects clients:
+
+```sh
+sudo systemctl restart open-parsecd.service
+systemctl --user restart open-parsec-session.service
+```
 
 ## Remove
 

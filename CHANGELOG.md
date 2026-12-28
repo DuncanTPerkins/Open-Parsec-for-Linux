@@ -1,3 +1,9 @@
+# Arch package 0.2.0-3 — 2026-12-28
+
+- First downloadable package, on the Releases page.
+- The original project's Ubuntu archives are no longer in this repository. The build downloads the 0.2.0 source itself.
+- The official Parsec app is listed as an optional dependency, for connecting to other computers.
+
 # Arch package 0.2.0-2 — 2026-12-22
 
 - The panel and the host now agree on the automatic main screen: the one at the top left of the desktop.

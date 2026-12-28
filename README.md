@@ -1,6 +1,6 @@
 # OpenParsec
 
-An experimental Parsec **host** for Arch Linux, with a GTK control panel and KDE Plasma support. Connect to your Arch PC from the official Parsec clients.
+The official Parsec app on Linux can only connect to other computers. OpenParsec adds the missing part, **hosting**: connect to your Arch PC from Parsec on another device. It has a GTK control panel and supports KDE Plasma.
 
 This is the Arch variant of [Open Parsec for Linux](https://github.com/cottarts/Open-Parsec-for-Linux), which is based on [Lowlat](https://github.com/nomi-san/lowlat). **On Ubuntu, use the original.** It is not the [iPad client](https://github.com/hugeBlack/OpenParsec) of the same name, whose logo it uses.
 
@@ -18,7 +18,16 @@ PipeWire capture and AV1 are not supported. You need a Parsec account.
 
 ## Install
 
-On x86_64 with a working Vulkan driver and hardware encoder:
+You need an x86_64 PC with a working Vulkan driver and hardware encoder.
+
+**Package:** download the newest `.pkg.tar.zst` from [Releases](https://github.com/Imdabossou/OpenParsec/releases), then in the folder you saved it to:
+
+```sh
+sudo pacman -U ./open-parsec-*-x86_64.pkg.tar.zst
+open-parsec-setup
+```
+
+**Or build it yourself:**
 
 ```sh
 sudo pacman -S --needed base-devel git
