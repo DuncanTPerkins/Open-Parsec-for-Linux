@@ -2715,6 +2715,35 @@ index d4d006b..dd206ac 100644
              },
              // Half described, which is an ordinary intermediate state.
              lowlat::capture::Output {
+diff --git a/crates/encode/src/nvenc.rs b/crates/encode/src/nvenc.rs
+index 87a1b01..03572ff 100644
+--- a/crates/encode/src/nvenc.rs
++++ b/crates/encode/src/nvenc.rs
+@@ -1186,6 +1186,12 @@ impl<'a> Session<'a> {
+             match config.codec {
+                 Codec::H264 => {
+                     let h264 = &mut encode_config.encodeCodecConfig.h264Config;
++                    // **One reference, as every other backend here codes.**
++                    // Left to the preset the encoder may predict from
++                    // several earlier pictures, and a decoder that keeps
++                    // fewer goes on decoding from the wrong one without
++                    // reporting anything.
++                    h264.maxNumRefFrames = 1;
+                     h264.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
+                     // Parameter sets on every keyframe. A guest that joins
+                     // mid-stream is then decodable from the next keyframe
+@@ -1210,6 +1216,11 @@ impl<'a> Session<'a> {
+                 }
+                 Codec::H265 => {
+                     let hevc = &mut encode_config.encodeCodecConfig.hevcConfig;
++                    // One reference, as above. The buffer alone is not
++                    // enough: the list the slices default to is the preset's
++                    // still, and the sequence set says so.
++                    hevc.maxNumRefFramesInDPB = 1;
++                    hevc.numRefL0 = f::NV_ENC_NUM_REF_FRAMES_1;
+                     hevc.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
+                     hevc.set_repeatSPSPPS(1);
+                     let vui = &mut hevc.hevcVUIParameters;
 diff --git a/crates/host/src/display.rs b/crates/host/src/display.rs
 index a9e048b..5d88da6 100644
 --- a/crates/host/src/display.rs

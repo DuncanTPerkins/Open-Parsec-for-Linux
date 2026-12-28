@@ -1,3 +1,9 @@
+# Arch package 0.2.0-6 — 2026-12-28
+
+- NVIDIA: limit the encoder to one reference picture, to address smeared, broken H.265 video seen on the first NVIDIA test. Not confirmed on NVIDIA hardware yet. AMD and Intel are unchanged.
+
+The approach comes from [lowlat](https://github.com/nomi-san/lowlat) (`601568fa`).
+
 # Arch package 0.2.0-5 — 2026-12-28
 
 - Fix washed-out colours when HDR or wide color gamut is on in Plasma. The host now converts the picture and the pointer to SDR, using the desktop's own SDR brightness setting. Highlights brighter than SDR white are brought down to it.
