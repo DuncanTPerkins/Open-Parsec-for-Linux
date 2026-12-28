@@ -14,6 +14,7 @@ This is the Arch variant of [Open Parsec for Linux](https://github.com/cottarts/
 - **Control panel:** live status, connected clients, profiles and a tray icon, in English or French.
 - **Updates from the panel:** check for a new release and install it with one button.
 - **Wi-Fi check:** the panel warns when Wi-Fi power saving is on and can turn it off.
+- **Your colours:** the panel follows your Plasma colour scheme or GTK theme, light or dark.
 - **Built from source:** a normal pacman package; the binaries bundled in the release archive are not used.
 
 PipeWire capture and AV1 are not supported. You need a Parsec account.

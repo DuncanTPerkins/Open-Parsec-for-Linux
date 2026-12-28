@@ -2,7 +2,7 @@
 # bundled there are deleted before anything is compiled.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=8
+pkgrel=9
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/Imdabossou/OpenParsec'
@@ -27,7 +27,7 @@ source=("https://github.com/cottarts/Open-Parsec-for-Linux/raw/v$pkgver/$_archiv
         'arch.patch'
         'open-parsec-setup')
 sha256sums=('ff1bcdcaa74fe682e0c67c70173f47748ba77262b13f11465b244c120c2d707c'
-            '51f0891e8884a6befc83e16b18835b506568743273a64fac06b3d08b7536166b'
+            'ab00699fd0f0f1addad2f96b9ece00b8b979e1e4db5cd7c136ee2c74c6794da0'
             'e40f5e7decbdf5a1ad9801f46c71022fc30124e051bd4f4bc2c04c7186298c89')
 
 prepare() {

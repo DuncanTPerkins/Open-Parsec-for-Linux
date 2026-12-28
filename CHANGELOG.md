@@ -1,3 +1,7 @@
+# Arch package 0.2.0-9 — 2026-12-28
+
+- The panel follows the system's colours: the Plasma colour scheme with its accent, or the GTK theme on other desktops, light or dark. It changes with them while open. The purple look is still there under Settings → Colours.
+
 # Arch package 0.2.0-8 — 2026-12-28
 
 - The bitrate is no longer limited to 100 Mbit/s: any value from 1 to 2000 works, with suggested values and a warning above 100.

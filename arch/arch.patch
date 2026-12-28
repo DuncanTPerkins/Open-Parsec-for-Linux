@@ -82,10 +82,10 @@ index 666541f..bb0cfb1 100755
              f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
  
 diff --git a/apps/control/desktop_app.py b/apps/control/desktop_app.py
-index 6d45554..f0e2591 100644
+index 6d45554..b9bd56a 100644
 --- a/apps/control/desktop_app.py
 +++ b/apps/control/desktop_app.py
-@@ -1,26 +1,32 @@
+@@ -1,48 +1,34 @@
  #!/usr/bin/env python3
  """Open Parsec native management UI, using the authenticated local host channel."""
 -import ctypes, json, os, re, socket, subprocess, threading, sys
@@ -95,7 +95,7 @@ index 6d45554..f0e2591 100644
  gi.require_version('Gtk', '3.0')
  from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
 -import control, displays, i18n
-+import control, displays, i18n, system
++import control, displays, i18n, system, theme
  from i18n import _
  from host_channel import Channel
  
@@ -126,23 +126,30 @@ index 6d45554..f0e2591 100644
 +    'Weak connection': {'fps': 60, 'fps2': 30, 'bitrate': 8, 'bitrate2': 4, 'codec': 'hevc', 'codec2': 'h264', 'dual': False},
      'Single screen': {'fps': 0, 'fps2': 60, 'bitrate': 30, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': False},
  }
- CSS = b'''
-@@ -36,10 +42,10 @@ stacksidebar row:selected { background: #a040ff; color: #ffffff; }
- .dim { color: #9a9aa3; }
- .value { font-size: 22px; font-weight: 600; color: #c99bff; }
- .ok { color: #6fdc8c; } .warn { color: #ffb454; } .off { color: #ff6b6b; }
+-CSS = b'''
+-window, .main { background: #17171a; color: #f2f2f5; }
+-headerbar { background: #1f1f23; border: none; box-shadow: none; }
+-stacksidebar, stacksidebar list { background: #1f1f23; border: none; }
+-stacksidebar row { padding: 12px 18px; color: #b9b9c2; border-radius: 8px; margin: 2px 8px; }
+-stacksidebar row:selected { background: #a040ff; color: #ffffff; }
+-.card { background: #26262b; border-radius: 12px; padding: 18px; }
+-.inset { background: #1f1f24; border-radius: 8px; padding: 12px; }
+-.title { font-size: 20px; font-weight: 600; }
+-.heading { font-size: 15px; font-weight: 600; }
+-.dim { color: #9a9aa3; }
+-.value { font-size: 22px; font-weight: 600; color: #c99bff; }
+-.ok { color: #6fdc8c; } .warn { color: #ffb454; } .off { color: #ff6b6b; }
 -button { background: #30303a; color: #e6d4ff; border: none; box-shadow: none; padding: 7px 14px; border-radius: 8px; }
 -button:hover { background: #3b3b47; }
 -button.primary { background: #a040ff; color: #ffffff; }
 -button.danger { color: #ff8a8a; }
-+button:not(.titlebutton) { background: #30303a; color: #e6d4ff; border: none; box-shadow: none; padding: 7px 14px; border-radius: 8px; }
-+button:not(.titlebutton):hover { background: #3b3b47; }
-+button.primary:not(.titlebutton) { background: #a040ff; color: #ffffff; }
-+button.danger:not(.titlebutton) { color: #ff8a8a; }
- textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
- infobar revealer > box { background: #3a2a55; color: #ffffff; }
- '''
-@@ -58,6 +64,49 @@ def background(argv, done, timeout=60):
+-textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
+-infobar revealer > box { background: #3a2a55; color: #ffffff; }
+-'''
+ 
+ 
+ def run(argv, timeout=8):
+@@ -58,6 +44,49 @@ def background(argv, done, timeout=60):
      threading.Thread(target=lambda: GLib.idle_add(done, *run(argv, timeout)), daemon=True).start()
  
  
@@ -192,7 +199,7 @@ index 6d45554..f0e2591 100644
  def fps_text(value):
      return _('Native') if value == 0 else f'{value} FPS'
  
-@@ -111,19 +160,22 @@ class Stats:
+@@ -111,19 +140,22 @@ class Stats:
  
  class App(Gtk.Application):
      def __init__(self):
@@ -218,7 +225,17 @@ index 6d45554..f0e2591 100644
          kick = Gio.SimpleAction.new('kick', GLib.VariantType.new('i'))
          kick.connect('activate', lambda _a, ident: self.request({'kick': ident.get_int32()}))
          self.add_action(kick)
-@@ -165,7 +217,7 @@ class App(Gtk.Application):
+@@ -132,8 +164,7 @@ class App(Gtk.Application):
+         self.window.set_icon_from_file(str(LOGO)); self.window.set_default_size(1060, 760)
+         self.window.connect('delete-event', lambda w, e: (w.hide() or True))
+         self.window.connect('notify::visible', lambda *_a: self.watch_stats())
+-        css = Gtk.CssProvider(); css.load_from_data(CSS)
+-        Gtk.StyleContext.add_provider_for_screen(self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
++        self.theme = theme.Theme(self.window.get_screen(), displays.PLASMA)
+ 
+         header = Gtk.HeaderBar(show_close_button=True, title='Open Parsec', subtitle=_('Connecting to the service…'))
+         self.header = header; self.window.set_titlebar(header)
+@@ -165,7 +196,7 @@ class App(Gtk.Application):
          if not self.background:
              self.window.show_all()
          self.background = False
@@ -227,7 +244,7 @@ index 6d45554..f0e2591 100644
  
      def page(self, title, key):
          scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-@@ -195,7 +247,7 @@ class App(Gtk.Application):
+@@ -195,7 +226,7 @@ class App(Gtk.Application):
          label = Gtk.Label(label=title, xalign=0); label.set_size_request(190, -1); grid.attach(label, 0, line, 1, 1)
          widget.set_hexpand(True); grid.attach(widget, 1, line, 1, 1)
          if hint:
@@ -236,7 +253,7 @@ index 6d45554..f0e2591 100644
  
      def clear(self, box):
          for child in box.get_children(): box.remove(child)
-@@ -219,7 +271,9 @@ class App(Gtk.Application):
+@@ -219,7 +250,9 @@ class App(Gtk.Application):
          self.tell(_('Changes discarded.'))
  
      def apply(self, config=None):
@@ -247,7 +264,7 @@ index 6d45554..f0e2591 100644
          try:
              config = control.save(self.directory, config)
          except (ValueError, OSError) as error:
-@@ -227,7 +281,7 @@ class App(Gtk.Application):
+@@ -227,7 +260,7 @@ class App(Gtk.Application):
          self.config = dict(config)
          if Path(HELPER).exists():
              self.tell(_('Applying settings and restarting the service…'))
@@ -256,7 +273,7 @@ index 6d45554..f0e2591 100644
          else:
              source = self.directory / 'settings.env'
              self.terminal(['/bin/sh', '-c', f"sudo install -m 600 '{source}' /etc/openparsec/settings.env && sudo systemctl restart {UNIT}"])
-@@ -243,18 +297,21 @@ class App(Gtk.Application):
+@@ -243,18 +276,21 @@ class App(Gtk.Application):
  
      def service(self, verb):
          def done(code, output):
@@ -282,7 +299,7 @@ index 6d45554..f0e2591 100644
          self.tell(_('Opened in a terminal: enter your password there.'))
  
      def request(self, message):
-@@ -294,16 +351,30 @@ class App(Gtk.Application):
+@@ -294,16 +330,30 @@ class App(Gtk.Application):
              value = Gtk.Label(label='—', xalign=0); value.get_style_context().add_class('value')
              caption = Gtk.Label(label=_(title), xalign=0); caption.get_style_context().add_class('dim')
              grid.attach(value, i, 0, 1, 1); grid.attach(caption, i, 1, 1, 1); self.stat_values[key] = value
@@ -316,7 +333,7 @@ index 6d45554..f0e2591 100644
              monitor = found.get(connector)
              labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
              labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
-@@ -323,6 +394,7 @@ class App(Gtk.Application):
+@@ -323,6 +373,7 @@ class App(Gtk.Application):
      def watch_stats(self):
          if hasattr(self, 'stats_reader'):
              (self.stats_reader.active.set if self.window.get_visible() else self.stats_reader.active.clear)()
@@ -324,7 +341,7 @@ index 6d45554..f0e2591 100644
  
      # ---------- screens ----------
      def screens_page(self):
-@@ -330,7 +402,7 @@ class App(Gtk.Application):
+@@ -330,7 +381,7 @@ class App(Gtk.Application):
          intro = Gtk.Box(spacing=12); box.pack_start(intro, False, False, 0)
          label = self.text(intro, _('Mode of each screen, and the FPS, bitrate and codec of each stream. A stream never goes above its screen’s refresh rate.'), 'dim')
          label.set_hexpand(True); label.set_halign(Gtk.Align.START)
@@ -333,7 +350,7 @@ index 6d45554..f0e2591 100644
          self.screens_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16); box.pack_start(self.screens_box, False, False, 0)
          self.fill_screens()
  
-@@ -338,7 +410,7 @@ class App(Gtk.Application):
+@@ -338,7 +389,7 @@ class App(Gtk.Application):
          self.loading = True; self.clear(self.screens_box)
          found = self.read_monitors()
          customs = self.custom_modes()
@@ -342,7 +359,7 @@ index 6d45554..f0e2591 100644
              monitor = found.get(connector)
              card = self.card(self.screens_box)
              head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
-@@ -350,6 +422,7 @@ class App(Gtk.Application):
+@@ -350,6 +401,7 @@ class App(Gtk.Application):
                  head.pack_end(switch, False, False, 0); head.pack_end(Gtk.Label(label=_('Stream this screen')), False, False, 0)
              grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
              line = 0
@@ -350,7 +367,7 @@ index 6d45554..f0e2591 100644
              if monitor:
                  modes = Gtk.Box(spacing=8)
                  combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
-@@ -373,19 +446,62 @@ class App(Gtk.Application):
+@@ -373,19 +425,62 @@ class App(Gtk.Application):
              natif.connect('toggled', fps_changed); spin.connect('value-changed', fps_changed)
              fps_box.pack_start(natif, False, False, 0); fps_box.pack_start(spin, True, True, 0)
              self.row(grid, line, _('Stream FPS'), fps_box, _('Above {} Hz the stream stays capped at {} FPS.').format(native, native) if native else None); line += 2
@@ -417,7 +434,7 @@ index 6d45554..f0e2591 100644
      # ---------- custom resolutions ----------
      def custom_file(self): return self.directory / 'custom-modes.json'
  
-@@ -455,7 +571,7 @@ class App(Gtk.Application):
+@@ -455,7 +550,7 @@ class App(Gtk.Application):
                  self.tell(_('The screen refused: {}').format(last_line(output))); return
              data = self.custom_modes(); data[connector] = saved; self.save_custom_modes(data)
              GLib.timeout_add(2000, lambda: self.after_custom(connector, trying) or False)
@@ -426,7 +443,7 @@ index 6d45554..f0e2591 100644
  
      def after_custom(self, connector, trying):
          self.fill_screens()
-@@ -465,7 +581,7 @@ class App(Gtk.Application):
+@@ -465,7 +560,7 @@ class App(Gtk.Application):
          match = monitor and next((m for m in monitor['modes'] if m['width'] == width and m['height'] == height
                                    and abs(m['refresh'] - hz) < 0.6 and not m['vrr']), None)
          if not match:
@@ -435,7 +452,7 @@ index 6d45554..f0e2591 100644
          self.tell(_('Mode {} added.').format(trying))
          self.change_mode(connector, match['id'])
  
-@@ -474,7 +590,7 @@ class App(Gtk.Application):
+@@ -474,7 +569,7 @@ class App(Gtk.Application):
          try:
              before = displays.snapshot()
              displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
@@ -444,7 +461,7 @@ index 6d45554..f0e2591 100644
              self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
          self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
  
-@@ -497,7 +613,7 @@ class App(Gtk.Application):
+@@ -497,7 +592,7 @@ class App(Gtk.Application):
                  displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
              else:
                  displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
@@ -453,7 +470,7 @@ index 6d45554..f0e2591 100644
              self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
          GLib.timeout_add(800, lambda: self.fill_screens() or False)
  
-@@ -553,7 +669,7 @@ class App(Gtk.Application):
+@@ -553,7 +648,7 @@ class App(Gtk.Application):
          profile = {k: self.config[k] for k in PROFILE_KEYS}
          if self.profile_modes.get_active():
              try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
@@ -462,7 +479,7 @@ index 6d45554..f0e2591 100644
          data = self.custom_profiles(); data[name] = profile
          control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
          self.profile_name.set_text(''); self.fill_profiles(); self.tell(_('Profile “{}” saved.').format(name))
-@@ -574,7 +690,7 @@ class App(Gtk.Application):
+@@ -574,7 +669,7 @@ class App(Gtk.Application):
                  for connector, mode_id in modes.items():
                      displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
                  self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
@@ -471,7 +488,20 @@ index 6d45554..f0e2591 100644
                  self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
          self.config = config; self.fill_screens(); self.apply()
          self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
-@@ -667,12 +783,32 @@ class App(Gtk.Application):
+@@ -660,6 +755,12 @@ class App(Gtk.Application):
+         choice.set_active_id(i18n.LANGUAGE); choice.connect('changed', lambda c: self.switch_language(c.get_active_id()))
+         language.pack_start(choice, False, False, 0)
+ 
++        colours = self.card(self.settings_box, _('Colours'))
++        look = Gtk.ComboBoxText(halign=Gtk.Align.START)
++        look.append('system', _('Follow the system')); look.append('purple', _('Open Parsec purple'))
++        look.set_active_id(theme.choice()); look.connect('changed', lambda c: self.theme.choose(c.get_active_id()))
++        colours.pack_start(look, False, False, 0)
++
+         host = self.card(self.settings_box, _('Host'))
+         grid = Gtk.Grid(column_spacing=16, row_spacing=10); host.pack_start(grid, False, False, 0)
+         name = Gtk.Entry(text=self.config['name']); name.connect('changed', lambda e: self.change('name', e.get_text()))
+@@ -667,12 +768,32 @@ class App(Gtk.Application):
          guests = Gtk.Switch(active=self.config['allow_guests'], halign=Gtk.Align.START)
          guests.connect('notify::active', lambda s, _p: self.change('allow_guests', s.get_active()))
          self.row(grid, 1, _('Allow Parsec guests'), guests)
@@ -508,7 +538,7 @@ index 6d45554..f0e2591 100644
  
          account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
          line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
-@@ -680,7 +816,9 @@ class App(Gtk.Application):
+@@ -680,7 +801,9 @@ class App(Gtk.Application):
          self.button(line, _('Open the Parsec client'), self.open_parsec)
  
          rights = self.card(self.settings_box, _('Password-free actions'))
@@ -519,12 +549,12 @@ index 6d45554..f0e2591 100644
              self.text(rights, _('Active: settings, service and custom resolutions work without a password.'), 'ok')
          else:
              self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
-@@ -688,9 +826,68 @@ class App(Gtk.Application):
+@@ -688,9 +811,68 @@ class App(Gtk.Application):
  
      def switch_language(self, code):
          if self.loading or not code or code == i18n.LANGUAGE: return
 -        i18n.save_language(code)
-+        i18n.save_language(code); self.reopen()
++        i18n.save('language', code); self.reopen()
 +
 +    def reopen(self):
          os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
@@ -589,7 +619,7 @@ index 6d45554..f0e2591 100644
      def clipboard_enabled(self):
          return run(['systemctl', '--user', 'is-enabled', '--quiet', 'openparsec-clipboard.service'], 4)[0] == 0
  
-@@ -760,7 +957,8 @@ class App(Gtk.Application):
+@@ -760,7 +942,8 @@ class App(Gtk.Application):
  
  
  if __name__ == '__main__':
@@ -843,10 +873,47 @@ index 0000000..8cb800f
 +    config[connector]['mode'] = ident
 +    return config
 diff --git a/apps/control/i18n.py b/apps/control/i18n.py
-index cd65918..96148b9 100644
+index cd65918..9845a6e 100644
 --- a/apps/control/i18n.py
 +++ b/apps/control/i18n.py
-@@ -64,6 +64,12 @@ FRENCH = {
+@@ -12,25 +12,30 @@ LANGUAGES = {'en': 'English', 'fr': 'Français'}
+ FILE = Path(GLib.get_user_config_dir()) / 'openparsec' / 'ui.json'
+ 
+ 
+-def load_language():
++def saved(key):
++    """One of the panel's own choices, kept apart from the host's settings."""
+     try:
+-        value = json.loads(FILE.read_text()).get('language', 'en')
+-        return value if value in LANGUAGES else 'en'
++        return json.loads(FILE.read_text()).get(key)
+     except (OSError, ValueError, AttributeError):
+-        return 'en'
++        return None
+ 
+ 
+-def save_language(value):
++def save(key, value):
+     try:
+         data = json.loads(FILE.read_text())
+         data = data if isinstance(data, dict) else {}
+     except (OSError, ValueError):
+         data = {}
+-    data['language'] = value
++    data[key] = value
+     FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+     FILE.write_text(json.dumps(data, indent=2) + '\n')
+ 
+ 
++def load_language():
++    value = saved('language')
++    return value if value in LANGUAGES else 'en'
++
++
+ LANGUAGE = load_language()
+ 
+ 
+@@ -64,6 +69,12 @@ FRENCH = {
      'Target: {}  ·  {} Mbit/s max.  ·  {}': 'Cible : {}  ·  {} Mbit/s max.  ·  {}',
      'Live performance': 'Performances en direct',
      'Refreshed every 2 seconds while the window is open.': 'Mis à jour toutes les 2 secondes pendant que la fenêtre est ouverte.',
@@ -859,7 +926,7 @@ index cd65918..96148b9 100644
      'NVENC load': 'Charge NVENC', 'Encoding': 'Encodage', 'Network latency': 'Latence réseau',
      'Encoder latency': 'Latence encodeur', 'Encoded streams': 'Flux encodés',
      'Sent: {}': 'Débit envoyé : {}',
-@@ -91,6 +97,13 @@ FRENCH = {
+@@ -91,6 +102,16 @@ FRENCH = {
      'Stream FPS': 'FPS du flux',
      'Above {} Hz the stream stays capped at {} FPS.': 'Au-delà de {} Hz, le flux reste plafonné à {} FPS.',
      'Max bitrate (Mbit/s)': 'Débit maximal (Mbit/s)',
@@ -868,12 +935,15 @@ index cd65918..96148b9 100644
 +    'Very high: the stream can stutter, freeze or become unusable, even on a fast network. Lower it if that happens.':
 +        'Très élevé : le flux peut saccader, se figer ou devenir inutilisable, même sur un réseau rapide. Baissez-le dans ce cas.',
 +    'Full colour range': 'Plage de couleurs complète',
++    'Colours': 'Couleurs',
++    'Follow the system': 'Suivre le système',
++    'Open Parsec purple': 'Violet Open Parsec',
 +    'Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.':
 +        'À essayer si le noir paraît gris dans l’application Parsec. Si les zones sombres perdent leurs détails, désactivez-la.',
      'Codec': 'Codec',
      'H.264  (most compatible)': 'H.264  (le plus compatible)',
      'HEVC / H.265  (better picture at the same bitrate)': 'HEVC / H.265  (meilleure image à débit égal)',
-@@ -111,8 +124,8 @@ FRENCH = {
+@@ -111,8 +132,8 @@ FRENCH = {
      'Updating the screen’s modes…': 'Mise à jour des modes de l’écran…',
      'The screen refused: {}': 'L’écran a refusé : {}',
      'Mode {} added.': 'Mode {} ajouté.',
@@ -884,7 +954,7 @@ index cd65918..96148b9 100644
      'At most 6 custom resolutions per screen.': 'Au plus 6 résolutions personnalisées par écran.',
      'Mode refused: {}': 'Mode refusé : {}',
      'Keep this display mode?': 'Garder ce mode d’affichage ?',
-@@ -162,6 +175,27 @@ FRENCH = {
+@@ -162,6 +183,27 @@ FRENCH = {
          'Inactif : chaque action ouvre un terminal pour ton mot de passe. Une installation unique règle ça.',
      'Install (once)': 'Installer (une seule fois)',
      'Language': 'Langue', 'The window restarts in the chosen language.': 'La fenêtre redémarre dans la langue choisie.',
@@ -982,6 +1052,167 @@ index 0000000..9cdb2c1
 +        if int(output('vercmp', version, best) or 0) > 0:
 +            best = version
 +    return best if best != installed() else None
+diff --git a/apps/control/theme.py b/apps/control/theme.py
+new file mode 100644
+index 0000000..b24533d
+--- /dev/null
++++ b/apps/control/theme.py
+@@ -0,0 +1,155 @@
++"""The panel's colours: the system's own, or Open Parsec's purple."""
++import configparser, os
++from pathlib import Path
++import gi
++gi.require_version('Gtk', '3.0')
++from gi.repository import Gio, GLib, Gtk
++import i18n
++
++CHOICES = ('system', 'purple')
++PURPLE = {'window': '#17171a', 'side': '#1f1f23', 'card': '#26262b', 'inset': '#1f1f24', 'line': '#26262b', 'text': '#f2f2f5',
++          'dim': '#9a9aa3', 'accent': '#a040ff', 'on_accent': '#ffffff', 'value': '#c99bff', 'button': '#30303a',
++          'on_button': '#e6d4ff', 'hover': '#3b3b47', 'field': '#111114', 'notice': '#3a2a55',
++          'ok': '#6fdc8c', 'warn': '#ffb454', 'off': '#ff6b6b'}
++GNOME = 'org.gnome.desktop.interface'
++GNOME_ACCENTS = {'blue': '#3584e4', 'teal': '#2190a4', 'green': '#3a944a', 'yellow': '#c88800', 'orange': '#ed5b00',
++                 'red': '#e62d42', 'pink': '#d56199', 'purple': '#9141ac', 'slate': '#6f8396'}
++CSS = '''
++window, dialog, .main { background: @op_window; color: @op_text; }
++headerbar { background: @op_side; color: @op_text; border: none; box-shadow: none; }
++headerbar .title, headerbar .subtitle { color: @op_text; }
++stacksidebar, stacksidebar list { background: @op_side; border: none; }
++stacksidebar row { background: transparent; padding: 12px 18px; color: @op_dim; border-radius: 8px; margin: 2px 8px; }
++stacksidebar row:hover { background: @op_hover; }
++stacksidebar row:selected { background: @op_accent; color: @op_on_accent; }
++stacksidebar row label { color: inherit; }
++.card { background: @op_card; border: 1px solid @op_line; border-radius: 12px; padding: 17px; }
++.inset { background: @op_inset; border: 1px solid @op_line; border-radius: 8px; padding: 11px; }
++.title { font-size: 20px; font-weight: 600; }
++.heading { font-size: 15px; font-weight: 600; }
++.dim { color: @op_dim; }
++.value { font-size: 22px; font-weight: 600; color: @op_value; }
++.ok { color: @op_ok; } .warn { color: @op_warn; } .off { color: @op_off; }
++button:not(.titlebutton) { background: @op_button; color: @op_on_button; border: 1px solid @op_line; box-shadow: none; text-shadow: none; padding: 6px 13px; border-radius: 8px; }
++button:not(.titlebutton):hover { background: @op_hover; }
++button:not(.titlebutton):disabled { color: @op_dim; }
++button.primary:not(.titlebutton) { background: @op_accent; color: @op_on_accent; }
++button.danger:not(.titlebutton) { color: @op_off; }
++entry, spinbutton { background: @op_field; color: @op_text; border: 1px solid @op_line; box-shadow: none; border-radius: 8px; }
++entry:focus, spinbutton:focus { border-color: @op_accent; }
++spinbutton entry { border: none; }
++menu, .menu { background: @op_card; color: @op_text; }
++menuitem:hover { background: @op_accent; color: @op_on_accent; }
++switch { background: @op_button; border: 1px solid @op_line; }
++switch:checked { background: @op_accent; }
++textview, textview text { background: @op_field; color: @op_text; font-family: monospace; font-size: 11px; }
++infobar revealer > box { background: @op_notice; }
++infobar revealer > box label { color: @op_text; }
++infobar button.primary label { color: @op_on_accent; }
++'''
++
++
++def blend(a, b, part):
++    """`part` of the way from one colour to the other, as #rrggbb."""
++    a, b = ([int(c[at:at + 2], 16) for at in (1, 3, 5)] for c in (a, b))
++    return '#' + ''.join(f'{round(x + (y - x) * part):02x}' for x, y in zip(a, b))
++
++
++def shaded(p):
++    """The colours no system names, made from the ones it does."""
++    return {'inset': p['window'], 'line': blend(p['card'], p['text'], 0.18), 'value': p['text'],
++            'dim': blend(p['window'], p['text'], 0.68), 'hover': blend(p['button'], p['text'], 0.14),
++            'notice': blend(p['window'], p['accent'], 0.25)} | p
++
++
++def kde_files():
++    config = Path(GLib.get_user_config_dir())
++    return [Path('/etc/xdg/kdeglobals'), config / 'kdedefaults/kdeglobals', config / 'kdeglobals']
++
++
++def kde():
++    """The Plasma colour scheme in use, or None when it cannot be told."""
++    def reader(files):
++        found = configparser.ConfigParser(strict=False, interpolation=None); found.optionxform = str
++        for path in files:
++            try: found.read_string(path.read_text(errors='replace'))
++            except (OSError, configparser.Error): continue
++        return found
++    scheme = os.path.basename(reader(kde_files()).get('General', 'ColorScheme', fallback='') or 'BreezeLight')
++    folders = [GLib.get_user_data_dir(), *GLib.get_system_data_dirs()]
++    base = next((path for path in (Path(f) / 'color-schemes' / f'{scheme}.colors' for f in folders) if path.exists()), None)
++    # What Plasma wrote for this user wins: it has their accent colour in it.
++    found = reader(([base] if base else []) + kde_files())
++
++    def colour(group, name):
++        parts = found.get(f'Colors:{group}', name, fallback='').split(',')[:3]
++        return '#' + ''.join(f'{min(int(part), 255):02x}' for part in parts) if len(parts) == 3 else None
++    try:
++        window = colour('Window', 'BackgroundNormal')
++        p = {'window': window, 'side': colour('Header', 'BackgroundNormal') or window, 'card': colour('View', 'BackgroundNormal'),
++             'field': colour('View', 'BackgroundNormal'), 'text': colour('Window', 'ForegroundNormal'),
++             'accent': colour('Selection', 'BackgroundNormal'), 'on_accent': colour('Selection', 'ForegroundNormal'),
++             'button': colour('Button', 'BackgroundNormal'), 'on_button': colour('Button', 'ForegroundNormal'),
++             'ok': colour('Window', 'ForegroundPositive'), 'warn': colour('Window', 'ForegroundNeutral'),
++             'off': colour('Window', 'ForegroundNegative')}
++    except ValueError: return None
++    return shaded(p) if all(p.values()) else None
++
++
++def gnome_settings():
++    source = Gio.SettingsSchemaSource.get_default()
++    return Gio.Settings.new(GNOME) if source and source.lookup(GNOME, True) else None
++
++
++def gtk():
++    """The GTK theme's colours, for every other desktop."""
++    settings = gnome_settings(); keys = settings.list_keys() if settings else ()
++    if 'color-scheme' in keys and settings.get_string('color-scheme') == 'prefer-dark':
++        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
++    elif 'color-scheme' in keys:
++        Gtk.Settings.get_default().reset_property('gtk-application-prefer-dark-theme')
++    context = Gtk.Window().get_style_context()
++
++    def colour(name, fallback):
++        known, value = context.lookup_color(name)
++        return '#' + ''.join(f'{round(v * 255):02x}' for v in (value.red, value.green, value.blue)) if known else fallback
++    window, text = colour('theme_bg_color', '#f6f5f4'), colour('theme_fg_color', '#2e3436')
++    card = colour('theme_base_color', window)
++    accent = GNOME_ACCENTS.get(settings.get_string('accent-color')) if 'accent-color' in keys else None
++    return shaded({'window': window, 'side': window, 'card': card, 'field': card, 'text': text,
++                   'accent': accent or colour('theme_selected_bg_color', '#3584e4'),
++                   'on_accent': '#ffffff' if accent else colour('theme_selected_fg_color', '#ffffff'),
++                   'button': blend(window, text, 0.08), 'on_button': text, 'ok': colour('success_color', '#26a269'),
++                   'warn': colour('warning_color', '#cd9309'), 'off': colour('error_color', '#e01b24')})
++
++
++def choice():
++    value = i18n.saved('colours'); return value if value in CHOICES else CHOICES[0]
++
++
++class Theme:
++    """Keeps the panel in the chosen colours, and follows the system while it changes."""
++    def __init__(self, screen, plasma):
++        self.plasma = plasma; self.waiting = False; self.provider = Gtk.CssProvider()
++        Gtk.StyleContext.add_provider_for_screen(screen, self.provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
++        self.apply()
++        # Kept, or they stop watching.
++        self.watched = [Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES) for path in kde_files()] if plasma else []
++        for monitor in self.watched: monitor.connect('changed', self.changed)
++        Gtk.Settings.get_default().connect('notify::gtk-theme-name', self.changed)
++        self.gnome = gnome_settings()
++        if self.gnome: self.gnome.connect('changed', self.changed)
++
++    def changed(self, *_args):
++        # Plasma writes the file several times for one change.
++        if self.waiting: return
++        self.waiting = True; GLib.timeout_add(400, self.settled)
++
++    def settled(self): self.waiting = False; self.apply(); return False
++
++    def choose(self, value): i18n.save('colours', value); self.apply()
++
++    def apply(self):
++        p = PURPLE if choice() == 'purple' else (kde() if self.plasma else None) or gtk()
++        names = ''.join(f'@define-color op_{name} {value};\n' for name, value in p.items())
++        self.provider.load_from_data((names + CSS).encode())
 diff --git a/crates/capture/examples/convert-probe.rs b/crates/capture/examples/convert-probe.rs
 index 38cbd78..661b2b8 100644
 --- a/crates/capture/examples/convert-probe.rs
@@ -4132,6 +4363,69 @@ index 0000000..ac877f5
 +                self.assertTrue(system.wifi_power_saving())
 +            with mock.patch.object(system, 'output', return_value='Power save: off'): self.assertIs(system.wifi_power_saving(), False)
 +            with mock.patch.object(system, 'output', return_value=''): self.assertIsNone(system.wifi_power_saving())
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/openparsec/test_theme.py b/tests/openparsec/test_theme.py
+new file mode 100644
+index 0000000..84312f6
+--- /dev/null
++++ b/tests/openparsec/test_theme.py
+@@ -0,0 +1,57 @@
++import os
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest import mock
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/control'))
++import theme
++
++OLED = '''[General]
++ColorScheme=BreezeDarkOLED
++[Colors:Window]
++BackgroundNormal=0,0,0
++ForegroundNormal=252,252,252
++ForegroundPositive=39,174,96
++ForegroundNeutral=246,116,0
++ForegroundNegative=218,68,83
++[Colors:Window][Inactive]
++BackgroundNormal=9,9,9
++[Colors:View]
++BackgroundNormal=0,0,0
++[Colors:Button]
++BackgroundNormal=10,10,10
++ForegroundNormal=252,252,252
++[Colors:Selection]
++BackgroundNormal=%s
++ForegroundNormal=255,255,255
++'''
++
++
++class KdeTests(unittest.TestCase):
++    def read(self, scheme, mine):
++        with tempfile.TemporaryDirectory() as tmp:
++            (Path(tmp) / 'color-schemes').mkdir(); config = Path(tmp) / 'kdeglobals'; config.write_text(mine)
++            if scheme: (Path(tmp) / 'color-schemes/BreezeDarkOLED.colors').write_text(scheme)
++            with mock.patch.object(theme, 'kde_files', lambda: [Path(tmp) / 'missing', config]), \
++                 mock.patch.object(theme.GLib, 'get_user_data_dir', lambda: tmp), \
++                 mock.patch.object(theme.GLib, 'get_system_data_dirs', lambda: []):
++                return theme.kde()
++
++    def test_a_black_scheme_is_black(self):
++        found = self.read(None, OLED % '1,2,3')
++        self.assertEqual([found[k] for k in ('window', 'side', 'card', 'accent')], ['#000000'] * 3 + ['#010203'])
++        self.assertNotEqual(found['line'], found['card'])
++        self.assertEqual(set(found), set(theme.PURPLE))
++
++    def test_the_scheme_file_fills_in_and_the_users_accent_wins(self):
++        found = self.read(OLED % '1,2,3', '[General]\nColorScheme=BreezeDarkOLED\n[Colors:Selection]\nBackgroundNormal=200,0,0\n')
++        self.assertEqual((found['window'], found['accent']), ('#000000', '#c80000'))
++
++    def test_an_unreadable_scheme_is_left_to_the_gtk_theme(self):
++        for text in ('', 'nonsense', OLED % 'a,b,c', OLED % '1,2'):
++            with self.subTest(text=text[-30:]): self.assertIsNone(self.read(None, text))
 +
 +
 +if __name__ == '__main__':
