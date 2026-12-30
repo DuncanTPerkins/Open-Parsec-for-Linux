@@ -10,9 +10,9 @@ The [Flatpak](FLATPAK.md) includes a standalone host. Start with **Standard** fo
 
 | Host | Included package | Graphical installation |
 | --- | --- | --- |
-| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.3.2-1_amd64.deb` | Choose an installer supporting local Debian packages. This package includes the project's pinned Qt runtime. |
-| Fedora Workstation and KDE 44 and newer | `open-parsec-0.3.2-1.x86_64.rpm` | Open in a software manager supporting local RPMs. Fedora provides the Qt runtime. |
-| Arch Linux and compatible systems | `open-parsec-0.3.2-1-x86_64.pkg.tar.zst` | The file manager shows the package. Drag it onto [Octopi](https://github.com/aarnt/octopi/blob/master/src/mainwindow.cpp) or use the package manager's local install action. |
+| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.3.3-1_amd64.deb` | Choose an installer supporting local Debian packages. This package includes the project's pinned Qt runtime. |
+| Fedora Workstation and KDE 44 and newer | `open-parsec-0.3.3-1.x86_64.rpm` | Open in a software manager supporting local RPMs. Fedora provides the Qt runtime. |
+| Arch Linux and compatible systems | `open-parsec-0.3.3-1-x86_64.pkg.tar.zst` | The file manager shows the package. Drag it onto [Octopi](https://github.com/aarnt/octopi/blob/master/src/mainwindow.cpp) or use the package manager's local install action. |
 
 The [OpenURI portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.OpenURI.html) lets the app request a package chooser or reveal a local file. Only the system's installer can perform the installation. Some immutable systems, including Fedora Atomic desktops, do not accept these packages through a conventional installer. Use Standard there.
 

@@ -1,6 +1,6 @@
 # Install Open Parsec from a Flatpak
 
-Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.2-1 release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.2-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
+Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.3-1 release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.3-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
 
 | | Standard | Enhanced |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ If you used the previous Flatpak to install an archive into **/opt/open-parsec**
 
 ## Troubleshooting
 
-- **Title bar shows !**. Select it to see what needs attention. Use **Host setup** for installation, sign-in or service issues and **Screens** to restore access. A remembered permission still needs a working share. To update Enhanced, install the matching native package as well as the Flatpak.
+- **Access warning**. Select the warning in the title bar to check the host and request missing permissions. For Enhanced, update both the Flatpak and the native package.
 
 - **No screen picker**. Check that the desktop has a running PipeWire session and the matching portal backend for GNOME or KDE Plasma. Permission support varies by desktop.
 - **No video**. Select **Software H.264** in **Settings**, apply, and choose the screen again. See [video limits](ENCODING.md). Graphics drivers and hardware determine the achievable frame rate.
