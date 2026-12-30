@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""One administrator-approved action for the installed distribution package."""
+from pathlib import Path
+import os
+import runpy
+import subprocess
+import sys
+
+LIB = Path('/usr/lib/open-parsec')
+ETC = Path('/etc/openparsec')
+UNIT = 'open-parsecd.service'
+MANAGERS = {
+    'dpkg': ['/usr/bin/dpkg', '--remove', 'open-parsec'],
+    'rpm': ['/usr/bin/rpm', '-e', 'open-parsec'],
+    'pacman': ['/usr/bin/pacman', '-R', '--noconfirm', 'open-parsec'],
+}
+
+
+def execute(*args):
+    subprocess.run(list(args), check=True, stdin=subprocess.DEVNULL)
+
+
+def conflict():
+    return Path('/opt/open-parsec').exists() or Path('/etc/systemd/system', UNIT).exists()
+
+
+def configure(uid, mode):
+    if uid <= 0 or mode not in ('on-demand', 'boot', 'uninstall'):
+        raise ValueError('Invalid setup request.')
+    if conflict():
+        raise ValueError('Resolve the conflicting archive installation first.')
+    ETC.mkdir(mode=0o755, exist_ok=True)
+    settings = ETC / 'settings.env'
+    session = ETC / 'session.env'
+    sealed = ETC / 'session.cred'
+    if settings.exists():
+        owners = [line for line in settings.read_text().splitlines() if line.startswith('OPEN_PARSEC_OWNER_UID=')]
+        if owners != [f'OPEN_PARSEC_OWNER_UID={uid}']:
+            raise ValueError('Only the configured host owner can change this installation.')
+    elif sealed.exists() or (session.exists() and session.read_text().strip() != 'KESSEL_SESSION='):
+        raise ValueError('Cannot verify ownership of an existing sign-in.')
+    if mode == 'uninstall':
+        marker = LIB / 'PACKAGE_MANAGER'
+        manager = marker.read_text().strip() if marker.exists() else 'pacman'
+        execute(*MANAGERS[manager])
+        return
+    # Reuse the system helper's strict file ownership and schema validation.
+    helper = runpy.run_path(str(LIB / 'openparsec-apply'))
+    config = helper['checked'](helper['read_settings'](uid), uid)
+    helper['write'](helper['environment'](config))
+    if not session.exists():
+        with session.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write('KESSEL_SESSION=\n')
+    execute('/usr/bin/open-parsec-login', '--migrate')
+    if not Path('/dev/uinput').exists():
+        subprocess.run(['/usr/sbin/modprobe' if Path('/usr/sbin/modprobe').exists() else '/usr/bin/modprobe',
+                        'uinput'], check=False)
+    execute('/usr/bin/systemctl', 'daemon-reload')
+    execute('/usr/bin/systemctl', 'enable' if mode == 'boot' else 'disable', UNIT)
+    # The wizard starts the service explicitly after interactive sign-in.
+    print('signed-in' if sealed.is_file() and sealed.stat().st_size else 'login')
+
+
+if __name__ == '__main__':
+    if os.geteuid() or len(sys.argv) != 2:
+        sys.exit('Administrator approval required.')
+    try:
+        configure(int(os.environ.get('PKEXEC_UID', '0')), sys.argv[1])
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

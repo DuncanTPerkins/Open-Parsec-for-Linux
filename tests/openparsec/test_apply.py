@@ -44,7 +44,7 @@ class CombinedSettingsTests(unittest.TestCase):
                                      dual=True, output2='DP-2', full_range=True))
         text = helper.environment(helper.checked(saved, saved['owner_uid']))
         self.assertEqual(control.environment(saved).splitlines()[1:], text.splitlines()[1:])
-        for item in ['--encoder software', '--codec h264', '--fps 30', '--max-guests 1',
+        for item in ['--encoder nvenc', '--codec hevc', '--fps 144', '--max-guests 1',
                      'OPEN_PARSEC_PORTAL_CAPTURE=1', 'LOWLAT_SECOND_OUTPUT=\n',
                      'LOWLAT_FULL_RANGE=0', 'OPEN_PARSEC_AUDIO_BACKEND=pipewire']:
             self.assertIn(item, text)

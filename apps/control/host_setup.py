@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Native setup entry point bundled in the Flatpak. Only mutations run pkexec."""
+"""Host inventory and legacy archive installer. Flatpak setup uses the desktop agent."""
 import hashlib
 import io
 import json
@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.3.0-1'
+VERSION = '0.3.1-1'
 PACKAGED = ('pacman', 'dpkg', 'rpm')
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
@@ -103,7 +103,7 @@ def inspect_host():
         reason = 'Both a distribution package and an /opt installation were found. Resolve the conflict before setup.'
     elif kind == 'unknown':
         reason = 'An unrecognized installation exists in /opt/open-parsec. It will not be modified.'
-    elif not system or platform.machine() != 'x86_64':
+    elif (not system and kind not in PACKAGED) or platform.machine() != 'x86_64':
         reason = 'Setup requires x86-64 Arch Linux, Ubuntu 24–26 or Fedora Workstation.'
     elif not Path('/run/systemd/system').is_dir():
         reason = 'Setup requires systemd.'

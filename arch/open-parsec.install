@@ -1,5 +1,5 @@
 post_install() {
-  echo '==> Run "open-parsec-setup" as your desktop user to sign in and start hosting.'
+  echo '==> Return to the Open Parsec Flatpak and choose Configure host to finish Enhanced setup.'
 }
 
 post_upgrade() {

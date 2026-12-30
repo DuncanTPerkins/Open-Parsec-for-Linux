@@ -4,19 +4,21 @@ Host a Linux desktop for Parsec clients using direct DRM capture or the desktop 
 
 This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
 
-## Flatpak preview
+## Install the 0.3.1 Flatpak
 
-Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
+Open the [Flatpak prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.1-1) in Discover or GNOME Software. Choose a hosting mode at first launch. Both setup paths are graphical.
 
-**The Flatpak can run commands as your desktop account.** System installation requires administrator approval. The native host remains installed if you remove the panel first. Read the [Flatpak guide](docs/FLATPAK.md) and [desktop audit](docs/DESKTOP-AUDIT.md).
+- **Standard** runs inside the Flatpak. Sign in, start hosting and pick one monitor. Audio, keyboard and pointer, text clipboard, remembered sharing and login startup are optional.
+- **Enhanced** opens the bundled distribution package in your desktop installer. On CachyOS or Arch, drag the highlighted package into Octopi or use a compatible graphical package manager. Return to the Flatpak to configure the service, sign in and start hosting. Direct capture supports hosting from boot, two monitors and display controls.
 
-## What changed in 0.3.0
+The Flatpak no longer has general host-command permission. If the previous Flatpak installed an archive host under `/opt`, use its uninstaller before installing the Enhanced package. Read the [setup and upgrade guide](docs/FLATPAK.md).
 
+## Video and connections
+
+- **Screens** uses the selected monitor’s actual PipeWire dimensions in portal mode. Set native refresh or choose 15–240 FPS, bitrate and H.264 or HEVC. NVIDIA NVENC and VA-API can accelerate portal encoding. Software H.264 supports up to 4K60. Actual performance depends on the desktop, driver, encoder, network and client. See [encoding](docs/ENCODING.md) and [sharing permissions](docs/PORTAL.md).
 - **Settings → Connection approval** can require approval even for the owner. Keep the panel running. Unanswered requests expire after 20 seconds. Trusting a connected account in **Sessions** allows all its devices to skip the prompt, subject to guest policy. Apply changes to activate them. Owner access stays automatic by default and guest access stays off.
 - **Sessions** shows the last 64 connection events. **Dashboard** distinguishes service availability from Parsec connectivity and reports frame delivery, capture, encoding, network and audio metrics. See [diagnostics and policy](docs/TELEMETRY.md).
-- **Screens → Use the desktop sharing dialog** enables attended sharing on supported desktops. Apply, start hosting and choose a screen. Each grant allows one client and one monitor in 720p SDR at up to 30 FPS. Audio and keyboard/mouse control each require a separate choice. Direct mode remains the default for unattended hosts.
 - **Settings → Sign out** revokes the host session and stops hosting. The native installer migrates saved sessions to a machine-bound encrypted systemd credential. See [service privileges](docs/PRIVILEGES.md) and [upgrade instructions](docs/INSTALL.md).
-- The panel negotiates capabilities with the host. For all new features, update the Flatpak, then choose **Host → Update host**. Compatible older hosts can still use basic controls.
 
 ## Install
 

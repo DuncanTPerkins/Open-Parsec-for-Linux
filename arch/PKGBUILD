@@ -1,6 +1,6 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
 arch=('x86_64')
@@ -66,7 +66,7 @@ package() {
   local lib="$pkgdir/usr/lib/open-parsec" unit
 
   install -Dm755 -t "$lib/bin" target/release/open-parsecd target/release/open-parsec-probe
-  install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-{apply,system}
+  install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-{apply,system,configure}
   install -Dm644 -t "$lib" scripts/setup-desktop.py packaging/openparsec/49-openparsec.rules
   printf "%s-%s\n" "$pkgver" "$pkgrel" > "$lib/VERSION"
   install -Dm644 -t "$lib/apps/control" apps/control/{*.py,index.html,app.js,style.css}

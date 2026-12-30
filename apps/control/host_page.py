@@ -23,3 +23,10 @@ def checks(info, connected, companion):
     yield _('Active displays'), info['outputs'] > 0, str(info['outputs'])
     yield _('Desktop audio'), info['audio'], _('Socket available') if info['audio'] else _('Check PipeWire or PulseAudio')
     yield _('Remote input'), info['input'], _('Device present') if info['input'] else _('Check the uinput module')
+def standard_checks(info):
+    yield _('Host files'), info['files'], info['version']
+    yield _('Sign in'), info['signed_in'], (_('Encrypted') if info['saved'] else
+                                            _('This run only') if info['signed_in'] else _('Sign in'))
+    yield _('Desktop sharing dialog'), info['portal'], _('Available') if info['portal'] else _('Unavailable')
+    yield _('Hosting service'), True if info['running'] else None, _('Active') if info['running'] else _('Stopped on demand')
+    yield _('Shared screen'), True if info['sharing'] else None, _('Active') if info['sharing'] else _('Choose screen')

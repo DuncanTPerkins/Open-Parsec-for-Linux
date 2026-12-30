@@ -37,12 +37,8 @@ A pending entry exposes `id` (a 128-bit random single-use token), `name`, `owner
 
 `crates/daemon/src/protocol.rs` implements `Connector` and `Signaling` for Parsec. The service drives these traits during reconnect, approval, candidate exchange and withdrawal. Any additional adapter must validate its own service identity, report authenticated account IDs and permissions, and implement cancellation-safe receiving. The media engine and client-specific application messages still implement the existing Parsec protocol.
 
-## Attended capture
+## Portal capture
 
-Turn on **Use the desktop sharing dialog**, apply the settings and start hosting. Select **Choose screen** to grant one monitor to a single client. The companion waits up to 90 seconds for consent and ends an unclaimed share after two minutes. It stores no restore token. The share ends on disconnect, desktop revocation or **Stop sharing**. An unsuccessful connection can consume a share during negotiation. Start another share before retrying.
+Standard hosting and Enhanced portal mode both use the [desktop sharing flow](PORTAL.md). The worker reads the negotiated monitor size and refresh before announcing the stream. It receives SDR NV12 frames from the authorized PipeWire session and uses the selected [encoder and frame rate](ENCODING.md). Frame acquisition measures the local request through receipt of a frame. The service cannot measure how long the compositor held it beforehand.
 
-The 0.3 portal path uses GStreamer's PipeWire source, video rate, scale and conversion plugins and an application sink in the user session. The worker requests tightly packed NV12 frames over an authenticated Unix socket and encodes software H.264 at 1280 × 720, SDR, up to 30 FPS. Frame acquisition time here measures the worker's local request through receipt of a frame. The service cannot measure how long the compositor held it beforehand.
-
-View-only sharing preserves aspect ratio. Optional input uses the RemoteDesktop portal and libei, stretching the selected screen to match absolute pointer coordinates. Clipboard transfer, secure attention, gamepads, secondary capture and remote mode changes are disabled. The **Include audio** option grants access to the host's independently configured audio source and can include all applications routed to it. The host defaults to silence and waits for an authorized picture before activating that source.
-
-The companion takes `portal-start(inputRequested, audioRequested)`, `portal-status()` and `portal-stop()`. Each returns booleans `active`, `input` and `audio`. A feature probe only checks installed plugins and portal properties. Live sharing also requires a functioning desktop backend and PipeWire session. See [privileges](PRIVILEGES.md) for the connection checks.
+The companion accepts `portal-start(input, audio, remember, clipboard)`, `portal-status()`, `portal-stop()`, `portal-resume()` and `portal-forget()`. The response includes `active`, `input`, `audio`, `remembered`, `clipboard`, `width`, `height` and `fps`. The status omits the restore token. Source FPS can be unknown. Use live telemetry to check what the client actually receives.

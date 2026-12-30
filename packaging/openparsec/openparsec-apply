@@ -157,7 +157,7 @@ def checked(data, uid):
 def environment(config):
     if config['portal_capture']:
         # Keep direct-mode preferences intact for the next switch back.
-        config = dict(config, encoder='software', codec='h264', fps=30, dual=False, output='',
+        config = dict(config, dual=False, output='',
                       max_guests=1, hdr_tonemap=False, full_range=False)
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
             "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency",

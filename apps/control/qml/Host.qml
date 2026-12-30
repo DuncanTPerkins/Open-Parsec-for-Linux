@@ -7,90 +7,127 @@ AppPage {
     leftPadding: !s.available ? Math.max(22, (win.width - 740) / 2) : (win.compact ? 16 : 26)
     property var info: s.health
     property bool missing: info.kind === "missing"
-    property bool managed: ["pacman","dpkg","rpm"].includes(info.kind)
-    property bool needsSetup: s.sandbox && !!info.kind && (!info.current || !s.available)
-    property bool wizard: s.sandbox && !!info.current && s.available && ["login","start","verify"].includes(s.step)
-    function manage(action, startup) {
-        let remove = action === "uninstall"
-        let title = t(remove ? "Uninstall host" : action === "install" ? "Install host" : info.current && !info.update ? "Reinstall host" : "Update host")
-        let message = remove ? t("Stop hosting and remove the native service, helpers and permissions. The Flatpak, settings, saved sign-in and system dependencies stay installed.") :
-                t("Install the bundled host and its dependencies with administrator approval. Your active local account will be allowed to control hosting and apply settings without a password.") +
-                " " + t(startup ? "Hosting will start at boot." : "Hosting will start on demand.")
-        if (remove && info.kind === "pacman") message += " " + t("This removes the open-parsec package with pacman.")
-        if (action !== "install") message += " " + t("Connected clients will be disconnected.")
-        win.confirm(title + "?",message,title,remove,() => panel.manage(action,startup))
+    property bool wizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
+    property bool configuring: s.sandbox && !s.standard && s.available && s.features.includes("managed-setup")
+    Surface {
+        visible: s.sandbox && !s.mode
+        Caption { heading: true; text: t("Host from this computer") }
+        Caption { text: t("Choose how Open Parsec can access your desktop. You can switch later from Host."); muted: true }
+        Divider {}
+        Caption { heading: true; text: t("Standard") }
+        Caption { text: t("Share a screen from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.") }
+        ActionButton { objectName: "chooseStandard"; primary: true; text: t("Set up Standard"); onClicked: panel.chooseHosting("standard") }
+        Divider {}
+        Caption { heading: true; text: t("Enhanced") }
+        Caption { text: t("Host at boot, stream two monitors and change display modes. Requires a native package and administrator approval.") }
+        ActionButton { objectName: "chooseEnhanced"; text: t("Set up Enhanced"); onClicked: panel.chooseHosting("enhanced") }
     }
     Surface {
-        visible: !info.kind
+        visible: !!s.mode && !s.available && !missing
         Caption { text: t(s.checking ? "Checking this computer…" : "Could not check the host"); heading: true }
-        Caption {
-            visible: !s.checking; muted: true
-            text: t("Check that Python 3 is installed on this computer and that the Flatpak has permission to run host commands.")
-        }
         ActionButton { visible: !s.checking; text: t("Try again"); onClicked: panel.check_host() }
     }
-    Caption {
-        visible: s.step === 'removed' && missing
-        text: t("Host removed. Your settings and saved sign-in are still on this PC.")
-        color: c.ok
+    Surface {
+        visible: s.sandbox && s.mode === "enhanced" && missing
+        Caption { text: t("Install Enhanced hosting"); heading: true }
+        Caption {
+            text: s.installer.available ? t("Open the bundled package in your software manager, approve installation, then return here.") :
+                  t(s.installer.reason || "Checking this computer…")
+        }
+        Caption { visible: !!s.installer.package; text: s.installer.package || ""; muted: true; compact: true }
+        Caption {
+            visible: s.installer.format === "pacman" || s.folder
+            text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.")
+        }
+        Caption { visible: s.waitingInstall; text: t("Waiting for the desktop agent…"); color: c.accent }
+        RowLayout {
+            ActionButton {
+                objectName: "setupButton"; visible: Boolean(s.installer.available); primary: true
+                text: t(s.installer.format === "pacman" ? "Show package" : "Open installer")
+                onClicked: panel.openInstaller(false)
+            }
+            ActionButton {
+                visible: Boolean(s.installer.available) && s.installer.format !== "pacman"
+                text: t("Show package"); onClicked: panel.openInstaller(true)
+            }
+            ActionButton { text: t("Check again"); onClicked: panel.check_host() }
+        }
     }
     Surface {
-        visible: needsSetup && !managed
-        Caption {
-            heading: true
-            text: t(missing ? "Set up this computer" : info.current ? "Repair the host" : "Update the host")
-        }
-        Caption {
-            text: t(missing ? "Step 1 of 3 · Install the host, sign in to Parsec, then start hosting." :
-                     "Keep your settings and saved sign-in while replacing the host and its helpers.")
-        }
-        Divider {}
-        Caption { text: t("Open Parsec host {}").replace("{}",s.version); heading: true }
-        Caption { text: t("Includes the streaming service, session helper and desktop controls. Your software manager may install missing dependencies."); muted: true }
+        visible: hostView.configuring && !hostView.wizard
+        Caption { heading: true; text: t(s.step === "configure" ? "Configure Enhanced hosting" : "Manage installation") }
+        Caption { text: t("Administrator approval assigns this computer’s hosting service to your account. Leave boot hosting off to start manually."); muted: true }
         TickBox { id: boot; text: t("Start hosting at boot"); checked: Boolean(info.boot) }
-        Caption { text: t("Leave this off to start manually and stop when you quit the panel."); muted: true }
-        Caption { text: t("The Flatpak can run host commands. Administrator approval lets your active local account control this service and apply settings without another password."); muted: true }
         Caption { visible: !!info.blocked; color: c.warn; text: t(info.blocked || "") }
         RowLayout {
             ActionButton {
-                objectName: "setupButton"
-                visible: !info.blocked && !info.newer
-                text: t(missing ? "Install host" : info.current && !info.update ? "Reinstall host" : "Update host")
-                primary: true
-                onClicked: hostView.manage(missing ? "install" : "reinstall",boot.checked)
+                objectName: "configureHost"; primary: true; enabled: !live.online && !info.blocked && !!info.files
+                text: t(s.step === "configure" ? "Configure host" : "Apply startup settings")
+                onClicked: panel.manage("install",boot.checked)
             }
-            ActionButton { visible: !!info.companion; text: t("Reconnect"); onClicked: panel.reopen() }
-            ActionButton { text: t("Check again"); onClicked: panel.check_host() }
-            ActionButton { visible: missing; text: t("Close"); onClicked: panel.close(true) }
+            ActionButton {
+                visible: s.step !== "configure"; enabled: !live.online
+                text: t("Reinstall host"); onClicked: panel.openInstaller(false)
+            }
+            ActionButton {
+                objectName: "removeHost"; text: t("Uninstall host"); danger: true
+                onClicked: win.confirm(t("Uninstall host") + "?",
+                        t("Stop hosting and remove the native service, helpers and permissions. The Flatpak, settings, saved sign-in and system dependencies stay installed."),
+                        t("Uninstall host"), true, () => panel.manage("uninstall",false))
+            }
         }
-    }
-    Surface {
-        visible: managed
-        Caption { text: t("Managed by your distribution") + "  ·  " + info.kind; heading: true }
-        Caption { text: t("Use your software manager for host updates and removal.") }
+        Caption { visible: live.online; text: t("Stop hosting before changing the installation."); muted: true }
+        Caption { visible: s.folder; text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer."); muted: true }
     }
     Surface {
         visible: hostView.wizard
-        Caption { text: t(s.step === "login" ? "Step 2 of 3 · Sign in to Parsec" : live.online ? "Host connected" : "Step 3 of 3 · Start hosting"); heading: true }
+        Caption { text: t(s.step === "login" ? "Sign in to Parsec" : live.online ? "Host connected" : "Start hosting"); heading: true }
         Caption {
-            text: t(s.step === "login" ? "The native sign-in window sends your details to Parsec. Approve saving the session on this computer." :
-                   live.online ? "The local service is responding. Review the checks below before connecting from another computer." :
-                   "Start the session helper and the streaming service. You can stop them from the header.")
+            text: t(s.step === "login" ? "The sign-in window sends your details directly to Parsec." :
+                  s.standard ? "Start hosting, then choose a screen in the desktop sharing dialog." :
+                  live.online ? "The local service is responding. Review the checks below before connecting from another computer." :
+                  "Start the session helper and the streaming service. You can stop them from the header.")
             muted: true
         }
         RowLayout {
             ActionButton {
-                primary: true
-                text: t(s.step === "login" ? "Sign in" : live.online ? "Open dashboard" : "Start host")
-                onClicked: if (s.step === "login") panel.login(true); else if (live.online) panel.finishSetup(); else panel.service("start")
+                objectName: "wizardNext"; primary: true
+                text: t(s.step === "login" ? "Sign in" : !live.online ? "Start host" : s.standard ? "Choose screen" : "Open dashboard")
+                onClicked: {
+                    if (s.step === "login") panel.login(true)
+                    else if (!live.online) panel.service("start")
+                    else if (s.standard) win.navigate("screens")
+                    else panel.finishSetup()
+                }
             }
             ActionButton { visible: !live.online && s.step !== "login"; text: t("Sign in again"); onClicked: panel.login(true) }
         }
     }
     Surface {
+        visible: s.standard
+        Caption { text: t("Standard hosting"); heading: true }
+        Toggle {
+            text: t("Start hosting at login")
+            enabled: Boolean(info.saved) || s.background
+            checked: s.background
+            onToggled: panel.setBackground(checked)
+        }
+        Caption { text: t("A saved sign-in and a remembered screen permission are needed for automatic sharing. Your desktop may ask again."); muted: true }
+    }
+    Surface {
+        visible: s.sandbox && !!s.mode
+        Caption { text: t(s.standard ? "Need access before login?" : "Prefer desktop sharing?"); heading: true }
+        Caption { visible: s.available && !hostView.configuring && !s.standard; text: t("This native installation has its own installer. Use its original uninstaller to remove it."); muted: true }
+        ActionButton {
+            objectName: "switchMode"
+            text: t(s.standard ? "Switch to Enhanced" : "Switch to Standard")
+            onClicked: panel.chooseHosting(s.standard ? "enhanced" : "standard")
+        }
+    }
+    Surface {
         visible: s.available && s.api !== ""
         RowLayout {
-            Caption { text: t("Desktop agent"); heading: true }
+            Caption { text: t(s.standard ? "Flatpak" : "Desktop agent"); heading: true }
             Label { text: s.hostVersion + "   ·   API " + s.api; color: c.dim }
         }
         Repeater {
@@ -110,7 +147,7 @@ AppPage {
         }
     }
     Surface {
-        visible: !!info.kind && !missing
+        visible: !!info.kind && !missing && info.kind !== "legacy"
         RowLayout {
             Caption { text: t("System check"); heading: true }
             BusyIndicator { visible: !!s.checking; running: visible; implicitWidth: 26; implicitHeight: 26 }
@@ -141,22 +178,7 @@ AppPage {
             }
         }
         Caption { text: t("Connect from another device to test remote access."); muted: true; compact: true }
-        VideoTest { visible: !!info.companion && s.available }
+        VideoTest { visible: !!info.companion && s.available && !s.standard }
         ActionButton { visible: !!info.companion && s.available && !live.online && !hostView.wizard; text: t("Sign in"); onClicked: panel.login(true) }
-    }
-    Surface {
-        visible: s.sandbox && ["native","pacman"].includes(info.kind)
-        Caption { text: t("Manage installation"); heading: true }
-        Caption { text: t("Reinstalling or uninstalling disconnects clients. Your settings and saved sign-in are kept."); muted: true }
-        RowLayout {
-            ActionButton {
-                visible: info.kind === "native" && !!info.current && s.available && !info.blocked && !info.newer
-                text: t(info.update ? "Update host" : "Reinstall host"); onClicked: hostView.manage("reinstall",info.boot)
-            }
-            ActionButton {
-                objectName: "removeHost"; text: t("Uninstall host"); danger: true
-                onClicked: hostView.manage("uninstall",info.boot)
-            }
-        }
     }
 }

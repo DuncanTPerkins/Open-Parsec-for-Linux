@@ -101,6 +101,7 @@ jobs:
       - name: Test the installed Qt application without hosting
         run: |
           test ! -e /etc/openparsec/settings.env
+          test -x /usr/lib/open-parsec/openparsec-configure
           test ! -L /etc/systemd/system/multi-user.target.wants/open-parsecd.service
           desktop-file-validate /usr/share/applications/org.openparsec.Desktop.desktop
           command -v pw-cat
@@ -132,3 +133,41 @@ jobs:
           test ! -e /usr/lib/systemd/system/open-parsecd.service
           test ! -L /usr/bin/open-parsec
           test ! -e "$dropin"
+  flatpak:
+    name: Standalone Flatpak with graphical enhanced setup
+    needs: [arch, linux, install]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: debian-host
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: fedora-host
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-host
+          path: dist
+      - name: Build one bundle from this run's verified package artifacts
+        run: |
+          (cd dist && sha256sum -c *.sha256)
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/native"
+          install -Dm755 -t bin "$RUNNER_TEMP/native/usr/lib/open-parsec/bin/"*
+          sudo apt-get update
+          sudo apt-get install -y flatpak appstream desktop-file-utils
+          desktop-file-validate packaging/flatpak/*.desktop
+          appstreamcli validate --no-net packaging/flatpak/*.xml
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive --no-related flathub org.gnome.Platform//51
+          sh scripts/build-flatpak.sh
+          (cd dist && sha256sum -c *.flatpak.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-parsec-flatpak
+          path: dist/*.flatpak*
+          if-no-files-found: error

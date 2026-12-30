@@ -81,7 +81,7 @@ def environment(config):
     config = checked(config)
     if config['portal_capture']:
         # Keep direct-mode preferences intact for the next switch back.
-        config = dict(config, encoder='software', codec='h264', fps=30, dual=False, output='',
+        config = dict(config, dual=False, output='',
                       max_guests=1, hdr_tonemap=False, full_range=False)
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
             "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency", "--no-host-mute"]
@@ -145,7 +145,7 @@ def network():
 def doctor(check_network=False):
     try: probe = run([binary("open-parsec-probe")], 12)
     except OSError as e: probe = {"ok":False,"error":str(e)}
-    return {"version":"0.3.0","session":os.getenv("XDG_SESSION_TYPE","unknown"),
+    return {"version":"0.3.1","session":os.getenv("XDG_SESSION_TYPE","unknown"),
         "desktop":os.getenv("XDG_CURRENT_DESKTOP","unknown"),
         "nvidia":run(["nvidia-smi","--query-gpu=name,driver_version,pci.bus_id","--format=csv,noheader"]),
         "probe":probe, "service":run(["systemctl","is-active","open-parsecd.service"]),

@@ -1,10 +1,11 @@
-"""Check the native sign-in window without authenticating or changing the host."""
+"""Check the sign-in window without authenticating or changing the host."""
 import importlib.util
 import os
 from pathlib import Path
 import tempfile
 from unittest.mock import Mock
-import zipfile
+import socket
+import sys
 
 temp = tempfile.TemporaryDirectory()
 os.environ['XDG_CONFIG_HOME'] = temp.name
@@ -16,14 +17,11 @@ from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtQuick import QQuickWindow
 
-bundle = Path('/app/libexec/host.zip')
-if bundle.is_file():
-    with zipfile.ZipFile(bundle) as archive:
-        archive.extractall(temp.name)
-    root = Path(temp.name)
-else:
-    root = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('login', root / 'scripts/open-parsec-login.py')
+script = Path('/app/lib/openparsec/login.py')
+standard = script.is_file() or os.getenv('OPEN_PARSEC_TEST_STANDARD') == '1'
+if not script.is_file():
+    script = Path(__file__).resolve().parents[2] / 'scripts/open-parsec-login.py'
+spec = importlib.util.spec_from_file_location('login', script)
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
 helper.authenticate = Mock(return_value='fixture-token')
@@ -57,10 +55,20 @@ def run(self):
 
 
 QApplication.exec = run
-assert helper.graphical_login(True) == 0 and seen
+if standard:
+    receiver, child = socket.socketpair()
+    with receiver:
+        receiver.settimeout(2)
+        sys.argv = [str(script), '--standard-fd', str(child.detach())]
+        assert helper.main() == 0 and seen
+        assert receiver.recv(4096) == b'fixture-token'
+        assert receiver.recv(1) == b''
+    helper.subprocess.run.assert_not_called()
+else:
+    assert helper.graphical_login(True) == 0 and seen
+    helper.subprocess.run.assert_called_once_with(
+        ['/usr/bin/pkexec', '--disable-internal-agent', str(Path(helper.__file__).resolve()),
+         '--install-stdin', '--no-start'], input=b'fixture-token', check=True)
 helper.authenticate.assert_called_once_with('test@example.org', 'example', '123456')
-helper.subprocess.run.assert_called_once_with(
-    ['/usr/bin/pkexec', '--disable-internal-agent', str(Path(helper.__file__).resolve()),
-     '--install-stdin', '--no-start'], input=b'fixture-token', check=True)
 print('Qt Quick sign-in, field clearing and session handoff passed with a simulated account.')
 temp.cleanup()

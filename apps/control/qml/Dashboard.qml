@@ -52,7 +52,7 @@ AppPage {
         spacing: 14
         Repeater {
             model: panel.activeSettings.portal_capture ?
-                   [{number:0, connector:"PipeWire", name:t("Shared screen"), mode:"1280 × 720  ·  SDR"}] : panel.screens
+                   [{number:0, connector:"PipeWire", name:t("Shared screen"), mode:s.source ? s.source + "  ·  SDR" : t("Waiting for a screen")}] : panel.screens
             Surface {
                 id: stream
                 required property var modelData
@@ -61,7 +61,7 @@ AppPage {
                 property bool second: modelData.number === 1
                 property var feed: live.feeds[modelData.number] || {}
                 property var applied: panel.activeSettings
-                property int fps: applied.portal_capture ? 30 : second ? applied.fps2 : applied.fps
+                property int fps: second ? applied.fps2 : applied.fps
                 RowLayout {
                     Caption { heading: true; text: (stream.second ? t("Second screen") : t("Main screen")) + "  ·  " + stream.modelData.connector }
                     ActionButton { text: t("Screens"); onClicked: win.navigate("screens") }
@@ -79,7 +79,7 @@ AppPage {
                 Caption {
                     text: (stream.fps || t("Native")) + (stream.fps ? " FPS" : "") + "   ·   " +
                           (stream.second ? stream.applied.bitrate2 : stream.applied.bitrate) + " Mbit/s   ·   " +
-                          (!stream.applied.portal_capture && stream.applied.encoder !== "software" && (stream.second ? stream.applied.codec2 : stream.applied.codec) === "hevc" ? "HEVC" : "H.264")
+                          (stream.applied.encoder !== "software" && (stream.second ? stream.applied.codec2 : stream.applied.codec) === "hevc" ? "HEVC" : "H.264")
                 }
                 Caption { text: t('Sent: {}').replace("{}", dashboard.stat(stream.second ? "mbps2":"mbps"," Mbit/s")); muted: true }
             }

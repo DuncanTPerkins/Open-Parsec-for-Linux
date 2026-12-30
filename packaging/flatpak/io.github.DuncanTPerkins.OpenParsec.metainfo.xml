@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.DuncanTPerkins.OpenParsec</id>
-  <name>Open Parsec Panel</name>
-  <summary>Manage the Open Parsec Linux host</summary>
+  <name>Open Parsec</name>
+  <summary>Share a Wayland desktop with Parsec clients</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT AND GPL-3.0-only AND BSD-2-Clause</project_license>
   <developer id="io.github.duncantperkins"><name>Open Parsec contributors</name></developer>
   <description>
-    <p>Choose displays, adjust video quality, route application audio and manage connected guests on your Wayland desktop.</p>
-    <p>Install and check the bundled streaming host from the panel. This Flatpak can run host commands as your desktop account. System installation and removal require administrator approval.</p>
+    <p>Start a hosting session from the app. Choose what to share in the system screen picker, control guest access and monitor stream quality.</p>
+    <p>Standard sharing runs inside the Flatpak. For unattended hosting and direct capture, open the optional native package in your desktop installer. System changes require administrator approval.</p>
     <p>This independent project is unaffiliated with Parsec or Unity.</p>
   </description>
   <launchable type="desktop-id">io.github.DuncanTPerkins.OpenParsec.desktop</launchable>
@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.1-1" date="2026-12-30">
+      <description><p>Run the host inside the Flatpak using desktop sharing permissions. Install the optional native host through a graphical package manager.</p></description>
+    </release>
     <release version="0.3.0-1" date="2026-12-30">
       <description><p>Approve incoming connections, review connection history and performance, and use an encrypted saved session. Adds desktop sharing through the system dialog, software H.264 and PipeWire audio.</p></description>
     </release>

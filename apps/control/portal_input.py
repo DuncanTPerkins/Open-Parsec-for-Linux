@@ -16,16 +16,42 @@ DISCONNECTED, SEAT_ADDED, SEAT_REMOVED = 2, 3, 4
 REMOVED, PAUSED, RESUMED = 6, 7, 8
 EVENT = struct.Struct('<HHi')
 CRED = struct.Struct('3i')
+_standard_pid = None
+
+
+def standard_worker(pid):
+    """Called by the Standard launcher as its one child starts and exits."""
+    global _standard_pid
+    if pid is not None and (type(pid) is not int or pid <= 0):
+        raise ValueError('Invalid worker process')
+    _standard_pid = pid
+
+
+def _standard():
+    return os.environ.get('OPEN_PARSEC_STANDARD') == '1'
+
+
+def _runtime(uid):
+    base = Path(f'/run/user/{uid}')
+    if not _standard():
+        return base
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', str(base)))
+    expected = runtime / 'app/io.github.DuncanTPerkins.OpenParsec/host'
+    if not runtime.is_absolute() or '..' in runtime.parts or os.environ.get('OPEN_PARSEC_RUNTIME_DIR') != str(expected):
+        raise PermissionError('Unexpected Standard runtime directory')
+    return expected
 
 
 def service_peer(sock):
-    """Authenticate the worker against the root-bound control endpoint."""
+    """Authenticate the Standard child or the Enhanced service PID."""
     def peer(connection):
         return CRED.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, CRED.size))
     try:
         pid, uid, _ = peer(sock)
         if not uid or uid != os.geteuid():
             return False
+        if _standard():
+            return pid > 0 and pid == _standard_pid
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
             control.settimeout(0.25)
             control.connect('/run/lowlatd/session')
@@ -96,6 +122,7 @@ class Sender:
         self.devices, self.held = {}, set()
         self.rect = None
         self.active = False
+        self.sequence = 0
         self.revoked = set()
         self.context = api.ei_new_sender(None)
         if not self.context:
@@ -140,8 +167,9 @@ class Sender:
                 api.ei_event_unref(event)
 
     def begin(self):
-        for serial, device in enumerate(set(self.devices.values()), 1):
-            self.api.ei_device_start_emulating(device, serial)
+        for device in set(self.devices.values()):
+            self.sequence = (self.sequence + 1) & 0xffffffff
+            self.api.ei_device_start_emulating(device, self.sequence)
         self.active = True
 
     def key(self, cap, code, down):
@@ -188,7 +216,7 @@ class Sender:
                 touched.clear()
                 axes.clear()
 
-    def close(self):
+    def end(self):
         api = self.api
         if self.active:
             for cap, code in list(self.held):
@@ -198,16 +226,21 @@ class Sender:
                 api.ei_device_frame(self.devices[cap], api.ei_now(self.context))
             for device in set(self.devices.values()) - self.revoked:
                 api.ei_device_stop_emulating(device)
+        self.held.clear()
+        self.active = False
+
+    def close(self):
+        self.end()
         for reference in self.devices.values():
-            api.ei_device_unref(reference)
-        api.ei_unref(self.context)
+            self.api.ei_device_unref(reference)
+        self.api.ei_unref(self.context)
 
 
 def listener(name):
     uid = os.geteuid()
     if not uid or name not in ('open-parsec-portal.sock', 'open-parsec-input.sock'):
         raise PermissionError('Unexpected portal endpoint')
-    directory = Path(f'/run/user/{uid}')
+    directory = _runtime(uid)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
         raise PermissionError('The desktop runtime directory must be private')
@@ -244,7 +277,8 @@ def _events(buffer):
 
 
 class Grant:
-    def __init__(self, api, fd, stream):
+    def __init__(self, api, fd, stream, repeat=False):
+        self.repeat = repeat
         self.stop, self.ready = threading.Event(), threading.Event()
         self.state = 'waiting'
         self.thread = threading.Thread(target=self._run, args=(api, fd, stream), daemon=True)
@@ -282,9 +316,19 @@ class Grant:
                     self.state = 'ready'
                     self.ready.set()
                 if client and client in ready:
-                    data = client.recv(4096)
+                    try:
+                        data = client.recv(4096)
+                    except ConnectionError:
+                        data = b''
                     if not data:
-                        break
+                        if not self.repeat:
+                            break
+                        sender.end()
+                        client.close()
+                        client = None
+                        buffer.clear()
+                        self.state = 'ready'
+                        continue
                     buffer.extend(data)
                     for events in _events(buffer):
                         if self.stop.is_set():
@@ -300,7 +344,8 @@ class Grant:
                     sender.begin()
                     client.sendall(b'OEI1')
                     self.state = 'active'
-                    server.close()  # Only one guest can take this grant.
+                    if not self.repeat:
+                        server.close()
             self.state = 'ended'
         except (OSError, ValueError, RuntimeError, TypeError, C.ArgumentError) as error:
             self.state = f'error: {error}'
@@ -316,7 +361,7 @@ class Grant:
                 path.unlink(missing_ok=True)
 
 
-def start(bus, session_handle, stream_properties):
+def start(bus, session_handle, stream_properties, repeat=False):
     from gi.repository import Gio, GLib
     api = _library()
     result, files = bus.call_with_unix_fd_list_sync(
@@ -324,4 +369,4 @@ def start(bus, session_handle, stream_properties):
         'org.freedesktop.portal.RemoteDesktop', 'ConnectToEIS',
         GLib.Variant('(oa{sv})', (session_handle, {})), GLib.VariantType.new('(h)'),
         Gio.DBusCallFlags.NONE, 3000, None, None)
-    return Grant(api, files.get(result.unpack()[0]), stream_properties)
+    return Grant(api, files.get(result.unpack()[0]), stream_properties, repeat)

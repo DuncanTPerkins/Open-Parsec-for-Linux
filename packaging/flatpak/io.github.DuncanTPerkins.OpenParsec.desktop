@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Open Parsec Panel
-Comment=Manage the Open Parsec Linux host
+Name=Open Parsec
+Comment=Share a Wayland desktop with Parsec clients
 Exec=open-parsec-panel
 Icon=io.github.DuncanTPerkins.OpenParsec
 Terminal=false

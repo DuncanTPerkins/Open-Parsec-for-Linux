@@ -20,5 +20,6 @@ Suggests: ffmpeg, network-manager, wlr-randr
 Description: Linux host for Parsec clients with a Qt 6 desktop panel
  Share a Wayland desktop, select video outputs and audio applications,
  and control guest access. The package includes a system service and
- user-session helpers. Run open-parsec-setup from a desktop session
- to configure hosting after installation.
+ user-session helpers. Return to the Open Parsec Flatpak and choose
+ Configure host to finish Enhanced setup. The native-only setup
+ command is open-parsec-setup.
