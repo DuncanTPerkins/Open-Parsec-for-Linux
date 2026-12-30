@@ -5571,15 +5571,16 @@ mod tests {
             None,
             "the wait did not start"
         );
-        for at in [118.0, 136.0, 154.0] {
+        let tick = HIDDEN_AFTER_MS / 8.0;
+        for at in [1.0, 2.0, 3.0].map(|n| 100.0 + n * tick) {
             assert_eq!(
                 presence.observe(blind, at),
                 None,
                 "a read that did not look spoke for the pointer"
             );
         }
-        assert_eq!(presence.observe(None, 172.0), None);
-        for at in [190.0, 208.0, 226.0] {
+        assert_eq!(presence.observe(None, 100.0 + 4.0 * tick), None);
+        for at in [5.0, 6.0, 7.0].map(|n| 100.0 + n * tick) {
             assert_eq!(presence.observe(blind, at), None);
         }
 

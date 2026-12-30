@@ -320,6 +320,17 @@ fn a_sustained_stream_loses_nothing_allocates_nothing_and_does_not_tick() {
                 })
                 .expect("left turn");
             }
+            // A turn may leave queued messages behind the per-pass send cap.
+            // Keep both peers turning during the existing settlement period.
+            while !stop_receiver.load(Ordering::Relaxed)
+                && left
+                    .endpoint()
+                    .session()
+                    .send_pressure(CHANNEL)
+                    .is_some_and(|pressure| pressure.window > 0)
+            {
+                left.turn(|_| {}).expect("drain sender");
+            }
             sent.store(next, Ordering::Relaxed);
             if let Some(before) = baseline {
                 sender_allocs.store(alloc_counter::count() - before, Ordering::Relaxed);
