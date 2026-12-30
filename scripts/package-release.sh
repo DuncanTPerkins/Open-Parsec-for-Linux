@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=${1:-0.3.2-1}
+version=${1:-0.3.3-1}
 case "$version" in ''|*[!0-9A-Za-z.-]*) echo 'Invalid release version' >&2; exit 2;; esac
 [ -x bin/open-parsecd ] && [ -x bin/open-parsec-probe ] || { echo 'Build binaries first.' >&2; exit 2; }
 mkdir -p dist
