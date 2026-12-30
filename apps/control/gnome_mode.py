@@ -49,11 +49,19 @@ def planned(state,connector,width,height,transform):
     logical[5][0][1]=chosen[0]
     return config,size
 
+def primary_output(state):
+    active = current_config(state)
+    if not active:
+        raise ValueError('No active display')
+    primary = next((logical for logical in active if logical[4]), active[0])
+    return primary[5][0][0]
+
+
 def main():
     from gi.repository import Gio,GLib
     parser=argparse.ArgumentParser()
     parser.add_argument('command',choices=['probe','apply','verify','restore'])
-    parser.add_argument('--output',default='DP-1')
+    parser.add_argument('--output')
     parser.add_argument('--width',type=int,default=0);parser.add_argument('--height',type=int,default=0)
     parser.add_argument('--transform',type=int)
     args=parser.parse_args()
@@ -64,6 +72,7 @@ def main():
     state=call('GetCurrentState')
     if args.command=='probe':print('GNOME DisplayConfig available');return
     from desktop_icons import Icons
+    from displays import mutter_request
     def icons_before():
         try:return Icons(state)
         except Exception as e:print('Desktop icons: '+str(e),file=sys.stderr);return None
@@ -79,17 +88,18 @@ def main():
         now_names={o[0] for c in current_config(state) for o in c[5]}
         if old_names!=now_names:raise ValueError('Connected displays changed: automatic restore refused')
         icons=icons_before()
-        call('ApplyMonitorsConfig',GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',(state[0],1,config,{})))
+        call('ApplyMonitorsConfig',mutter_request(state,1,config))
         icons_after(icons)
         snapshot.unlink();print('Previous layout restored');return
+    args.output = args.output or primary_output(state)
     config,size=planned(state,args.output,args.width,args.height,args.transform)
-    call('ApplyMonitorsConfig',GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',(state[0],0,config,{})))
+    call('ApplyMonitorsConfig',mutter_request(state,0,config))
     if args.command=='verify':print(f'Mode verified: {size[0]}×{size[1]}');return
     if not snapshot.exists():
         fd=os.open(snapshot,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,'w') as f:json.dump(current_config(state),f)
     icons=icons_before()
-    call('ApplyMonitorsConfig',GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',(state[0],1,config,{})))
+    call('ApplyMonitorsConfig',mutter_request(state,1,config))
     icons_after(icons)
     print(f'GNOME : {args.output} switched to {size[0]}×{size[1]} temporarily')
 

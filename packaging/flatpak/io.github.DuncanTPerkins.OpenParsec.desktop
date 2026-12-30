@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Open Parsec Panel
+Comment=Manage the Open Parsec Linux host
+Exec=open-parsec-panel
+Icon=io.github.DuncanTPerkins.OpenParsec
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true

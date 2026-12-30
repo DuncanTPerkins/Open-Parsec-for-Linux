@@ -9,19 +9,47 @@ PATH = '/org/gnome/Mutter/DisplayConfig'
 SIGNATURE = '(uua(iiduba(ssa{sv}))a{sv})'
 TEMPORARY, PERSISTENT = 1, 2
 ERRORS = (GLib.Error, ValueError, OSError, StopIteration)
-PLASMA = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+DESKTOP = os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+PLASMA = 'KDE' in DESKTOP or (DESKTOP == [''] and bool(os.environ.get('KDE_FULL_SESSION')))
+
+
+def ports(root='/sys/class/drm'):
+    """Include connected but disabled outputs, with the card to disambiguate names."""
+    for path in sorted(Path(root).glob('card[0-9]*-*')):
+        try:
+            if (path / 'status').read_text().strip() != 'connected':
+                continue
+            active = (path / 'enabled').read_text().strip() == 'enabled'
+        except OSError:
+            continue
+        card, name = path.name.split('-', 1)
+        yield card, name, active
 
 
 def connected(root='/sys/class/drm'):
-    """Lit connectors as the host names them: [('card1', 'DP-1'), ...]."""
+    return [(card, name) for card, name, active in ports(root) if active]
+
+
+def inventory(root='/sys/class/drm'):
+    """Merge desktop mode data with DRM, even when the compositor has no API."""
+    from displays_kde import screen_name
+    try:
+        desktop = monitors()
+    except ERRORS:
+        desktop = []
+    details = {m['connector']: m for m in desktop}
     found = []
-    for path in sorted(Path(root).glob('card[0-9]*-*')):
-        try:
-            lit = (path / 'status').read_text().strip() == 'connected' and (path / 'enabled').read_text().strip() == 'enabled'
-        except OSError:
-            continue
-        if lit:
-            found.append(tuple(path.name.split('-', 1)))
+    for card, name, active in ports(root):
+        alias = session_name(name)
+        connector = alias if alias in details else name
+        mode = details.pop(connector, None) if active else None
+        found.append(dict(mode or {'connector': connector, 'name': screen_name(name),
+                                   'current': None, 'modes': [], 'x': 0, 'y': 0},
+                          card=card, drm=name, enabled=active, configurable=bool(mode)))
+    # A compositor can also expose a virtual monitor with no DRM connector.
+    for monitor in details.values():
+        if not any(session_name(m['drm']) == monitor['connector'] for m in found if m['drm']):
+            found.append(dict(monitor, card=None, drm=None, enabled=True, configurable=False))
     return found
 
 
@@ -45,7 +73,7 @@ def choose(config, lit, first):
     `first` is the session's name for the screen the host picks by itself.
     """
     names = [name for _card, name in lit]
-    main = config['output'].split(':', 1)[-1] or next((n for n in names if session_name(n) == first), None)
+    main = config['output'].split(':', 1)[-1] or next((n for n in names if first in (n, session_name(n))), None)
     main = main or (names[0] if names else None)
     saved = config['output2'] if config['output2'] != main else ''
     return main, saved or next((n for n in names if n != main), None)
@@ -83,7 +111,8 @@ def monitors():
         x, y = places[spec[0]]
         found.append({'connector': spec[0], 'name': props.get('display-name', spec[0]),
                       'vendor': spec[1], 'product': spec[2], 'modes': listed, 'current': current,
-                      'x': x, 'y': y})
+                      'x': x, 'y': y, 'desktop_primary': any(logical[4] and spec in logical[5] for logical in state[2]),
+                      'hdr': props['color-mode'] == 1 if 'color-mode' in props else None})
     return found
 
 
@@ -91,10 +120,25 @@ def snapshot():
     return current_config(call('GetCurrentState'))
 
 
-def apply(config, method):
-    state = call('GetCurrentState')
+def mutter_request(state, method, config):
+    # Reapplying a layout with empty monitor properties can turn HDR off.
+    # Keep snapshots JSON-safe and add the current D-Bus types only on send.
+    colors = {spec[0]: props['color-mode'] for spec, _, props in state[1] if 'color-mode' in props}
+    layout = []
+    for x, y, scale, turn, primary, monitors in config:
+        outputs = []
+        for name, mode, properties in monitors:
+            props = dict(properties)
+            if name in colors:
+                props['color-mode'] = GLib.Variant('u', colors[name])
+            outputs.append((name, mode, props))
+        layout.append((x, y, scale, turn, primary, outputs))
     props = {'layout-mode': GLib.Variant('u', state[3]['layout-mode'])} if 'layout-mode' in state[3] else {}
-    call('ApplyMonitorsConfig', GLib.Variant(SIGNATURE, (state[0], method, config, props)))
+    return GLib.Variant(SIGNATURE, (state[0], method, layout, props))
+
+
+def apply(config, method):
+    call('ApplyMonitorsConfig', mutter_request(call('GetCurrentState'), method, config))
 
 
 def with_mode(connector, mode_id):

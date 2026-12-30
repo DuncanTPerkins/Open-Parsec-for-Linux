@@ -41,9 +41,9 @@ def checked(value):
     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
         raise ValueError("Name: 1–60 letters, digits, spaces, dots or hyphens")
     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
-        raise ValueError("Display: empty or a DRM connector such as card0:DP-1")
+        raise ValueError("Select a valid DRM card and connector")
     if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
-        raise ValueError("Second display: empty or a connector such as HDMI-A-1")
+        raise ValueError("Select a valid secondary DRM connector")
     if not isinstance(config["audio_device"], str) or not re.fullmatch(r"(?:[A-Za-z0-9_@][A-Za-z0-9_.:@-]{0,254})?", config["audio_device"]):
         raise ValueError("Invalid audio device")
     return config
@@ -170,6 +170,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,path.read_text(),kind)
         if not self.auth(): return
         if self.path == "/api/settings": return self.reply(200,load(self.server.directory))
+        if self.path == "/api/displays":
+            try:
+                import displays
+                return self.reply(200, displays.inventory())
+            except ImportError:
+                return self.reply(200, [])
         if self.path == "/api/doctor": return self.reply(200,doctor())
         return self.reply(404,{"error":"Not found"})
     def do_POST(self):
@@ -198,12 +204,17 @@ def main():
     d=sub.add_parser("doctor"); d.add_argument("--network",action="store_true")
     w=sub.add_parser("web"); w.add_argument("--port",type=int,default=47990)
     sub.add_parser("configure")
+    sub.add_parser("test-hardware", help="exercise NVENC, VA-API and NVDEC with synthetic frames")
     sub.add_parser("export")
     v=sub.add_parser("test-video"); v.add_argument("codec",choices=["h264","hevc"]); v.add_argument("output",type=Path)
     v.add_argument("--width",type=int,default=1920); v.add_argument("--height",type=int,default=1080)
     args=parser.parse_args()
     try:
         if args.command=="doctor": print(json.dumps(doctor(args.network),indent=2,ensure_ascii=False))
+        elif args.command=="test-hardware":
+            import video
+            for backend, codec, error in video.probe():
+                print(backend, codec, error or "OK")
         elif args.command=="configure": save(args.config_dir,load(args.config_dir)); print(args.config_dir/"settings.env")
         elif args.command=="export": print(environment(load(args.config_dir)),end="")
         elif args.command=="test-video":

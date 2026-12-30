@@ -7,10 +7,27 @@ async function api(path,body) {
   if(!response.ok) throw new Error(data.error || 'Error');
   return data;
 }
+async function listDisplays(selected) {
+  const select = document.querySelector('select[name=output]');
+  const screens = await api('/api/displays');
+  select.replaceChildren(new Option('Automatic', ''));
+  for (const screen of screens) {
+    const id = screen.card ? [screen.card, screen.drm].join(':') : screen.connector;
+    const option = new Option([screen.name, id].join(' · '), id);
+    option.disabled = !screen.enabled || !screen.card;
+    select.add(option);
+  }
+  if (selected && !Array.from(select.options).some(option => option.value === selected)) {
+    select.add(new Option(selected + ' · Offline', selected));
+  }
+  select.value = selected;
+}
+
 document.querySelector('#unlock').onclick=async()=>{
   pin=document.querySelector('#pin').value;
   try {
     const config=loaded=await api('/api/settings');
+    await listDisplays(config.output);
     const form=document.querySelector('#settings');
     for(const [key,value] of Object.entries(config)) {
       const field=form.elements.namedItem(key);

@@ -44,6 +44,17 @@ def _(text):
 
 
 FRENCH = {
+    'Connected displays': 'Écrans connectés', 'No connected displays.': 'Aucun écran connecté.',
+    'Saved display offline': 'Écran enregistré hors ligne', 'Active': 'Actif', 'Disabled': 'Désactivé',
+    'Primary': 'Principal', 'HDR → SDR stream': 'HDR → flux SDR', 'Desktop only': 'Bureau uniquement',
+    'Setup': 'Installation', 'Native host required': 'Hôte natif requis',
+    'Video hardware': 'Matériel vidéo', 'Encoder': 'Encodeur', 'Test hardware': 'Tester le matériel',
+    'Testing hardware…': 'Test du matériel…', 'Unavailable': 'Indisponible',
+    'Test H.264 and H.265 with synthetic frames. NVDEC tests decoding only.':
+        'Teste H.264 et H.265 avec des images synthétiques. NVDEC teste uniquement le décodage.',
+    'The native sign-in helper sends credentials directly to Parsec.':
+        'L’assistant de connexion natif envoie vos identifiants directement à Parsec.',
+    'Signed in.': 'Connexion réussie.', 'Sign-in cancelled or failed.': 'Connexion annulée ou échouée.',
     'Tray indicator unavailable.': 'Icône de notification indisponible.',
     'No second display connected.': 'Aucun deuxième écran connecté.',
     'Audio': 'Audio', 'Keyboard': 'Clavier', 'Mouse': 'Souris', 'Gamepad': 'Manette',

@@ -2867,6 +2867,35 @@ fn run_vulkan(
     ))
 }
 
+fn render_nodes(
+    root: &std::path::Path,
+    preferred: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    let mut nodes = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("renderD"))
+                .is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+                })
+            {
+                nodes.push(entry.path());
+            }
+        }
+    }
+    nodes.sort();
+    if let Some(index) = nodes
+        .iter()
+        .position(|node| Some(node.as_path()) == preferred)
+    {
+        nodes[..=index].rotate_right(1);
+    }
+    nodes
+}
+
 fn run_open(
     shared: &Arc<Shared>,
     arrivals: &mpsc::Receiver<Join>,
@@ -2938,47 +2967,44 @@ fn run_open(
             }),
         ),
     };
-    let Ok(display) = lowlat_encode::vaapi::Vaapi::load() else {
-        lowlat_common::log_error!("stream: display runtime unavailable, nothing will encode");
+    let Ok(runtime) = lowlat_encode::vaapi::Vaapi::load() else {
+        lowlat_common::log_error!("stream: VA-API runtime unavailable");
         return Exit::Failed(status::ENCODER_UNAVAILABLE);
     };
-    // **The encoder is built on the device that drew the picture.** The
-    // backend already follows the display; the node it encodes through has to
-    // follow it as well, and a constant only agrees with the display while the
-    // machine has one card. With two it depends on the order the kernel probed
-    // them, so adding or moving a card silently repoints the encoder at the
-    // other device: the picture is converted on one and coded on the other,
-    // which works, crosses the bus every frame, and costs the difference with
-    // nothing in the log to say so.
-    // Without a display there is nothing to follow, and the first node is as
-    // good an answer as any.
-    let node = crate::display::Display::render_node_of(config.output.as_deref())
-        .filter(|_| config.display);
-    let named = node
-        .as_deref()
-        .and_then(|node| std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).ok());
-    let asked = named.as_deref().unwrap_or(c"/dev/dri/renderD128");
-    lowlat_common::log_info!(
-        "stream: encoding through {}, {}",
-        asked.to_string_lossy(),
-        if named.is_some() {
-            "the device the display is on"
+    // Prefer the display GPU for zero-copy capture. On hybrid machines the
+    // first node may only decode, even when a second GPU can encode.
+    let local = config
+        .display
+        .then(|| crate::display::Display::render_node_of(config.output.as_deref()))
+        .flatten();
+    let mut opened = false;
+    let candidate = render_nodes(std::path::Path::new("/dev/dri"), local.as_deref())
+        .into_iter()
+        .find_map(|node| {
+            let name = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).ok()?;
+            let display = runtime.open(&name).ok()?;
+            opened = true;
+            let caps = if config.chroma_444 {
+                display.caps_444(config.ten_bit)
+            } else {
+                display.caps_at(codec, config.ten_bit)
+            }
+            .ok()?;
+            lowlat_common::log_info!("stream: VA-API encoding on {}", node.display());
+            if local.as_ref().is_some_and(|device| device != &node) {
+                lowlat_common::log_warn!(
+                    "stream: VA-API needs a different GPU, cross-device import required"
+                );
+            }
+            Some((display, caps))
+        });
+    let Some((display, caps)) = candidate else {
+        lowlat_common::log_error!("stream: no VA-API render node can encode codec={codec:?}");
+        return Exit::Failed(if opened {
+            status::ENCODER_CAPABILITIES
         } else {
-            "which is the default; no display to follow"
-        }
-    );
-    let Ok(display) = display.open(asked) else {
-        lowlat_common::log_error!("stream: render node could not be opened");
-        return Exit::Failed(status::ENCODER_UNAVAILABLE);
-    };
-    let caps = if config.chroma_444 {
-        display.caps_444(config.ten_bit)
-    } else {
-        display.caps_at(codec, config.ten_bit)
-    };
-    let Ok(caps) = caps else {
-        lowlat_common::log_error!("stream: render node reports no encode for codec={codec:?}");
-        return Exit::Failed(status::ENCODER_CAPABILITIES);
+            status::ENCODER_UNAVAILABLE
+        });
     };
     let Ok(context) = display.create_context(caps, config.width, config.height, ENCODE_DEPTH)
     else {
@@ -5077,6 +5103,21 @@ fn fragments_for(len: usize) -> u32 {
 // obligation is met; these drive real threads and real time.
 #[cfg(all(test, not(loom)))]
 mod tests {
+    #[test]
+    fn render_nodes_prefer_the_display_then_try_other_gpus() {
+        let dir = std::env::temp_dir().join(format!("open-parsec-nodes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["card0", "renderD132", "renderD", "renderD129", "renderD128.old"] {
+            std::fs::File::create(dir.join(name)).unwrap();
+        }
+        let first = dir.join("renderD129");
+        let second = dir.join("renderD132");
+        let defaults = super::render_nodes(&dir, None);
+        let pinned = super::render_nodes(&dir, Some(&second));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(defaults, [first.clone(), second.clone()]);
+        assert_eq!(pinned, [second, first]);
+    }
 
     /// **A live change reaches the loop, and only when one was asked for.**
     ///

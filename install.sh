@@ -65,18 +65,27 @@ esac
 sh scripts/build-openparsec.sh release
 sudo sh scripts/install-openparsec.sh
 systemctl --user daemon-reload
+sign_in_if_needed() {
+    if sudo grep -qx "OPEN_PARSEC_OWNER_UID=$(id -u)" /etc/openparsec/settings.env &&
+       sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+        echo 'Using the saved host session. Use Settings to sign in again if needed.'
+    else
+        /usr/local/bin/open-parsec-login --gui --no-start
+    fi
+}
 if [ "$on_demand" = 1 ]; then
     sudo systemctl disable --now open-parsecd.service
     systemctl --user disable --now open-parsec-session.service
     python3 scripts/setup-desktop.py --on-demand
-    sudo /usr/local/bin/open-parsec-login --install --no-start
+    sign_in_if_needed
     echo 'Open the panel and choose Start to host.'
 else
     systemctl --user enable open-parsec-session.service
     systemctl --user restart open-parsec-session.service
     python3 scripts/setup-desktop.py
-    sudo /usr/local/bin/open-parsec-login --install
-    sudo systemctl enable --now open-parsecd.service
+    sign_in_if_needed
+    sudo systemctl enable open-parsecd.service
+    sudo systemctl restart open-parsecd.service
     python3 /opt/open-parsec/apps/control/desktop_app.py --background >/dev/null 2>&1 &
     echo 'Hosting enabled at boot. The panel starts at desktop login.'
 fi

@@ -187,8 +187,10 @@ def connector_paths(name):
     found = sorted(glob.glob(f"/sys/class/drm/card[0-9]*-{name}"))
     if not found:
         fail(f"{name}: connector not found")
-    # Two cards can each have a DP-1: the one with a screen on it is meant.
-    sysfs = next((p for p in found if open(p + "/status").read().strip() == "connected"), found[0])
+    connected = [p for p in found if open(p + "/status").read().strip() == "connected"]
+    if len(connected) != 1:
+        fail(f"{name}: no unique connected screen")
+    sysfs = connected[0]
     card = os.path.basename(sysfs).split("-", 1)[0][4:]
     debug = f"/sys/kernel/debug/dri/{card}/{name}"
     if not os.path.exists(debug + "/edid_override"):
@@ -197,12 +199,8 @@ def connector_paths(name):
 
 
 def base_edid(name, sysfs, debug):
-    """The EDID custom modes are added to: the boot override for DP-1, else
-    what the screen itself reports. An active override hides that, so a copy
-    is kept, and taken again whenever there is none: screens get swapped."""
-    if name == "DP-1" and os.path.isfile(f"{EDID_DIR}/dp1-2560x1080.bin"):
-        return open(f"{EDID_DIR}/dp1-2560x1080.bin", "rb").read(), True
-    path = f"{EDID_DIR}/edid-{name}.bin"
+    """Save the current connector's EDID before applying a temporary override."""
+    path = f"{EDID_DIR}/edid-{os.path.basename(sysfs)}.bin"
     if not os.path.exists(path) or not open(debug + "/edid_override", "rb").read():
         data = open(sysfs + "/edid", "rb").read()
         if len(data) < 128:
@@ -210,7 +208,7 @@ def base_edid(name, sysfs, debug):
         with open(path, "wb") as stream:
             stream.write(data)
         os.chmod(path, 0o644)
-    return open(path, "rb").read(), False
+    return open(path, "rb").read()
 
 
 def hotplug(sysfs, debug):
@@ -243,13 +241,13 @@ def custom_modes(name, specs):
             fail("mode must look like 2560x1080@120")
         modes.append(tuple(int(v) for v in match.groups()))
     sysfs, debug = connector_paths(name)
-    base, overridden = base_edid(name, sysfs, debug)
+    base = base_edid(name, sysfs, debug)
     try:
         edid = with_modes(base, modes)
     except ValueError as error:
         fail(str(error))
     with open(debug + "/edid_override", "wb") as stream:
-        if modes or overridden:
+        if modes:
             stream.write(edid)
         else:
             stream.write(b"reset")

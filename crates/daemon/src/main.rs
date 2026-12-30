@@ -854,6 +854,24 @@ fn hold_screen(screen: Option<&mut dbus::Screen>, awake: bool) {
 const FIRST_RETRY_MS: u64 = 250;
 const LAST_RETRY_MS: u64 = 5_000;
 
+/// Installed units mount the existing root-only file as a systemd credential.
+/// Direct invocations retain the legacy environment interface.
+fn session_token(credentials: Option<&std::path::Path>) -> std::io::Result<String> {
+    let Some(directory) = credentials else {
+        return Ok(std::env::var("KESSEL_SESSION").unwrap_or_default());
+    };
+    let file = std::fs::read_to_string(directory.join("session.env"))?;
+    Ok(session_from_file(&file).to_owned())
+}
+
+fn session_from_file(file: &str) -> &str {
+    file.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("KESSEL_SESSION="))
+        .unwrap_or_default()
+        .trim()
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // **Decided before any flag is read**, which is the whole of the rule: a
     // role that depends on a line having been scanned is a role a line can be
@@ -934,12 +952,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // would be restarted into it every few seconds until somebody did; so
     // this says what is missing and where it goes, and exits cleanly.
     let configured = std::env::var("KESSEL_WS_SERVER").unwrap_or_default();
-    let session = std::env::var("KESSEL_SESSION").unwrap_or_default();
+    let directory = std::env::var_os("CREDENTIALS_DIRECTORY");
+    let session = session_token(directory.as_deref().map(std::path::Path::new))?;
     let configured = configured.trim();
     if configured.is_empty() || session.trim().is_empty() {
         lowlat_common::log_warn!(
-            "lowlatd: not configured, KESSEL_WS_SERVER and KESSEL_SESSION are read from \
-             /etc/lowlat/lowlatd.env and lowlat-login --install obtains the session"
+            "open-parsecd: check /etc/openparsec/settings.env and sign in with open-parsec-login"
         );
         return Ok(());
     }
@@ -1764,7 +1782,20 @@ async fn session_loop(
 
 #[cfg(test)]
 mod role_tests {
-    use super::{Program, program_of};
+    use super::{Program, program_of, session_from_file};
+
+    #[test]
+    fn session_file_preserves_padding_and_allows_revocation() {
+        assert_eq!(
+            session_from_file("OTHER=x\nKESSEL_SESSION=value==\n"),
+            "value=="
+        );
+        assert_eq!(
+            session_from_file("KESSEL_SESSION=old\nKESSEL_SESSION=\n"),
+            ""
+        );
+        assert_eq!(session_from_file("# KESSEL_SESSION=no\n"), "");
+    }
 
     /// **The role is a privilege boundary, so the word only counts in first
     /// position.** A flag is matched wherever it appears in a command line;

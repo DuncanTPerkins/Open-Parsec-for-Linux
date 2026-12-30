@@ -74,7 +74,7 @@ def monitors():
                 'preferred': ident in preferred})
         modes = list(listed.values())
         found.append({'connector': output['name'], 'name': screen_name(output['name']),
-                      'vendor': '', 'product': '', 'modes': modes,
+                      'vendor': '', 'product': '', 'modes': modes, 'hdr': output.get('hdr'),
                       'current': next((m for m in modes if m['current']), None),
                       'x': output['pos']['x'], 'y': output['pos']['y'],
                       'primary': first is not None and output.get('priority') == first})
