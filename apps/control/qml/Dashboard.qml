@@ -86,7 +86,7 @@ AppPage {
             }
         }
         Divider {}
-        Caption { text: t("Refreshed every 2 seconds while the window is open."); muted: true; compact: true }
+        Caption { text: t("Updated every 2 seconds on the dashboard and in the tray during a stream."); muted: true; compact: true }
     }
     Surface {
         visible: !s.sandbox && s.wifi === true && s.systemHelper

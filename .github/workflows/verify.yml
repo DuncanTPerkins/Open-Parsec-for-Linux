@@ -40,7 +40,8 @@ jobs:
           flatpak install --user --noninteractive --no-related flathub org.gnome.Platform//51
           sh scripts/build-flatpak.sh
           flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
-          flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec
+          flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec | tee permissions.txt
+          grep -Fx 'org.kde.StatusNotifierWatcher=talk' permissions.txt
           (cd dist && sha256sum -c *.flatpak.sha256)
       - name: Exercise the packaged Qt panel and native login with a simulated host
         run: |

@@ -142,6 +142,13 @@ ApplicationWindow {
                     font.pointSize: Qt.application.font.pointSize * 1.55; font.bold: true
                 }
                 ActionButton {
+                    objectName: "hideToTray"
+                    visible: s.available && s.trayAvailable && s.minimizeToTray
+                    enabled: !s.busy
+                    text: t("Hide to tray")
+                    onClicked: panel.hideToTray()
+                }
+                ActionButton {
                     visible: s.available
                     enabled: !s.busy && live.online
                     text: t("Restart")

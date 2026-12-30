@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0-15" date="2026-12-30">
+      <description><p>Monitor connections and encoder performance from the system tray, restart the host, and choose whether to minimize or close to the tray.</p></description>
+    </release>
     <release version="0.2.0-14" date="2026-12-30">
       <description><p>One Qt 6 desktop panel and sign-in window with live system colours on KDE Plasma and GNOME.</p></description>
     </release>

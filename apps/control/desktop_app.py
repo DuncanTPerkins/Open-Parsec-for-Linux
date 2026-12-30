@@ -16,7 +16,7 @@ if HERE == Path('/opt/open-parsec/apps/control') and (HERE.parents[1] / 'qt').is
 
 from PySide6.QtCore import QObject, Property, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from gi.repository import Gio, GLib
@@ -26,6 +26,7 @@ from bridge import SANDBOX
 from host_channel import Channel
 from i18n import _
 from qt_theme import Appearance
+from tray import Tray
 
 if SANDBOX:
     def host(action, *args):
@@ -83,10 +84,16 @@ class Stats:
             out = host('gpu').strip()
         except (OSError, ValueError, subprocess.TimeoutExpired):
             out = ''
-        if out:
-            parts = [p.strip() for p in out.splitlines()[0].split(',')]
-            if len(parts) == 3 and all(p.isdigit() for p in parts):
-                result.update(nvenc=int(parts[0]), sessions=int(parts[1]), nvenc_ms=int(parts[2]) / 1000)
+        # Some drivers expose utilisation but omit latency. Prefer an active GPU.
+        rows = [[p.strip() for p in line.split(',')] for line in out.splitlines()]
+        samples = [row for row in rows if len(row) == 3 and row[0].isdigit()]
+        if samples:
+            load, sessions, latency = max(samples, key=lambda row: int(row[0]))
+            result['nvenc'] = int(load)
+            if sessions.isdigit():
+                result['sessions'] = int(sessions)
+            if latency.isdigit():
+                result['nvenc_ms'] = int(latency) / 1000
         return result
 
 
@@ -109,7 +116,10 @@ class Panel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
-        self.ui = dict(sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
+        close_to_tray = i18n.saved('close_to_tray')
+        self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
+                       closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
+                       sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
                        busy='', message='', step=i18n.saved('host_step') if SANDBOX else '',
                        available=False, loaded=False, upgrade=False, health={}, checks=[],
                        hardware='', clipboard=False, plasma=displays.PLASMA, onDemand=False,
@@ -293,23 +303,32 @@ class Panel(QObject):
                 self.read_system()
 
     def sample(self):
-        if self.visible and self.ui['available'] and self.page == 'home':
+        background = self.ui['trayAvailable'] and self.online and bool(self.names)
+        if self.ui['available'] and ((self.visible and self.page == 'home') or background):
+            clients = set(self.names)
+
             def done(value):
-                self.metrics = value
-                self.liveChanged.emit()
+                if clients == self.names.keys():
+                    self.metrics = value
+                    self.liveChanged.emit()
             self.job('metrics', Stats.sample, done)
 
     @Slot(bool, dict)
     def render(self, online, state):
         changed = self.online != online
+        previous = self.names
         self.online, self.state = online, state
         if online:
             self.notify_guests(state.get('guests', []))
+        else:
+            self.names, self.seen_state = {}, False
+        if changed or previous.keys() != self.names.keys():
+            self.metrics = {}
+            if self.names:
+                self.sample()
         self.liveChanged.emit()
         if changed and self.page == 'host':
             self.check_host()
-        if self.tray:
-            self.tray.update_status()
 
     def notify_guests(self, guests):
         names = {g['id']: str(g.get('name') or _('Remote client')) for g in guests if g.get('connected')}
@@ -414,12 +433,28 @@ class Panel(QObject):
             self.tell(_('Service not changed: {}').format(reason))
         self.job('service', work, done, _('Please wait…'), error)
 
+    @Slot(str, bool)
+    def setTrayOption(self, option, enabled):
+        key = {'minimizeToTray': 'minimize_to_tray', 'closeToTray': 'close_to_tray'}.get(option)
+        if key and self.ui['trayAvailable']:
+            try:
+                i18n.save(key, enabled)
+                self.update(**{option: enabled})
+            except OSError as error:
+                self.tell(error)
+
+    @Slot()
+    def hideToTray(self):
+        if (self.tray and self.ui['trayAvailable'] and self.ui['available']
+                and not self.ui['busy'] and not self.mode_trial):
+            self.tray.window.hide()
+
     @Slot(bool)
     def close(self, force):
         if self.ui['busy'] or self.mode_trial:
             self.tell(_('Wait for host setup to finish.'))
-        elif self.tray and not force:
-            self.tray.window.hide()
+        elif not force and self.ui['trayAvailable'] and self.ui['available'] and self.ui['closeToTray']:
+            self.hideToTray()
         elif self.ui['available'] and self.ui['onDemand']:
             self.service('stop', quitting=True)
         else:
@@ -492,6 +527,9 @@ class Panel(QObject):
             return
         def done(token):
             self.mode_trial = token, after
+            self.uiChanged.emit()
+            if not self.visible:
+                self.focusRequested.emit()
             self.modeRequested.emit(', '.join(f'{c}  ·  {m}' for c, m in modes.items()))
         def refused(reason):
             self.tell(_('Mode refused: {}').format(reason))
@@ -841,42 +879,6 @@ def privileged(*args, timeout=300):
         raise ValueError(proc.stderr.strip()[-500:] or _('Administrator approval was cancelled.'))
 
 
-class Tray:
-    def __init__(self, panel, window):
-        self.window, self.panel = window, panel
-        self.icon = QSystemTrayIcon(QIcon(str(LOGO)), panel)
-        self.menu = QMenu()
-        self.icon.setContextMenu(self.menu)
-        self.icon.activated.connect(lambda why: panel.focusRequested.emit() if why == QSystemTrayIcon.Trigger else None)
-        panel.profilesChanged.connect(self.refresh)
-        self.refresh()
-        self.icon.show()
-
-    def refresh(self):
-        self.menu.clear()
-        self.status = self.menu.addAction('Open Parsec')
-        self.status.setEnabled(False)
-        self.service = self.menu.addAction('', lambda: self.panel.service('stop' if self.panel.online else 'start'))
-        self.update_status()
-        presets = self.menu.addMenu(_('Profiles'))
-        for item in self.panel.savedProfiles:
-            presets.addAction(item['label'], lambda checked=False, name=item['name']: self.panel.applyProfile(name))
-        self.menu.addAction(_('Show Open Parsec'), self.panel.focusRequested.emit)
-        self.menu.addAction(_('Parsec client'), self.panel.openClient)
-        self.menu.addAction(_('Quit'), lambda: self.panel.close(True))
-
-    def update_status(self):
-        guests = self.panel.state.get('guests', [])
-        text = _('Offline')
-        if self.panel.online:
-            text = _('Online  ·  {} session(s)').format(len(guests)) if guests else _('Online  ·  waiting for a client')
-            if self.panel.state.get('secondary') and any(g.get('owner') and g.get('connected') for g in guests):
-                text += _('  ·  dual screen')
-        self.status.setText(text)
-        self.icon.setToolTip(text)
-        self.service.setText(_('Stop the service') if self.panel.online else _('Start the service'))
-
-
 def register(panel):
     # Retain the existing application ID, notification actions and single-instance activation.
     instance = Gio.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
@@ -926,15 +928,9 @@ def launch():
     if not engine.rootObjects():
         return 1
     window = engine.rootObjects()[0]
-    def show():
-        window.showNormal() if window.isMinimized() else window.show()
-        window.raise_()
-        window.requestActivate()
-    panel.focusRequested.connect(show)
+    panel.tray = Tray(panel, window, app.windowIcon())
     panel.quitRequested.connect(lambda: app.exit(0))
-    if not SANDBOX and QSystemTrayIcon.isSystemTrayAvailable():
-        panel.tray = Tray(panel, window)
-    if '--background' not in sys.argv or not panel.tray:
+    if '--background' not in sys.argv or not panel.ui['trayAvailable']:
         window.show()
     app.screenAdded.connect(lambda *_: QTimer.singleShot(600, panel.refresh_screens))
     app.screenRemoved.connect(lambda *_: QTimer.singleShot(600, panel.refresh_screens))

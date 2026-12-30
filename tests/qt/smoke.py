@@ -12,7 +12,8 @@ os.environ['QT_QUICK_BACKEND'] = 'software'
 os.environ['QML_DISABLE_DISK_CACHE'] = '1'
 
 from PySide6.QtCore import QObject, Qt, QPointF
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QIcon, QPalette
+from PySide6.QtWidgets import QSystemTrayIcon
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
 import desktop_app as d
@@ -162,6 +163,7 @@ def test_panel():
     panel.deleteProfile('Sample')
     assert not panel.custom_profiles()
 
+    test_tray(state)
     click('nav-host')
     wait_for_jobs()
     assert panel.status['health']['current']
@@ -182,6 +184,81 @@ def test_panel():
     assert control('cancelAction').hasActiveFocus()
     control('cancelAction').click()
     d.bridge.manage.assert_not_called()
+
+
+def test_tray(state):
+    click('nav-settings')
+    assert not control('minimizeToTray').isEnabled()
+    tray = panel.tray = d.Tray(panel, win, QIcon(str(d.LOGO)))
+    with patch.object(tray.icon, 'setVisible'):
+        tray.set_available(True)
+    assert not tray.icon.icon().isNull()
+    assert not panel.status['minimizeToTray']
+    win.showMinimized()
+    QTest.qWait(60)
+    assert win.isVisible() and win.windowState() == Qt.WindowMinimized
+    tray.open.trigger()
+    QTest.qWait(60)
+    assert win.isVisible() and win.windowState() != Qt.WindowMinimized
+    click('minimizeToTray')
+    assert d.i18n.saved('minimize_to_tray') is True
+    assert control('hideToTray').isVisible()
+    win.showMinimized()
+    QTest.qWait(60)
+    assert not win.isVisible() and not panel.visible
+    panel.render(True, dict(guests=[dict(state['guests'][0], connected=False)]))
+    assert tray.badge == 'connecting' and 'NVENC' not in tray.icon.toolTip()
+    panel.render(True, state)
+    wait_for_jobs()
+    assert tray.badge == 'active'
+    tip = tray.icon.toolTip()
+    for part in ('Guest', '1920 × 1080', '60 FPS', 'HEVC', 'NVENC 24%', '1.2 ms', '9.6 ms', '22.1 Mbit/s'):
+        assert part in tip, tip
+    responses['gpu'] = '0,0,0\n31,1,N/A'
+    panel.sample()
+    wait_for_jobs()
+    assert 'NVENC 31%' in tray.icon.toolTip()
+    panel.render(True, dict(guests=[]))
+    d.host.reset_mock()
+    panel.sample()
+    wait_for_jobs()
+    d.host.assert_not_called()
+    assert tray.badge == 'idle' and 'NVENC' not in tray.icon.toolTip()
+    panel.render(False, {})
+    assert not tray.restart.isEnabled() and tray.badge == 'offline'
+    panel.render(True, dict(guests=[]))
+    tray.restart.trigger()
+    wait_for_jobs()
+    d.host.assert_any_call('service', 'restart')
+    tray.activate(QSystemTrayIcon.Trigger)
+    QTest.qWait(60)
+    assert win.isVisible()
+    if not panel.status['closeToTray']:
+        click('closeToTray')
+    win.close()
+    QTest.qWait(60)
+    assert not win.isVisible()
+    tray.set_available(False)
+    QTest.qWait(60)
+    assert win.isVisible() and not control('minimizeToTray').isEnabled()
+    with patch.object(tray.icon, 'setVisible'):
+        tray.set_available(True)
+    click('hideToTray')
+    assert not win.isVisible()
+    quit_requests = []
+    panel.quitRequested.connect(lambda: quit_requests.append(True))
+    panel.update(onDemand=True)
+    responses['active'] = True
+    tray.quit.trigger()
+    wait_for_jobs()
+    d.host.assert_any_call('service', 'stop')
+    assert quit_requests == [True]
+    panel.update(onDemand=False)
+    tray.quit.trigger()
+    assert quit_requests == [True, True]
+    tray.open.trigger()
+    QTest.qWait(50)
+    print('Tray telemetry, activation, restart, minimize, close, missing tray and quit passed.')
 
 
 try:
