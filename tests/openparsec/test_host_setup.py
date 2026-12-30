@@ -6,13 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'apps/control'))
-import gi
-gi.require_version('Gtk', '3.0')
 import bridge
 import host_page
 import host_setup as setup
@@ -152,20 +150,3 @@ class DesktopTests(unittest.TestCase):
         info.update(service='failed', files=False)
         rows = list(host_page.checks(info, False, True))
         self.assertGreaterEqual(sum(status is False for _, status, _ in rows), 3)
-
-    def test_destructive_confirmation_defaults_to_cancel(self):
-        from gi.repository import Gtk
-        page = host_page.HostPage.__new__(host_page.HostPage)
-        page.app = Mock(window=None, config={}, applied={})
-        page.busy = False
-        page.info = {'kind':'native'}
-        page.change = Mock()
-        with patch.object(Gtk, 'MessageDialog') as factory:
-            dialog = factory.return_value
-            dialog.run.return_value = Gtk.ResponseType.CANCEL
-            page.confirm('uninstall', False)
-            dialog.set_default_response.assert_called_once_with(Gtk.ResponseType.CANCEL)
-            page.change.assert_not_called()
-            dialog.run.return_value = Gtk.ResponseType.OK
-            page.confirm('uninstall', False)
-            page.change.assert_called_once_with('uninstall', False)

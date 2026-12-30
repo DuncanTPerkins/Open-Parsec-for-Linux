@@ -15,6 +15,18 @@ if [ -x /usr/lib/open-parsec/openparsec-apply ]; then
     echo 'Use pacman to update the existing Arch package.' >&2
     exit 2
 fi
+# Ubuntu releases without a complete set of Qt Quick bindings use private, pinned wheels.
+if grep -Eq '^ID="?ubuntu"?$' /etc/os-release; then
+    stage=$(mktemp -d /opt/open-parsec-qt.XXXXXXXX)
+    trap 'rm -rf "$stage"' EXIT
+    python3 -I scripts/qt-runtime.py "$stage/qt"
+    install -Dm644 -t "$stage/qt" apps/control/assets/LICENSE.GPL-3.0 packaging/flatpak/LGPL-3.0.txt packaging/flatpak/Qt-NOTICE.md
+    install -d /opt/open-parsec
+    if [ -d /opt/open-parsec/qt ]; then mv /opt/open-parsec/qt "$stage/previous"; fi
+    mv "$stage/qt" /opt/open-parsec/qt
+    rm -rf "$stage"
+    trap - EXIT
+fi
 install -d /usr/share/applications /etc/systemd/system /etc/systemd/user /usr/local/bin /usr/local/libexec /usr/share/polkit-1/actions /etc/polkit-1/rules.d
 install -m 755 packaging/openparsec/openparsec-apply /usr/local/libexec/openparsec-apply
 install -m 755 packaging/openparsec/openparsec-system /usr/local/libexec/openparsec-system
@@ -31,6 +43,8 @@ done
 install -m 755 open-parsec /opt/open-parsec/
 install -m 644 LICENSE UPSTREAM.md /opt/open-parsec/
 install -m 644 apps/control/*.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
+install -Dm644 -t /opt/open-parsec/apps/control/qml apps/control/qml/*.qml
+install -Dm644 -t /opt/open-parsec/apps/control/qml/icons apps/control/qml/icons/*.svg
 install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
 install -d /usr/share/icons/hicolor/256x256/apps

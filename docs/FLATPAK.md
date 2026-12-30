@@ -2,12 +2,18 @@
 
 ## Install from the desktop
 
-1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-13). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
+1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-14). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
 2. Review the setup screen. Leave **Start hosting at boot** off for manual hosting that stops when you close the Flatpak. Turn it on to keep hosting after closing the panel and to start at boot. Select **Install host** and confirm in your desktop’s administrator prompt. Setup installs missing dependencies from your distribution and the matching host from the bundle.
 3. Choose **Sign in**. The separate native helper uses Parsec’s unofficial password API and sends credentials directly to Parsec. Approve saving the session on this PC. The panel can reuse a saved sign-in for the same Linux user.
 4. Choose **Start host**. Wait for **Host connected**, review the local checks and open the dashboard. Try a connection from a second device to verify remote access.
 
 This release targets x86-64 Wayland desktops running Arch Linux or derivatives such as CachyOS, Ubuntu 24–26 and conventional Fedora Workstation. You need a working GPU driver, systemd, Python 3, Flatpak, a graphical Polkit agent and pkexec. Install missing prerequisites through the distribution’s software manager. The bundle points to Flathub for the GNOME 51 runtime and works on KDE Plasma. Open Parsec itself is distributed here on GitHub.
+
+## Desktop appearance
+
+The panel and the separate native sign-in window use PySide6 and QML on both desktops. **Settings → Appearance → Follow the system** tracks light and dark mode and accent colours while the panel is open. If you chose a fixed colour scheme earlier, select **Follow the system** to resume automatic changes. The panel uses Qt Quick controls on both desktops. For a missing system preference, check that the desktop’s settings portal is running.
+
+The Flatpak includes Qt 6 and uses the GNOME runtime for Python, GIO and shared libraries. Software rendering for the panel keeps its Wayland permissions unchanged. The native host still handles GPU capture and encoding. On Arch and Fedora the native sign-in helper uses distribution Qt packages. On Ubuntu the installer downloads SHA-256-pinned PySide6 Essentials and Shiboken6 wheels from PyPI into a private runtime under `/opt/open-parsec/qt`. This step requires network access.
 
 ## Permissions
 
@@ -21,7 +27,7 @@ The host runs outside Flatpak. It needs privileged DRM capture, encoding, virtua
 
 Open **Host → Check again** to check the installed host, companion version, system and user services, local connection, active displays, Wayland, audio socket and input device. An idle on-demand host can be healthy. **Test video hardware** runs synthetic H.264 and HEVC tests with host FFmpeg if installed. Check **Log** for service errors. These checks cannot establish whether a remote client can reach this PC.
 
-* **Upgrade** by opening the newer Flatpak in your software manager. Close any old native tray panel before updating. If the native host needs replacing, the panel offers **Update host**. The existing startup mode is preselected.
+* **Upgrade** by opening the newer Flatpak in your software manager. Quit any old panel, including the native tray icon, before updating. If the native host needs replacing, the panel offers **Update host**. The existing startup mode is preselected.
 * **Reinstall host** restores the bundled files, helpers, permissions and services. It preserves your settings and saved session. Replacing a running host disconnects clients.
 * **Uninstall host** stops hosting and removes the native installation, user service integration and local permissions. Settings, the saved session, distribution dependencies and the Flatpak remain. To also remove the panel, uninstall it from the software manager afterward. Removing the Flatpak alone leaves the native host installed. Removing host files does not revoke the Parsec session.
 * **Pacman installations** stay under pacman’s control. Update or reinstall the package through the package manager. To switch to the bundled host, uninstall the native package from **Host** first. Setup refuses to mix the package and an installation under `/opt`.
@@ -29,6 +35,8 @@ Open **Host → Check again** to check the installed host, companion version, sy
 For HDR displays, the host automatically tone maps HDR10/PQ to SDR while leaving the desktop in HDR. See **Settings → Video hardware → HDR tone mapping**.
 
 ## Build and test
+
+The build downloads the pinned Qt wheels on first use. Set `OPEN_PARSEC_WHEELS` to a directory with the two files listed in `scripts/qt-runtime.py` for an offline Qt build.
 
 From the checkout, with stable Rust, Python 3, Flatpak and the Flathub remote available, build the native binaries before bundling. The optional lifecycle test uses bubblewrap, disposable system directories and stand-ins for systemd and pacman. It never installs onto the running host.
 

@@ -42,6 +42,13 @@ jobs:
           flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
           flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec
           (cd dist && sha256sum -c *.flatpak.sha256)
+      - name: Exercise the packaged Qt panel and native login with a simulated host
+        run: |
+          for script in tests/qt/smoke.py tests/qt/login.py; do
+            dbus-run-session -- flatpak run --user --command=python3 \
+              --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
+              io.github.DuncanTPerkins.OpenParsec -B - < "$script"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: open-parsec-panel

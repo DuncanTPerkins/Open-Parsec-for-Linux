@@ -6,6 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 FILES = [
     'bin/open-parsecd', 'bin/open-parsec-probe', 'open-parsec', 'LICENSE', 'UPSTREAM.md',
+    'scripts/qt-runtime.py', 'packaging/flatpak/LGPL-3.0.txt', 'packaging/flatpak/Qt-NOTICE.md',
     'scripts/install-openparsec.sh', 'scripts/uninstall-openparsec.sh', 'scripts/open-parsec-login.py',
     'apps/control/app.js', 'apps/control/index.html', 'apps/control/style.css',
     'apps/control/assets/LICENSE.GPL-3.0', 'apps/control/assets/NOTICE.md', 'apps/control/assets/openparsec.png',
@@ -17,7 +18,8 @@ FILES += ['packaging/openparsec/' + name for name in (
 FILES += ['apps/control/' + name + '.py' for name in (
     'audio', 'bridge', 'clipboard_gnome', 'companion', 'control', 'desktop_app', 'desktop_icons',
     'display_mode', 'displays', 'displays_kde', 'gnome_mode', 'host_channel', 'host_setup',
-    'host_page', 'i18n', 'system', 'theme', 'video')]
+    'host_page', 'i18n', 'system', 'theme', 'qt_theme', 'video')]
+FILES += sorted(str(p) for pattern in ('*.qml', 'icons/*.svg') for p in Path('apps/control/qml').glob(pattern))
 
 
 def bundle(dest):

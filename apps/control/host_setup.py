@@ -13,7 +13,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.2.0-13'
+VERSION = '0.2.0-14'
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
 SESSION = 'open-parsec-session.service'
@@ -26,9 +26,9 @@ ETC = Path('/etc/openparsec')
 ACTIONS = ('install', 'reinstall', 'uninstall')
 MODES = ('boot', 'on-demand')
 PACKAGES = {
-    'arch': 'python-gobject gtk3 libayatana-appindicator desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates libva libkscreen iw',
-    'ubuntu': 'pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libayatana-appindicator3-1 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates',
-    'fedora': 'pulseaudio-utils iw python3-gobject gtk3 libayatana-appindicator-gtk3 desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates',
+    'arch': 'python-gobject gtk3 pyside6 qt6-declarative qt6-svg desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates libva libkscreen iw',
+    'ubuntu': 'pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates',
+    'fedora': 'pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates',
 }
 
 
@@ -77,6 +77,7 @@ def inspect_host():
     installed = all(p.is_file() for p in (
         units / 'system' / UNIT, units / 'user' / SESSION, root / 'bin/open-parsec-probe',
         root / 'bin/open-parsecd', folder / 'companion.py', SERVICE,
+        folder / 'qt_theme.py', folder / 'qml/Main.qml', folder / 'qml/Login.qml',
         helper / 'openparsec-apply', Path(login, 'open-parsec-login'),
         Path('/usr/share/polkit-1/actions/org.openparsec.apply.policy')))
     enabled = run('systemctl', 'is-enabled', UNIT, check=False).stdout.strip() == 'enabled'
@@ -180,7 +181,7 @@ def system_action(action, mode):
             if unit_state('lowlatd.service') == 'active':
                 raise ValueError('Stop Lowlat first.')
             dependencies(distro())
-            run('/bin/sh', 'scripts/install-openparsec.sh', cwd=tmp, timeout=120)
+            run('/bin/sh', 'scripts/install-openparsec.sh', cwd=tmp, timeout=600)
             if not Path('/dev/uinput').exists() and shutil.which('modprobe'):
                 run('modprobe', 'uinput', check=False)
             run('systemctl', 'enable' if mode == 'boot' else 'disable', UNIT)

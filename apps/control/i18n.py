@@ -44,6 +44,19 @@ def _(text):
 
 
 FRENCH = {
+    'Administrator approval was cancelled.': 'L’autorisation de l’administrateur a été annulée.',
+    'Appearance': 'Apparence', 'Light': 'Clair', 'Dark': 'Sombre', 'Online': 'En ligne',
+    'Applications': 'Applications', 'Please wait…': 'Patientez…', 'Delete profile?': 'Supprimer le profil ?',
+    'Connected clients and their input permissions will appear here.':
+        'Les clients connectés et leurs autorisations de saisie apparaîtront ici.',
+    'Stream FPS is capped at the screen refresh rate. HEVC falls back to H.264 for incompatible clients.':
+        'Le débit d’images est limité à la fréquence de l’écran. Si le client ne prend pas en charge HEVC, le flux passe en H.264.',
+    'Sign in to Parsec': 'Se connecter à Parsec', 'Email': 'Adresse e-mail', 'Password': 'Mot de passe',
+    '2FA code (optional)': 'Code de vérification (facultatif)',
+    'Approval cancelled or session installation failed.': 'Autorisation annulée ou échec de l’installation de la session.',
+    'Signing in restarts hosting and disconnects clients.': 'La connexion redémarre l’hébergement et déconnecte les clients.',
+    'This unofficial helper sends your details directly to https://kessel-api.parsec.app. Administrator approval saves the session on this PC.':
+        'Cet outil non officiel envoie vos identifiants directement à https://kessel-api.parsec.app. L’autorisation de l’administrateur enregistre la session sur ce PC.',
     'HDR → SDR · Tone mapped': 'HDR → SDR · Mappage tonal',
     'HDR tone mapping': 'Mappage tonal HDR',
     'Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.':

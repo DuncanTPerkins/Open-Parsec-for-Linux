@@ -1,12 +1,10 @@
-"""The panel's colours: the system's own, or Open Parsec's purple."""
+"""Resolve desktop colours for Qt from the settings portal and native fallbacks."""
 import configparser, os
 from pathlib import Path
-import gi
-gi.require_version('Gtk', '3.0')
-from gi.repository import Gio, GLib, Gtk
+from gi.repository import Gio, GLib
 import i18n
 
-CHOICES = ('system', 'purple')
+CHOICES = ('system', 'light', 'dark', 'purple')
 PURPLE = {'window': '#17171a', 'side': '#1f1f23', 'card': '#26262b', 'inset': '#1f1f24', 'line': '#26262b', 'text': '#f2f2f5',
           'dim': '#9a9aa3', 'accent': '#a040ff', 'on_accent': '#ffffff', 'value': '#c99bff', 'button': '#30303a',
           'on_button': '#e6d4ff', 'hover': '#3b3b47', 'field': '#111114', 'notice': '#3a2a55',
@@ -14,39 +12,27 @@ PURPLE = {'window': '#17171a', 'side': '#1f1f23', 'card': '#26262b', 'inset': '#
 GNOME = 'org.gnome.desktop.interface'
 GNOME_ACCENTS = {'blue': '#3584e4', 'teal': '#2190a4', 'green': '#3a944a', 'yellow': '#c88800', 'orange': '#ed5b00',
                  'red': '#e62d42', 'pink': '#d56199', 'purple': '#9141ac', 'slate': '#6f8396'}
-CSS = '''
-window, dialog, .main { background: @op_window; color: @op_text; }
-headerbar { background: @op_side; color: @op_text; border: none; box-shadow: none; }
-headerbar .title, headerbar .subtitle { color: @op_text; }
-stacksidebar, stacksidebar list { background: @op_side; border: none; }
-stacksidebar row { background: transparent; padding: 12px 18px; color: @op_dim; border-radius: 8px; margin: 2px 8px; }
-stacksidebar row:hover { background: @op_hover; }
-stacksidebar row:selected { background: @op_accent; color: @op_on_accent; }
-stacksidebar row label { color: inherit; }
-.card { background: @op_card; border: 1px solid @op_line; border-radius: 12px; padding: 17px; }
-.inset { background: @op_inset; border: 1px solid @op_line; border-radius: 8px; padding: 11px; }
-.title { font-size: 20px; font-weight: 600; }
-.heading { font-size: 15px; font-weight: 600; }
-.dim { color: @op_dim; }
-.value { font-size: 22px; font-weight: 600; color: @op_value; }
-.ok { color: @op_ok; } .warn { color: @op_warn; } .off { color: @op_off; }
-button:not(.titlebutton) { background: @op_button; color: @op_on_button; border: 1px solid @op_line; box-shadow: none; text-shadow: none; padding: 6px 13px; border-radius: 8px; }
-button:not(.titlebutton):hover { background: @op_hover; }
-button:not(.titlebutton):disabled { color: @op_dim; }
-button.primary:not(.titlebutton) { background: @op_accent; color: @op_on_accent; }
-button.danger:not(.titlebutton) { color: @op_off; }
-entry, spinbutton { background: @op_field; color: @op_text; border: 1px solid @op_line; box-shadow: none; border-radius: 8px; }
-entry:focus, spinbutton:focus { border-color: @op_accent; }
-spinbutton entry { border: none; }
-menu, .menu { background: @op_card; color: @op_text; }
-menuitem:hover { background: @op_accent; color: @op_on_accent; }
-switch { background: @op_button; border: 1px solid @op_line; }
-switch:checked { background: @op_accent; }
-textview, textview text { background: @op_field; color: @op_text; font-family: monospace; font-size: 11px; }
-infobar revealer > box { background: @op_notice; }
-infobar revealer > box label { color: @op_text; }
-infobar button.primary label { color: @op_on_accent; }
-'''
+
+
+def gnome_settings():
+    if 'GNOME' not in os.getenv('XDG_CURRENT_DESKTOP', '').upper().split(':') or Path('/.flatpak-info').exists():
+        return None
+    source = Gio.SettingsSchemaSource.get_default()
+    return Gio.Settings.new(GNOME) if source and source.lookup(GNOME, True) else None
+
+
+def gnome_fallback(settings, data):
+    # Older portals may publish the light/dark preference but omit the accent.
+    result = dict(data.get(APPEARANCE, {}))
+    schema = settings.props.settings_schema
+    if 'color-scheme' not in result and schema.has_key('color-scheme'):
+        value = settings.get_string('color-scheme')
+        result['color-scheme'] = 1 if value == 'prefer-dark' else 2
+    if 'accent-color' not in result and schema.has_key('accent-color'):
+        hexcode = GNOME_ACCENTS.get(settings.get_string('accent-color'))
+        if hexcode:
+            result['accent-color'] = tuple(int(hexcode[i:i+2], 16) / 255 for i in (1, 3, 5))
+    return data | {APPEARANCE: result}
 
 
 def blend(a, b, part):
@@ -82,8 +68,7 @@ def kde():
     found = reader(([base] if base else []) + kde_files())
 
     def colour(group, name):
-        parts = found.get(f'Colors:{group}', name, fallback='').split(',')[:3]
-        return '#' + ''.join(f'{min(int(part), 255):02x}' for part in parts) if len(parts) == 3 else None
+        return rgb(found.get(f'Colors:{group}', name, fallback=''))
     try:
         window = colour('Window', 'BackgroundNormal')
         p = {'window': window, 'side': colour('Header', 'BackgroundNormal') or window, 'card': colour('View', 'BackgroundNormal'),
@@ -96,60 +81,78 @@ def kde():
     return shaded(p) if all(p.values()) else None
 
 
-def gnome_settings():
-    source = Gio.SettingsSchemaSource.get_default()
-    return Gio.Settings.new(GNOME) if source and source.lookup(GNOME, True) else None
-
-
-def gtk():
-    """The GTK theme's colours, for every other desktop."""
-    settings = gnome_settings(); keys = settings.list_keys() if settings else ()
-    if 'color-scheme' in keys and settings.get_string('color-scheme') == 'prefer-dark':
-        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
-    elif 'color-scheme' in keys:
-        Gtk.Settings.get_default().reset_property('gtk-application-prefer-dark-theme')
-    context = Gtk.Window().get_style_context()
-
-    def colour(name, fallback):
-        known, value = context.lookup_color(name)
-        return '#' + ''.join(f'{round(v * 255):02x}' for v in (value.red, value.green, value.blue)) if known else fallback
-    window, text = colour('theme_bg_color', '#f6f5f4'), colour('theme_fg_color', '#2e3436')
-    card = colour('theme_base_color', window)
-    accent = GNOME_ACCENTS.get(settings.get_string('accent-color')) if 'accent-color' in keys else None
-    return shaded({'window': window, 'side': window, 'card': card, 'field': card, 'text': text,
-                   'accent': accent or colour('theme_selected_bg_color', '#3584e4'),
-                   'on_accent': '#ffffff' if accent else colour('theme_selected_fg_color', '#ffffff'),
-                   'button': blend(window, text, 0.08), 'on_button': text, 'ok': colour('success_color', '#26a269'),
-                   'warn': colour('warning_color', '#cd9309'), 'off': colour('error_color', '#e01b24')})
-
-
 def choice():
     value = i18n.saved('colours'); return value if value in CHOICES else CHOICES[0]
 
 
-class Theme:
-    """Keeps the panel in the chosen colours, and follows the system while it changes."""
-    def __init__(self, screen, plasma):
-        self.plasma = plasma; self.waiting = False; self.provider = Gtk.CssProvider()
-        Gtk.StyleContext.add_provider_for_screen(screen, self.provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        self.apply()
-        # Kept, or they stop watching.
-        self.watched = [Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES) for path in kde_files()] if plasma else []
-        for monitor in self.watched: monitor.connect('changed', self.changed)
-        Gtk.Settings.get_default().connect('notify::gtk-theme-name', self.changed)
-        self.gnome = gnome_settings()
-        if self.gnome: self.gnome.connect('changed', self.changed)
+APPEARANCE = 'org.freedesktop.appearance'
+KDE = 'org.kde.kdeglobals.Colors:'
+PORTAL = 'org.freedesktop.portal.Desktop'
+PATH = '/org/freedesktop/portal/desktop'
+INTERFACE = 'org.freedesktop.portal.Settings'
 
-    def changed(self, *_args):
-        # Plasma writes the file several times for one change.
-        if self.waiting: return
-        self.waiting = True; GLib.timeout_add(400, self.settled)
 
-    def settled(self): self.waiting = False; self.apply(); return False
+def rgb(parts):
+    if isinstance(parts, str):
+        parts = parts.split(',')[:3]
+    try:
+        channels = [int(n) for n in parts]
+        if len(channels) == 3 and all(0 <= n <= 255 for n in channels):
+            return '#' + ''.join(f'{n:02x}' for n in channels)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
-    def choose(self, value): i18n.save('colours', value); self.apply()
 
-    def apply(self):
-        p = PURPLE if choice() == 'purple' else (kde() if self.plasma else None) or gtk()
-        names = ''.join(f'@define-color op_{name} {value};\n' for name, value in p.items())
-        self.provider.load_from_data((names + CSS).encode())
+def ink(background):
+    def linear(n):
+        return n / 12.92 if n <= .04045 else ((n + .055) / 1.055) ** 2.4
+    r, g, b = (linear(int(background[i:i+2], 16) / 255) for i in (1, 3, 5))
+    return '#101114' if .2126 * r + .7152 * g + .0722 * b > .19 else '#ffffff'
+
+
+def colours(data, mode='system', fallback_dark=False, native=None):
+    if mode == 'purple':
+        return dict(PURPLE)
+    appearance = data.get(APPEARANCE, {})
+    scheme = appearance.get('color-scheme', 0)
+    bg = rgb(data.get(KDE+'Window', {}).get('BackgroundNormal'))
+    if not bg and native:
+        bg = native['window']
+    follows = mode == 'system'
+    if follows and scheme not in (1, 2):
+        dark = ink(bg) == '#ffffff' if bg else fallback_dark
+    else:
+        dark = scheme == 1 if follows else mode == 'dark'
+    p = (dict(window='#222226', card='#303035', text='#f7f7fa', button='#424249',
+              field='#19191c', side='#29292e', ok='#8ae6a0', warn='#ffbe6f', off='#ff8b86')
+         if dark else
+         dict(window='#f6f5f4', card='#ffffff', text='#252529', button='#e7e6e5',
+              field='#ffffff', side='#eeedeb', ok='#167747', warn='#934c00', off='#bb2539'))
+    p.update(accent='#3584e4', on_button=p['text'])
+    if follows and bg and (ink(bg) == '#ffffff') == dark:
+        if native:
+            p.update(native)
+        for role, group, key in (
+                ('window','Window','BackgroundNormal'), ('side','Header','BackgroundNormal'),
+                ('field','View','BackgroundNormal'), ('card','View','BackgroundNormal'),
+                ('text','Window','ForegroundNormal'), ('accent','Selection','BackgroundNormal'),
+                ('button','Button','BackgroundNormal'), ('on_button','Button','ForegroundNormal'),
+                ('ok','Window','ForegroundPositive'), ('warn','Window','ForegroundNeutral'),
+                ('off','Window','ForegroundNegative')):
+            p[role] = rgb(data.get(KDE+group, {}).get(key)) or p[role]
+    accent = appearance.get('accent-color')
+    if isinstance(accent, (tuple, list)) and len(accent) == 3 and all(
+            isinstance(c, (float, int)) and 0 <= c <= 1 for c in accent):
+        p['accent'] = rgb([round(c * 255) for c in accent])
+    p['on_accent'] = ink(p['accent'])
+    result = shaded(p)
+    if appearance.get('contrast') == 1:
+        result.update(line=p['text'], dim=p['text'])
+    return result
+
+
+def read_portal(bus):
+    reply = bus.call_sync(PORTAL, PATH, INTERFACE, 'ReadAll',
+                          GLib.Variant('(as)', ([APPEARANCE, KDE+'*'],)),
+                          GLib.VariantType.new('(a{sa{sv}})'), Gio.DBusCallFlags.NONE, 1200, None)
+    return reply.unpack()[0]
