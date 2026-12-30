@@ -143,7 +143,7 @@ def request(action, *args):
     if action == 'describe' and not args:
         info = backends.describe()
         return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
-                    features=backends.features(info) + ['portal-video'] +
+                    features=backends.features(info) + ['portal-video', 'portal-multi'] +
                     (['managed-setup'] if CONFIGURE.is_file() else []), backends=info)
     if action == 'inspect-host' and not args:
         return host_setup.inspect_host()
@@ -162,6 +162,8 @@ def request(action, *args):
         return config, on_demand(), displays.PLASMA
     if action == 'portal-status' and not args:
         return portal.status()
+    if action == 'portal-select' and len(args) == 2:
+        return portal.choose(*args)
     if action == 'portal-forget' and not args:
         return portal.forget()
     if ((action == 'portal-start' and len(args) <= 4) or (action == 'portal-resume' and not args)):
@@ -169,7 +171,7 @@ def request(action, *args):
         if not config.get('portal_capture'):
             raise ValueError('Apply portal capture before sharing.')
         method = portal.start if action == 'portal-start' else portal.resume
-        return method(*args, fps=config['fps'], encoder=config['encoder'])
+        return method(*args, fps=config['fps'], encoder=config['encoder'], fps2=config['fps2'])
     if action == 'portal-stop' and not args:
         return portal.stop()
     if action == 'try-modes':
@@ -310,7 +312,8 @@ def serve():
             invocation.return_dbus_error(bridge.INTERFACE + '.Failed', str(error)[:512])
 
     def idle():
-        if not pending and not trial.current and not portal.status()['active'] and time.monotonic() - last > 60:
+        sharing = portal.status()
+        if not pending and not trial.current and not (sharing['active'] or sharing.get('choices')) and time.monotonic() - last > 60:
             loop.quit()
         return True
 

@@ -53,13 +53,21 @@ def take():
             or any(type(value.get(key)) is not bool for key in ('input', 'audio', 'clipboard'))
             or (value['clipboard'] and not value['input'])):
         return None
+    outputs = value.get('outputs')
+    if outputs is not None and (not isinstance(outputs, list) or len(outputs) > 2
+                                or not all(valid_token(key) for key in outputs)
+                                or len(set(outputs)) != len(outputs)):
+        return None
     return value
 
 
-def save(token, enable_input, audio, clipboard):
+def save(token, enable_input, audio, clipboard, outputs=None):
     if not valid_token(token):
         raise ValueError('The desktop returned an invalid restore token.')
-    data = json.dumps(dict(token=token, input=enable_input, audio=audio, clipboard=clipboard)).encode()
+    state = dict(token=token, input=enable_input, audio=audio, clipboard=clipboard)
+    if outputs is not None:
+        state['outputs'] = outputs
+    data = json.dumps(state).encode()
     if len(data) > LIMIT:
         raise ValueError('The desktop returned an invalid restore token.')
     path = _path()

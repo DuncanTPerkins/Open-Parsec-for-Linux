@@ -69,13 +69,41 @@ def _token():
     return 'openparsec_' + secrets.token_hex(16)
 
 
+def _identity(props):
+    # PipeWire node numbers are transient. Only restore a specific output
+    # from a portal stream identifier or an unambiguous mapping identifier.
+    for key in ('id', 'mapping_id'):
+        value = props.get(key)
+        if isinstance(value, str) and value:
+            return key + '=' + value
+    return None
+
+
+def _label(index, props):
+    label = f'Monitor {index + 1}'
+    name = props.get('mapping_id', '')
+    if isinstance(name, str) and 0 < len(name) <= 32 and name.isprintable() and '<' not in name:
+        label += ' · ' + name
+    if 'size' in props:
+        label += ' · %d×%d' % tuple(props['size'])
+    if 'position' in props:
+        label += ' · (%d, %d)' % tuple(props['position'])
+    return label
+
+
 class Share:
-    def __init__(self, enable_input, audio=False, remember=False, clipboard=False, fps=0, encoder='auto'):
+    def __init__(self, enable_input, audio=False, remember=False, clipboard=False, fps=0, encoder='auto', fps2=60):
         self.enable_input = enable_input
         self.audio = audio
         self.remember = remember
         self.want_clipboard = clipboard
-        self.fps, self.encoder = fps, encoder
+        self.fps, self.encoder, self.fps2 = fps, encoder, fps2
+        self.saved_outputs = None
+        self.choices = {}
+        self.labels = {}
+        self.selected = []
+        self.timer = None
+        self.other = self.other_fd = None
         self.restore = self.rotated = None
         self.repeat = False
         self.cancelled = threading.Event()
@@ -103,6 +131,7 @@ class Share:
             self.cancel()
             if self.remember and _share is self:
                 portal_restore.forget()
+        self.expire()
 
     def _request(self, iface, method, signature, args, **options):
         """Subscribe before sending. A fast portal can respond before call_sync returns."""
@@ -152,7 +181,7 @@ class Share:
             if self.restore:
                 persist['restore_token'] = GLib.Variant('s', self.restore)
                 self.restore = None
-        options = dict(types=GLib.Variant('u', 1), multiple=GLib.Variant('b', False))
+        options = dict(types=GLib.Variant('u', 1), multiple=GLib.Variant('b', True))
         if self.enable_input:
             # RemoteDesktop owns persistence for a combined session. XDP
             # rejects these options on SelectSources in that case.
@@ -167,9 +196,11 @@ class Share:
             portal_clipboard.request(self.bus, self.session)
         result = self._request(interface, 'Start', '(osa{sv})', (self.session, ''))
         streams = result.get('streams', [])
-        if len(streams) != 1 or streams[0][1].get('source_type', 1) != 1:
-            raise ValueError('Choose exactly one monitor.')
-        node, properties = streams[0]
+        if not 1 <= len(streams) <= 32 or any(
+                type(node) is not int or not 0 < node < 0xffffffff or not isinstance(props, dict)
+                or props.get('source_type', 1) != 1 for node, props in streams
+        ) or len({node for node, _ in streams}) != len(streams):
+            raise ValueError('The desktop did not return distinct monitor streams.')
         if self.remember:
             self.rotated = result.get('restore_token')
             self.repeat = portal_restore.valid_token(self.rotated)
@@ -178,8 +209,7 @@ class Share:
                 raise ValueError('The desktop did not allow keyboard and pointer input.')
             if self.want_clipboard and result.get('clipboard_enabled') is not True:
                 raise ValueError('The desktop did not allow clipboard access.')
-            self.input = portal_input.start(self.bus, self.session, dict(properties, node_id=node), self.repeat)
-        return node, properties
+        return streams
 
     def open(self):
         self.gst = _gst()
@@ -189,16 +219,63 @@ class Share:
         self.owner_signal = self.bus.signal_subscribe(
             'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
             '/org/freedesktop/DBus', DESKTOP, Gio.DBusSignalFlags.NONE, self.revoke)
-        node, props = self._authorize()
+        streams = self._authorize()
+        keys = [_identity(props) for _, props in streams]
+        self.labels = {node: _label(i, props) for i, (node, props) in enumerate(streams)}
+        self.identities = {node: key if key and keys.count(key) == 1 else None
+                           for (node, _), key in zip(streams, keys)}
+        if self.saved_outputs and all(keys.count(k) == 1 for k in self.saved_outputs):
+            self.activate([streams[keys.index(k)] for k in self.saved_outputs])
+        elif len(streams) == 1 and self.saved_outputs is None:
+            self.activate(streams)
+        else:
+            # KDE may grant all monitors. Never guess the first monitor, or
+            # open PipeWire/EIS for a larger selection than the user chose.
+            with _lock:
+                if not self._valid():
+                    raise ValueError('The desktop ended screen sharing.')
+                self.choices = {_token(): item for item in streams}
+                self.timer = threading.Timer(IDLE_SECONDS, self.expire)
+                self.timer.daemon = True
+                self.timer.start()
+
+    def expire(self):
+        with _lock:
+            if not self.choices:
+                return
+            self.choices = {}
+            self.timer.cancel()
+        self.close()
+
+    def _remote(self):
         result, files = self.bus.call_with_unix_fd_list_sync(
             DESKTOP, PATH, CAST, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (self.session, {})),
             GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 5000, None, None)
-        self.fd = files.get(result.unpack()[0])
+        return files.get(result.unpack()[0])
+
+    def activate(self, streams):
+        self.selected = [node for node, _ in streams]
+        if self.enable_input:
+            if len(streams) == 2:
+                a, b = (props for _, props in streams)
+                if (a.get('mapping_id') and a.get('mapping_id') == b.get('mapping_id')
+                        or not a.get('mapping_id') and not b.get('mapping_id') and
+                        a.get('position') == b.get('position') and a.get('size') == b.get('size')):
+                    raise ValueError('The desktop cannot distinguish the selected input regions.')
+            targets = tuple(dict(props, node_id=node) for node, props in streams)
+            self.input = portal_input.start(self.bus, self.session, targets, self.repeat)
+        self.fd = self._remote()
         self.video = Video(self.gst, self.fps, self.encoder)
-        self.video.configure(self.fd, node, props)
+        self.video.configure(self.fd, *streams[0])
         # Capture the first real image before a guest can reserve this share.
         # Logical portal dimensions and requested FPS are only hints.
         self.video.start(self._valid)
+        if len(streams) == 2:
+            # Each pipewiresrc owns its own remote connection.
+            self.other_fd = self._remote()
+            self.other = Video(self.gst, self.fps2, self.encoder)
+            self.other.configure(self.other_fd, *streams[1])
+            self.other.start(self._valid)
         if self.want_clipboard:
             self.clipboard = portal_clipboard.Clipboard(self.bus, self.session)
         self.listener, self.path = portal_input.listener('open-parsec-portal.sock')
@@ -207,7 +284,11 @@ class Share:
                 raise ValueError('The desktop ended screen sharing.')
             if self.remember:
                 if self.repeat:
-                    portal_restore.save(self.rotated, self.enable_input, self.audio, self.want_clipboard)
+                    outputs = [self.identities[node] for node in self.selected]
+                    # An empty list requires fresh confirmation on restoration.
+                    if not all(outputs):
+                        outputs = [] if len(self.identities) > 1 else None
+                    portal_restore.save(self.rotated, self.enable_input, self.audio, self.want_clipboard, outputs)
                 self.rotated = None
             else:
                 # An explicitly temporary share replaces an older startup grant.
@@ -224,29 +305,44 @@ class Share:
         if peer.recv(1) != b'S' or not self._valid():
             return
         flags = int(bool(self.input)) | (int(self.audio) << 1) | (int(bool(self.clipboard)) << 2)
-        peer.sendall(self.video.header(flags))
+        peer.sendall(self.video.header(flags | (8 if self.other else 0)))
+        if not self.other:
+            return self._pump({peer: self.video})
+        if not select.select([self.listener], [], [], 2)[0]:
+            return
+        other, _ = self.listener.accept()
+        with other:
+            other.settimeout(1)
+            if not portal_input.service_peer(other) or other.recv(1) != b'2' or not self._valid():
+                return
+            other.sendall(self.other.header(0))
+            self._pump({peer: self.video, other: self.other})
+
+    def _pump(self, pipes):
         idle = time.monotonic() + IDLE_SECONDS
         while self._valid() and time.monotonic() < idle:
-            if not select.select([peer], [], [], .1)[0]:
-                self.video.check()
-                continue
-            request = peer.recv(1)
-            if request not in (b'F', b'K'):
-                return
-            pixels = self.video.pull(force=request == b'K')
-            if not self._valid():
-                return
-            if pixels is None:
-                peer.sendall(b'=')
-            else:
-                peer.sendall(b'F')
-                peer.sendall(pixels)
-            idle = time.monotonic() + 10
+            for video in pipes.values():
+                video.check()
+            for peer in select.select(list(pipes), [], [], .1)[0]:
+                request = peer.recv(1)
+                if request not in (b'F', b'K'):
+                    return
+                pixels = pipes[peer].pull(force=request == b'K')
+                if not self._valid():
+                    return
+                if pixels is None:
+                    peer.sendall(b'=')
+                else:
+                    peer.sendall(b'F')
+                    peer.sendall(pixels)
+                idle = time.monotonic() + 10
 
     def _serve(self):
         deadline = time.monotonic() + IDLE_SECONDS
         while self._valid() and (self.repeat or time.monotonic() < deadline):
             self.video.check()
+            if self.other:
+                self.other.check()
             if not select.select([self.listener], [], [], .2)[0]:
                 continue
             peer, _ = self.listener.accept()
@@ -254,8 +350,6 @@ class Share:
                 if not portal_input.service_peer(peer):
                     continue
                 self.client = peer
-                if not self.repeat:
-                    self.listener.close()
                 try:
                     self._stream(peer)
                 except OSError:
@@ -299,11 +393,13 @@ class Share:
                 if signal is not None:
                     self.bus.signal_unsubscribe(signal)
             _close(self.bus, self.session, SESSION)
-            if self.video:
-                self.video.close()
-            if self.fd is not None:
-                with suppress(OSError):
-                    os.close(self.fd)
+            for video in (self.video, self.other):
+                if video:
+                    video.close()
+            for fd in (self.fd, self.other_fd):
+                if fd is not None:
+                    with suppress(OSError):
+                        os.close(fd)
         finally:
             self.finished.set()
 
@@ -314,31 +410,59 @@ _share = None
 
 def status():
     current = _share
-    active = bool(current and current.ready.is_set() and not current.cancelled.is_set())
-    return dict(active=active, input=active and current.enable_input, audio=active and current.audio,
+    active = bool(current and current.ready.is_set() and current._valid())
+    info = dict(active=active, input=active and current.enable_input, audio=active and current.audio,
                 clipboard=active and bool(current.clipboard), remembered=portal_restore.remembered(),
                 width=current.video.width if active else 0, height=current.video.height if active else 0,
                 fps=float(current.video.fps) if active else 0)
+    if current and not current.cancelled.is_set():
+        if current.choices:
+            info['choices'] = [dict(id=key, label=current.labels[node])
+                               for key, (node, _) in current.choices.items()]
+        if active and current.selected:
+            info['screens'] = [dict(label=current.labels[node], width=video.width, height=video.height,
+                                    fps=float(video.fps))
+                               for node, video in zip(current.selected, (current.video, current.other))]
+    return info
 
 
-def start(enable_input=False, audio=False, remember=False, clipboard=False, fps=0, encoder='auto'):
+def choose(main, second=''):
+    with _lock:
+        current = _share
+        if (not current or not current.choices or not current._valid() or not isinstance(main, str)
+                or not isinstance(second, str) or main not in current.choices
+                or second and (main == second or second not in current.choices)):
+            raise ValueError('Select distinct monitors from the current desktop grant.')
+        streams = [current.choices[key] for key in (main, second) if key]
+        current.choices = {}
+        current.timer.cancel()
+    try:
+        current.activate(streams)
+        threading.Thread(target=current.run, daemon=True).start()
+        return status()
+    except Exception:
+        current.close()
+        raise
+
+
+def start(enable_input=False, audio=False, remember=False, clipboard=False, fps=0, encoder='auto', fps2=60):
     if any(type(flag) is not bool for flag in (enable_input, audio, remember, clipboard)):
         raise ValueError('Invalid sharing options.')
     if clipboard and not enable_input:
         raise ValueError('The clipboard requires a Remote Desktop input grant.')
-    return _start(Share(enable_input, audio, remember, clipboard, fps, encoder))
+    return _start(Share(enable_input, audio, remember, clipboard, fps, encoder, fps2))
 
 
-def resume(fps=0, encoder='auto'):
+def resume(fps=0, encoder='auto', fps2=60):
     """One explicit startup attempt, without retries or a fresh-session fallback."""
     if not portal_restore.remembered():
         return status()
-    return _start(Share(False, remember=True, fps=fps, encoder=encoder), restore_only=True)
+    return _start(Share(False, remember=True, fps=fps, encoder=encoder, fps2=fps2), restore_only=True)
 
 
 def _start(current, restore_only=False):
     global _share
-    if type(current.fps) is not int or not (current.fps == 0 or 15 <= current.fps <= 240):
+    if any(type(fps) is not int or not (fps == 0 or 15 <= fps <= 240) for fps in (current.fps, current.fps2)):
         raise ValueError('The frame rate must be native or between 15 and 240.')
     if current.encoder not in ('auto', 'software', 'vaapi', 'nvenc'):
         raise ValueError('Invalid encoder.')
@@ -357,6 +481,7 @@ def _start(current, restore_only=False):
                     current.enable_input, current.audio, current.want_clipboard = scope
                 if scope == (current.enable_input, current.audio, current.want_clipboard):
                     current.restore = saved['token']
+                    current.saved_outputs = saved.get('outputs')
         _share = current
     try:
         features = capabilities()
@@ -366,7 +491,8 @@ def _start(current, restore_only=False):
                 or (current.remember and not current.enable_input and 'portal-restore' not in features)):
             raise ValueError('The selected sharing mode is unavailable on this desktop.')
         current.open()
-        threading.Thread(target=current.run, daemon=True).start()
+        if current.ready.is_set():
+            threading.Thread(target=current.run, daemon=True).start()
         return status()
     except Exception:
         current.close()
@@ -381,6 +507,7 @@ def _stop(forget_permission):
         if forget_permission:
             portal_restore.forget()
     if current and not current.finished.is_set():
+        current.expire()
         current.finished.wait(timeout=5)
     return status()
 

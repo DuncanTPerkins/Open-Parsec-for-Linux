@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: win
     objectName: "OpenParsec"
-    title: "Open Parsec"
+    title: panel.issues.length ? "Open Parsec (!)" : "Open Parsec"
     width: Math.min(1100, Screen.desktopAvailableWidth * 0.94)
     height: Math.min(760, Screen.desktopAvailableHeight * 0.93)
     minimumWidth: 740; minimumHeight: 515
@@ -141,6 +141,27 @@ ApplicationWindow {
                     text: s.available ? win.t(titles[current]) : win.t("Host setup")
                     font.pointSize: Qt.application.font.pointSize * 1.55; font.bold: true
                 }
+                ToolButton {
+                    objectName: "permissionWarning"
+                    visible: panel.issues.length > 0
+                    text: "!"
+                    font.bold: true
+                    font.pixelSize: 19
+                    implicitWidth: 34; implicitHeight: 34
+                    Accessible.name: win.t("Check streaming access") + ". " + panel.issues.join(" ")
+                    ToolTip.visible: hovered || visualFocus
+                    ToolTip.text: panel.issues.join("\n")
+                    background: Rectangle {
+                        radius: 17
+                        color: parent.hovered ? c.hover : c.inset
+                        border.width: parent.visualFocus ? 3 : 2
+                        border.color: c.warn
+                    }
+                    onClicked: {
+                        panel.check_host()
+                        readiness.open()
+                    }
+                }
                 ActionButton {
                     objectName: "hideToTray"
                     visible: s.available && s.trayAvailable && s.minimizeToTray
@@ -223,6 +244,30 @@ ApplicationWindow {
                 ActionButton {
                     objectName: "confirmAction"; text: question.action; danger: question.danger; primary: !danger
                     onClicked: { question.accept(); question.callback() }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: readiness
+        objectName: "accessDetails"
+        title: t("Streaming access")
+        modal: true; focus: true; anchors.centerIn: parent
+        width: Math.min(466, win.width - 50)
+        contentItem: ColumnLayout {
+            spacing: 14
+            Caption { text: panel.issues.length ? panel.issues.join("\n") : win.t("Ready to stream") }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton { text: win.t("Close"); onClicked: readiness.close() }
+                ActionButton {
+                    text: win.t("Host setup")
+                    onClicked: { readiness.close(); win.navigate("host") }
+                }
+                ActionButton {
+                    visible: Boolean(s.available && panel.activeSettings.portal_capture && !s.step)
+                    text: win.t("Screens"); primary: true
+                    onClicked: { readiness.close(); win.navigate("screens") }
                 }
             }
         }

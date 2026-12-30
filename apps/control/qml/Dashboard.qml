@@ -52,7 +52,7 @@ AppPage {
         spacing: 14
         Repeater {
             model: panel.activeSettings.portal_capture ?
-                   [{number:0, connector:"PipeWire", name:t("Shared screen"), mode:s.source ? s.source + "  ·  SDR" : t("Waiting for a screen")}] : panel.screens
+                   s.portalScreens.length ? s.portalScreens : [{number:0, connector:"PipeWire", name:t("Shared screen"), mode:s.source ? s.source + "  ·  SDR" : t("Waiting for a screen")}] : panel.screens
             Surface {
                 id: stream
                 required property var modelData
@@ -70,7 +70,7 @@ AppPage {
                 Divider {}
                 Caption {
                     font.bold: true; font.pointSize: Qt.application.font.pointSize * 1.32
-                    text: stream.second && !stream.applied.dual ? t("Streaming off") : !live.online ? t("Offline") :
+                    text: stream.second && !stream.applied.portal_capture && !stream.applied.dual ? t("Streaming off") : !live.online ? t("Offline") :
                           stream.second && !live.feeds[0].secondary ? t("Not streamed") :
                           !live.guests.length || (stream.second && !live.guests.some(g => g.connected && g.owner)) ? t("Waiting") :
                           !stream.feed.width || !stream.feed.height || !stream.feed.fps || !stream.feed.codec ? t("Connecting…") :

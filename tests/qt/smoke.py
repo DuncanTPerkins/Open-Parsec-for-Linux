@@ -251,26 +251,60 @@ def test_panel():
     wait_for_jobs()
     d.host.assert_any_call('service', 'start')
     assert panel.status['step'] == 'verify'
-    panel.update(mode='standard', standard=True, features=['portal-video', 'portal-capture',
-                 'portal-input', 'portal-restore', 'portal-clipboard'])
+    panel.update(mode='standard', standard=True, requested={}, features=['portal-video', 'portal-capture',
+                 'portal-multi', 'portal-input', 'portal-restore', 'portal-clipboard'])
+    responses['describe']['features'] = panel.status['features']
     panel.applied = panel.config = dict(d.control.DEFAULT, portal_capture=True, fps=0)
     panel.configChanged.emit()
-    panel.render(True, dict(capture_backend='portal'))
+    panel.render(True, dict(capture_backend='portal', signaling='online'))
     QTest.qWait(60)
-    control('wizardNext').click()
-    wait_for_jobs()
-    assert panel.page == 'screens' and not control('portalMode').isVisible()
-    control('requestInput').click()
-    control('shareClipboard').click()
-    control('rememberShare').click()
-    QTest.qWait(60)
-    responses['portal-start'] = dict(active=True, input=True, audio=False, remembered=True,
-                                     clipboard=True, width=3440, height=1440, fps=144)
-    control('portalShare').click()
+    assert panel.page == 'host' and control('permissionWarning').isVisible()
+    assert control('wizard-requestInput').property('checked')
+    assert control('wizard-rememberShare').property('checked')
+    control('wizard-shareClipboard').click()
+    responses['portal-status'] = responses['portal-start'] = dict(active=False, input=False,
+        choices=[dict(id='left', label='Portrait'), dict(id='wide', label='Ultrawide')])
+    control('wizard-portalShare').click()
     wait_for_jobs()
     d.host.assert_any_call('portal-start', True, False, True, True)
+    assert panel.status['step'] == 'verify'
+    assert 'Confirm which monitors' in ' '.join(panel.issues)
+    main, other = control('wizard-mainMonitor'), control('wizard-secondMonitor')
+    assert main.isVisible() and other.isVisible()
+    main.setProperty('currentIndex', 1)
+    main.activated.emit(1)
+    QTest.qWait(25)
+    assert other.property('count') == 2
+    other.setProperty('currentIndex', 1)
+    other.activated.emit(1)
+    QTest.qWait(25)
+    screens = [dict(label='Ultrawide', width=3440, height=1440, fps=144),
+               dict(label='Portrait', width=1080, height=1920, fps=60)]
+    responses['portal-status'] = responses['portal-select'] = dict(active=True, input=True, audio=False, remembered=True,
+                                     clipboard=True, width=3440, height=1440, fps=144, screens=screens)
+    control('wizard-confirmMonitors').click()
+    wait_for_jobs()
+    d.host.assert_any_call('portal-select', 'wide', 'left')
     assert panel.status['source'] == '3440 × 1440  ·  144 FPS'
     assert panel.status['step'] == '' and panel.status['sharedClipboard']
+    assert not control('permissionWarning').isVisible(), panel.issues
+    assert len(panel.status['portalScreens']) == 2
+    click('nav-screens')
+    assert not control('portalMode').isVisible()
+    responses['portal-status'] = dict(responses['portal-select'], input=False, clipboard=False)
+    panel.portal_result(responses['portal-status'])
+    assert control('permissionWarning').isVisible() and '!' in win.title()
+    click('permissionWarning')
+    assert control('accessDetails').property('visible')
+    QTest.keyClick(win, Qt.Key_Escape)
+    QTest.qWait(170)
+    responses['portal-status'] = dict(active=False, input=False, remembered=True)
+    panel.portal_result(responses['portal-status'])
+    assert control('permissionWarning').isVisible() and not panel.status['portalScreens']
+    panel.update(requested={})
+    responses['portal-status'] = dict(active=True, input=False)
+    panel.portal_result(responses['portal-status'])
+    assert not control('permissionWarning').isVisible(), panel.issues
     print('Standard and Enhanced first-run wizard and ultrawide sharing controls passed.')
 
 

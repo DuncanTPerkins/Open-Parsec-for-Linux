@@ -16,77 +16,11 @@ AppPage {
             }
         }
         Caption {
-            text: !s.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
-                  config.portal_capture ? (s.features.includes("portal-video") ?
-                  t("Share one SDR screen at its source resolution. The desktop and encoder determine the available frame rate. Temporary shares end on disconnect or after two minutes without a client.") :
-                  t("Update the native host to stream at the source resolution and use hardware encoding.")) :
-                  t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
+            visible: !config.portal_capture
+            text: t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
             muted: true; compact: true
         }
-        RowLayout {
-            visible: Boolean(config.portal_capture) && !s.sharing
-            TickBox {
-                id: shareAudio
-                text: t("Include audio")
-            }
-            TickBox {
-                id: remoteInput; objectName: "requestInput"
-                visible: s.features.includes("portal-input") && !s.sharing
-                text: t("Request keyboard and mouse")
-            }
-        }
-        Caption {
-            visible: shareAudio.visible && shareAudio.checked
-            text: t("Includes all applications routed to the configured audio source.")
-            compact: true; muted: true
-        }
-        RowLayout {
-            visible: Boolean(config.portal_capture) && !s.sharing
-            TickBox {
-                id: remember; objectName: "rememberShare"
-                visible: s.features.includes("portal-restore")
-                text: t("Remember this screen")
-            }
-            TickBox {
-                id: clip; objectName: "shareClipboard"
-                visible: remoteInput.visible && remoteInput.checked && s.features.includes("portal-clipboard")
-                text: t("Sync text clipboard with owner")
-            }
-        }
-        Caption {
-            visible: remember.visible && remember.checked
-            text: t("Your desktop can save the selected screen and permissions, including input, audio and clipboard. Sharing stays ready between connections and resumes when hosting starts.")
-            compact: true; muted: true
-        }
-        RowLayout {
-            visible: Boolean(config.portal_capture) && s.remembered
-            Caption { text: t("Sharing permission saved"); muted: true }
-            ActionButton { text: t("Stop and forget"); onClicked: panel.forgetShare() }
-        }
-        Caption { visible: s.sharing && !!s.source; text: s.source; heading: true }
-        RowLayout {
-            visible: Boolean(config.portal_capture || s.sharing)
-            Caption {
-                text: s.sharing ? t(s.remoteInput ? "Sharing with input" : "Sharing · view only") +
-                      (s.sharedAudio ? "  ·  " + t("Audio") : "") + (s.sharedClipboard ? "  ·  " + t("Clipboard") : "") :
-                      remoteInput.checked && remoteInput.visible ? "" : t("View only")
-            }
-            ActionButton {
-                objectName: "portalShare"
-                primary: !s.sharing
-                enabled: s.sharing || (s.features.includes("portal-capture") && !panel.dirty && live.portal && !live.policyMismatch)
-                text: s.sharing ? t("Stop sharing") : t("Choose screen")
-                onClicked: {
-                    panel.share(!s.sharing, remoteInput.checked && remoteInput.visible,
-                                shareAudio.checked && shareAudio.visible,
-                                remember.checked && remember.visible, clip.checked && clip.visible)
-                    remember.checked = false
-                    clip.checked = false
-                    remoteInput.checked = false
-                    shareAudio.checked = false
-                }
-            }
-        }
+        PortalAccess { visible: Boolean(config.portal_capture || s.sharing || s.choices.length) }
     }
     Surface {
         visible: !s.standard
@@ -116,7 +50,7 @@ AppPage {
         }
     }
     Repeater {
-        model: config.portal_capture ? (s.features.includes("portal-video") ?
+        model: config.portal_capture ? (s.portalScreens.length ? s.portalScreens : s.features.includes("portal-video") ?
                [{number:0, connector:"PipeWire", configurable:false, choices:[], customs:[], modes:[]}] : []) : panel.screens
         Surface {
             id: editor
@@ -129,7 +63,12 @@ AppPage {
             property int nativeHz: screenData.current ? Math.round(screenData.current.refresh) : 0
             RowLayout {
                 Caption { text: t(editor.second ? "Second screen":"Main screen") + "  ·  " + editor.screenData.connector; heading: true }
-                Toggle { visible: editor.second; text: t("Stream this screen"); checked: config.dual; onToggled: panel.change("dual",checked) }
+                Toggle { visible: editor.second && !config.portal_capture; text: t("Stream this screen"); checked: config.dual; onToggled: panel.change("dual",checked) }
+            }
+            Caption {
+                visible: Boolean(config.portal_capture && editor.screenData.mode)
+                text: editor.screenData.mode || ""
+                muted: true
             }
             Caption {
                 visible: editor.screenData.configurable; muted: true; compact: true

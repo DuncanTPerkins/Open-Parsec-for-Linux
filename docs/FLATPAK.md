@@ -1,21 +1,21 @@
 # Install Open Parsec from a Flatpak
 
-Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.1-1 prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.1-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
+Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.2-1 prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.2-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
 
 | | Standard | Enhanced |
 | --- | --- | --- |
 | Setup | Sign in and use the desktop sharing dialog | Approve the native package and service configuration, then sign in |
 | Availability | During a graphical login, while the app runs | On demand or from boot with direct capture |
-| Screens | One selected monitor at a time | Direct capture supports two monitors and display mode controls |
+| Screens | Up to two monitors granted by the desktop | Up to two monitors, with display mode controls in direct capture |
 | Input | Optional keyboard and pointer via RemoteDesktop and EIS | Direct mode uses the native input helper |
 | Saved sign-in | Desktop secret storage where available | Encrypted systemd credential |
 
 ## Standard
 
 1. Choose **Set up Standard**, then **Sign in**. The separate sign-in window sends the account details to Parsec. This unofficial app handles your password during authentication. It does not save it.
-2. Choose **Start host**, then **Choose screen**. Under **Screens** select optional audio, keyboard and pointer, or owner-only text clipboard. Select **Choose screen** and approve the monitor in the desktop dialog.
+2. Choose **Start host**. Review keyboard and mouse, audio, clipboard and remembered access. Select **Choose screens** and approve the desktop dialog. If the desktop grants several monitors, confirm the main and optional second monitor and choose **Start sharing**.
 3. Connect from another device. The owner is admitted automatically by default. Guest access starts disabled. Use **Settings → Connection approval** to require a decision for each untrusted connection.
-4. For later sessions, select **Remember this screen** before sharing. To start automatically, enable **Host → Start hosting at login** and approve the desktop request. The desktop can decline either permission. If secure session storage is unavailable, you can still sign in for the current run.
+4. For later sessions, select **Remember sharing permissions** before sharing. To start automatically, enable **Host → Start hosting at login** and approve the desktop request. The desktop can decline either permission. If secure session storage is unavailable, you can still sign in for the current run.
 
 The [sharing guide](PORTAL.md) explains revocation, reconnects and temporary grants. **Stop sharing** ends capture. **Stop and forget** also clears the saved permission. **Quit** stops the Standard worker. Minimizing or hiding the app keeps it running.
 
@@ -24,7 +24,7 @@ The [sharing guide](PORTAL.md) explains revocation, reconnects and temporary gra
 1. Choose **Set up Enhanced**. The Flatpak includes packages for supported [Debian, Ubuntu and Fedora releases](DISTRIBUTION.md) and [Arch derivatives](../arch/README.md). It verifies the matching package against the bundled checksum before opening it. Use a trusted release source.
 2. Choose **Open installer** and a graphical package installer. On Arch or CachyOS choose **Show package** and drag the highlighted package onto Octopi or use a graphical package manager’s local package action. An archive viewer cannot install it. A compatible graphical package installer must be available. The distribution may need network access to resolve dependencies.
 3. Return to the Flatpak. It waits for the desktop agent. **Check again** retries detection. Select **Start hosting at boot** if desired and choose **Configure host**. Approve the system prompt to assign hosting to your account.
-4. Choose **Sign in** and **Start host**. Review the checks under **Host**. Direct mode supports unattended hosting. Enhanced can also use the desktop picker from **Screens** with the same session restrictions as Standard.
+4. Choose **Sign in**. For portal capture, enable **Use the desktop sharing dialog** and choose **Apply and start**. Review the same permissions as Standard. For direct capture, leave the toggle off and choose **Start host**. Review the checks under **Host**.
 
 The native service, package and desktop agent remain installed when you remove the Flatpak. Use **Host → Uninstall host** first if you want to remove them. This stops hosting and retains settings and saved sign-in. Use **Settings → Sign out** first to revoke the session. Reinstallation opens the matching package in the desktop installer.
 
@@ -35,6 +35,8 @@ Stop hosting before changing modes under **Host**. Turn off automatic startup in
 If you used the previous Flatpak to install an archive into **/opt/open-parsec**, first use its **Host → Uninstall host** before upgrading to the new package-based Enhanced installation. If you already upgraded, the [previous Flatpak](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1) contains that uninstaller. The new sandbox has no universal host-command permission. Do not layer an archive and a distribution package on the same computer.
 
 ## Troubleshooting
+
+- **Title bar shows !**. Select it to see what needs attention. Use **Host setup** for installation, sign-in or service issues and **Screens** to restore access. A remembered permission still needs a working share. To update Enhanced, install the matching native package as well as the Flatpak.
 
 - **No screen picker**. Check that the desktop has a running PipeWire session and the matching portal backend for GNOME or KDE Plasma. Permission support varies by desktop.
 - **No video**. Select **Software H.264** in **Settings**, apply, and choose the screen again. See [video limits](ENCODING.md). Graphics drivers and hardware determine the achievable frame rate.

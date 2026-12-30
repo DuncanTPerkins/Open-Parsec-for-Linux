@@ -81,6 +81,48 @@ class PortalInputTests(unittest.TestCase):
         del stream['mapping_id']
         self.assertEqual(portal._region(api, 99, stream), (0, 0, 800, 600))
 
+    def test_two_regions_one_device_or_separate_devices(self):
+        for separate in (False, True):
+            with self.subTest(separate=separate):
+                api = mock.Mock()
+                api.ei_setup_backend_fd.return_value = 0
+                api.ei_device_ref.side_effect = lambda dev: dev
+                api.ei_region_get_mapping_id.side_effect = lambda n: (b'wide', b'tall')[n-1]
+                api.ei_region_get_x.side_effect = lambda n: (0, 1720)[n-1]
+                api.ei_region_get_y.side_effect = lambda n: (440, 0)[n-1]
+                api.ei_region_get_width.side_effect = lambda n: (1720, 720)[n-1]
+                api.ei_region_get_height.side_effect = lambda n: (720, 1280)[n-1]
+                api.ei_device_get_region.side_effect = lambda dev, i: (
+                    (dev, None)[i] if separate else (1, 2, None)[i])
+                sender = portal.Sender(api, -1, (dict(mapping_id='tall'), dict(mapping_id='wide')))
+                sender._bind_regions(1)
+                if separate:
+                    self.assertNotIn(portal.ABS, sender.devices)
+                    sender._bind_regions(2)
+                sender.begin()
+                def mouse(value):
+                    return [(3, 0, value), (3, 1, value), (0, 0, 0)]
+                sender.emit(mouse(0))
+                sender.emit(mouse(65535), secondary=True)
+                sender.emit(mouse(65535))
+                self.assertEqual(api.ei_device_pointer_motion_absolute.call_args_list,
+                                 [mock.call(2 if separate else 1, 1720, 0),
+                                  mock.call(1, 1719, 1159),
+                                  mock.call(2 if separate else 1, 2439, 1279)])
+                sender.close()
+                self.assertEqual(api.ei_device_unref.call_count, 2)
+                self.assertEqual(api.ei_device_stop_emulating.call_count, 2 if separate else 1)
+
+    def test_secondary_tag_requires_dual_grant(self):
+        data = bytes([129]) + portal.EVENT.pack(3, 0, 65535)
+        with self.assertRaises(ValueError):
+            list(portal._packets(bytearray(data), False))
+        stream = bytearray(data[:-1])
+        self.assertEqual(list(portal._packets(stream, True)), [])
+        stream.extend(data[-1:] + bytes([1]) + data[1:])
+        self.assertEqual([(secondary, list(events)) for secondary, events in portal._packets(stream, True)],
+                         [(True, [(3, 0, 65535)]), (False, [(3, 0, 65535)])])
+
     def test_sender_tracks_pressed_state_releases_and_high_resolution_scroll(self):
         api = mock.Mock()
         api.ei_setup_backend_fd.return_value = 0

@@ -1,4 +1,5 @@
 """Exercise consent and frame transport without a live desktop or a client."""
+import os
 from pathlib import Path
 import socket
 import sys
@@ -22,6 +23,124 @@ class PortalTests(unittest.TestCase):
         saved = patch.object(portal_restore, '_path', return_value=self.permission)
         saved.start()
         self.addCleanup(saved.stop)
+
+    def multi(self, streams):
+        self.enterContext(patch.object(portal, '_share', None))
+        self.enterContext(patch.object(portal, '_gst'))
+        self.enterContext(patch.object(portal, '_properties', return_value={}))
+        self.enterContext(patch.object(portal, 'capabilities', return_value=[
+            'portal-capture', 'portal-restore', 'portal-input']))
+        bus = Mock(is_closed=lambda: False)
+        bus.call_with_unix_fd_list_sync.return_value = (
+            Mock(unpack=lambda: [0]), Mock(get=lambda _: os.open('/dev/null', os.O_RDONLY)))
+        self.enterContext(patch.object(portal.Gio, 'bus_get_sync', return_value=bus))
+        self.enterContext(patch.object(portal.portal_input, 'service_peer', return_value=True))
+        self.input = self.enterContext(patch.object(portal.portal_input, 'start'))
+        self.input.return_value.status.return_value = 'ready'
+        def request(_, method, *args, **options):
+            if method == 'CreateSession':
+                return dict(session_handle='/share')
+            if method == 'SelectSources':
+                self.assertTrue(options['multiple'].unpack())
+            if method == 'Start':
+                return dict(streams=list(streams), restore_token='rotated', devices=3)
+            return {}
+        self.enterContext(patch.object(portal.Share, '_request', side_effect=request))
+        def listener(name):
+            path = self.permission.parent / name
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(path))
+            server.listen(1)
+            return server, path
+        self.enterContext(patch.object(portal.portal_input, 'listener', listener))
+        def video(_, fps, encoder):
+            output = Mock(width=1920, height=1080, fps=fps)
+            output.header.side_effect = lambda flags: portal_media.HEADER.pack(
+                b'OPV2', flags, 1920, 1080, fps, 1)
+            output.pull.return_value = bytes([fps])
+            return output
+        self.video = self.enterContext(patch.object(portal, 'Video', side_effect=video))
+        self.addCleanup(portal.stop)
+
+    def test_multi_waits_for_choice_and_routes_only_selected_video(self):
+        streams = [(1, dict(mapping_id='A')), (2, dict(mapping_id='B')), (3, dict(mapping_id='C'))]
+        self.multi(streams)
+        pending = portal.start(True, True, fps=120, fps2=30)
+        self.assertFalse(pending['active'])
+        self.video.assert_not_called()
+        self.input.assert_not_called()
+        a, b, c = [x['id'] for x in pending['choices']]
+        for pair in ((a, a), ('stale', b), (a, 'stale')):
+            with self.assertRaises(ValueError):
+                portal.choose(*pair)
+        status = portal.choose(c, a)
+        self.assertTrue(status['active'])
+        self.assertEqual([v['fps'] for v in status['screens']], [120, 30])
+        self.assertEqual([target['node_id'] for target in self.input.call_args.args[2]], [3, 1])
+        share = portal._share
+        self.assertNotEqual(share.fd, share.other_fd)
+        self.assertEqual(share.video.configure.call_args.args[1], 3)
+        self.assertEqual(share.other.configure.call_args.args[1], 1)
+        with self.assertRaises(ValueError):
+            portal.choose(b)
+        with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+            for peer, command, flags, fps in ((first, b'S', 11, 120), (second, b'2', 0, 30)):
+                peer.settimeout(2)
+                peer.connect(str(share.path))
+                peer.sendall(command)
+                self.assertEqual(portal_media.HEADER.unpack(peer.recv(24, socket.MSG_WAITALL)),
+                                 (b'OPV2', flags, 1920, 1080, fps, 1))
+            for peer, fps in ((second, 30), (first, 120), (second, 30)):
+                peer.sendall(b'K')
+                self.assertEqual(peer.recv(2, socket.MSG_WAITALL), bytes([70, fps]))
+            share.revoke()
+            self.assertFalse(portal.status()['active'])
+            self.assertEqual(second.recv(1), b'')
+        self.assertTrue(share.finished.wait(2))
+        share.video.close.assert_called_once()
+        share.other.close.assert_called_once()
+
+    def test_restore_follows_ids_and_refuses_a_missing_screen(self):
+        streams = [(9, dict(id='left')), (18, dict(id='right'))]
+        self.multi(streams)
+        a, b = [x['id'] for x in portal.start(remember=True)['choices']]
+        portal.choose(b, a)
+        portal.stop()
+        streams[:] = [(12, dict(id='right')), (20, dict(id='left'))]
+        self.assertTrue(portal.resume()['active'])
+        self.assertEqual(portal._share.selected, [12, 20])
+        portal.stop()
+        streams.pop(0)
+        restored = portal.resume()
+        self.assertFalse(restored['active'])
+        self.assertEqual(len(restored['choices']), 1)
+        with self.assertRaises(ValueError):
+            portal.choose(a)
+        portal.stop()
+        self.assertNotIn('choices', portal.status())
+
+    def test_unknown_ids_need_confirmation_after_resume(self):
+        streams = [(4, {}), (5, {})]
+        self.multi(streams)
+        status = portal.start(remember=True)
+        portal.choose(status['choices'][1]['id'])
+        self.assertEqual(portal._share.selected, [5])
+        portal.stop()
+        self.assertIn('choices', portal.resume())
+        portal._share.revoke()
+        self.assertTrue(portal._share.finished.wait(1))
+        self.assertFalse(portal.status()['active'])
+        self.assertNotIn('choices', portal.status())
+
+    def test_invalid_multi_grant_never_opens_media(self):
+        streams = [(4, {}), (4, {})]
+        self.multi(streams)
+        with self.assertRaises(ValueError):
+            portal.start()
+        streams[1] = (5, dict(source_type=2))
+        with self.assertRaises(ValueError):
+            portal.start()
+        self.video.assert_not_called()
 
     def test_legacy_startup_and_disabled_config_never_launch_a_picker(self):
         with patch.object(portal, 'start') as start, patch.object(companion.control, 'load', return_value={}), \
