@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.DuncanTPerkins.OpenParsecHost
+Exec=/usr/bin/python3 -I /opt/open-parsec/apps/control/companion.py

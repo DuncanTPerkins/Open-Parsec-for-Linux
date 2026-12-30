@@ -23,3 +23,25 @@ jobs:
             libvulkan1 mesa-vulkan-drivers libegl1 libegl-mesa0 libgl1-mesa-dri libgbm1 libgles2
       - run: /usr/bin/python3 -m unittest discover -s tests/openparsec
       - run: cargo test --locked --release --workspace --lib --bins
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check desktop metadata
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak appstream desktop-file-utils
+          desktop-file-validate packaging/flatpak/*.desktop
+          appstreamcli validate --no-net packaging/flatpak/*.xml
+      - name: Build and inspect the Wayland panel
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive --no-related flathub org.gnome.Platform//51
+          sh scripts/build-flatpak.sh
+          flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
+          flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec
+          (cd dist && sha256sum -c *.flatpak.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-parsec-panel
+          path: dist/*.flatpak*

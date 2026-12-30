@@ -1,7 +1,7 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=10
+pkgrel=11
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
@@ -16,13 +16,13 @@ optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
             'vulkan-intel: Intel capture conversion'
             'intel-media-driver: hardware encoding on Intel'
             'nvidia-utils: capture and NVENC encoding on NVIDIA'
-            'xdg-terminal-exec: choose the terminal used for sign-in')
+            'ffmpeg: test NVENC, VA-API and NVDEC support')
 backup=('etc/modules-load.d/open-parsec.conf')
 install=open-parsec.install
 # makepkg's LTO flags break the C and assembly in ring; Cargo does its own.
 options=('!lto' '!debug')
 source=('open-parsec-setup')
-sha256sums=('ef82c21280888acab54717e12a9b03fe0fdb4ee1618edc78cf42c242022d0339')
+sha256sums=('b191c54f336764ff143e0bbe208c20ff13f3eff3204a3572c5623c125826eb37')
 
 prepare() {
   local tree="$srcdir/$pkgname-$pkgver"
@@ -74,6 +74,7 @@ package() {
     install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "packaging/openparsec/$unit.service"
   done
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" packaging/openparsec/org.openparsec.apply.policy
+  install -Dm644 -t "$pkgdir/usr/share/dbus-1/services" packaging/openparsec/io.github.DuncanTPerkins.OpenParsecHost.service
   install -Dm644 -t "$pkgdir/usr/share/applications" packaging/openparsec/org.openparsec.Desktop.desktop
   install -Dm644 apps/control/assets/openparsec.png \
     "$pkgdir/usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png"

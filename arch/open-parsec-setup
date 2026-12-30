@@ -71,16 +71,24 @@ fi
   echo 'Remote keyboard and mouse will not work until you reboot: uinput could not be loaded.' >&2
 
 systemctl --user daemon-reload
+sign_in_if_needed() {
+  if [[ $owner == "$UID" ]] && sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+    echo 'Using the saved host session. Use Settings to sign in again if needed.'
+  else
+    open-parsec-login --gui --no-start
+  fi
+}
 if [[ ${1:-} == --on-demand ]]; then
   sudo systemctl disable --now open-parsecd.service
   systemctl --user disable --now open-parsec-session.service
   python3 "$lib/setup-desktop.py" --on-demand
-  sudo open-parsec-login --install --no-start
+  sign_in_if_needed
 else
   systemctl --user enable open-parsec-session.service
   systemctl --user restart open-parsec-session.service
   python3 "$lib/setup-desktop.py"
-  sudo open-parsec-login --install
-  sudo systemctl enable --now open-parsecd.service
+  sign_in_if_needed
+  sudo systemctl enable open-parsecd.service
+  sudo systemctl restart open-parsecd.service
 fi
 echo 'Done. Open Parsec is in your application menu.'

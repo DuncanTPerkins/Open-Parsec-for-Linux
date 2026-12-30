@@ -8,13 +8,18 @@ from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
 import audio, control, displays, i18n, system, theme
 from i18n import _
 from host_channel import Channel
+from bridge import SANDBOX
+if SANDBOX:
+    from bridge import call as host
+else:
+    from companion import request as host
 
 LOGO = Path(__file__).with_name('assets') / 'openparsec.png'
 HELPER = next((p for p in ('/usr/lib/open-parsec/openparsec-apply', '/usr/local/libexec/openparsec-apply')
                if Path(p).exists()), '/usr/local/libexec/openparsec-apply')
 
 UNIT = 'open-parsecd.service'
-APP_ID = 'org.openparsec.Desktop'
+APP_ID = 'io.github.DuncanTPerkins.OpenParsec' if SANDBOX else 'org.openparsec.Desktop'
 SUGGESTED = (10, 20, 50, 100)  # Mbit/s; more than the last comes with a warning.
 PASSWORD_WAIT = 300  # Seconds to type a password into the system's prompt.
 # Config keys of each screen: FPS, bitrate, codec, role.
@@ -48,9 +53,17 @@ def later(work, done):
     """Run a function off the UI thread and hand (result, error) back to it."""
     def body():
         try: result = (work(), None)
-        except (OSError, ValueError) as error: result = (None, error)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error: result = (None, error)
         GLib.idle_add(lambda: done(*result) and False)
     threading.Thread(target=body, daemon=True).start()
+
+
+def host_task(action, done, *args):
+    def work():
+        if SANDBOX:
+            return host(action, *args, timeout=610)
+        return host(action, *args)
+    later(work, lambda result, error: done(1, str(error)) if error else done(0, result or ''))
 
 
 def panel_mark(pid):
@@ -123,15 +136,20 @@ class Stats:
 
     def sample(self):
         result = {}
-        code, out = run(['journalctl', '-u', UNIT, '--since=-5s', '-o', 'cat', '--no-pager'], 4)
-        for line in out.splitlines() if code == 0 else []:
+        try:
+            lines = host('stats').splitlines()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            lines = []
+        for line in lines:
             if match := self.GUEST.search(line):
                 result.update(mbps=float(match[2]), encode_ms=float(match[3]), rtt=float(match[4]))
             elif match := self.SECOND.search(line):
                 result['mbps2'] = float(match[1])
-        code, out = run(['nvidia-smi', '--query-gpu=utilization.encoder,encoder.stats.sessionCount,'
-                         'encoder.stats.averageLatency', '--format=csv,noheader,nounits'], 4)
-        if code == 0 and out:
+        try:
+            out = host('gpu').strip()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            out = ''
+        if out:
             parts = [p.strip() for p in out.splitlines()[0].split(',')]
             if len(parts) == 3 and all(p.isdigit() for p in parts):
                 result.update(nvenc=int(parts[0]), sessions=int(parts[1]), nvenc_ms=int(parts[2]) / 1000)
@@ -144,7 +162,18 @@ class App(Gtk.Application):
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         self.on_demand = (self.directory / 'on-demand').exists()
         self.state = {}; self.online = False; self.stats = {}
-        self.config = control.load(self.directory); self.applied = dict(self.config)
+        self.setup_error = None
+        if SANDBOX:
+            try:
+                self.config, self.on_demand, displays.PLASMA = host('setup')
+            except OSError as error:
+                self.setup_error = str(error)
+                self.config = control.DEFAULT.copy()
+        else:
+            self.config = control.load(self.directory)
+        self.applied = dict(self.config)
+        self.outputs = []
+        self.rescan_timer = None
         self.loading = False; self.wifi_saving = None; self.wifi_loading = self.wifi_busy = self.update_busy = False; self.update_found = self.update_text = None
         self.seen_state = False; self.connected = set(); self.guest_names = {}; self.guest_signature = None
         self.background = '--background' in sys.argv
@@ -153,9 +182,12 @@ class App(Gtk.Application):
     # ---------- window ----------
     def activate_ui(self, *_args):
         if hasattr(self, 'window'):
-            self.window.show_all(); self.window.present(); self.reload_screens(); return
+            self.window.show_all(); self.window.present()
+            if not self.setup_error: self.reload_screens()
+            return
         self.hold()
-        try: mark_file().write_text(panel_mark(os.getpid()))
+        try:
+            if not SANDBOX: mark_file().write_text(panel_mark(os.getpid()))
         except OSError: pass
         kick = Gio.SimpleAction.new('kick', GLib.VariantType.new('i'))
         kick.connect('activate', lambda _a, ident: self.request({'kick': ident.get_int32()}))
@@ -165,7 +197,7 @@ class App(Gtk.Application):
         self.window.set_icon_from_file(str(LOGO)); self.window.set_default_size(1060, 760)
         self.window.connect('delete-event', self.close_window)
         self.window.connect('notify::visible', lambda *_a: self.watch_stats())
-        self.theme = theme.Theme(self.window.get_screen(), displays.PLASMA)
+        self.theme = theme.Theme(self.window.get_screen(), displays.PLASMA and not SANDBOX)
 
         header = Gtk.HeaderBar(show_close_button=True, title='Open Parsec', subtitle=_('Connecting to the service…'))
         self.header = header; self.window.set_titlebar(header)
@@ -189,6 +221,19 @@ class App(Gtk.Application):
         self.message = Gtk.Label(xalign=0, margin=10, wrap=True); self.message.get_style_context().add_class('dim')
         outer.pack_end(self.message, False, False, 0)
 
+        if self.setup_error:
+            header.set_subtitle(_('Native host required'))
+            for widget in header.get_children():
+                if isinstance(widget, Gtk.Button): widget.set_sensitive(False)
+            self.card(self.page(_('Setup'), 'setup'), _('Native host required'), self.setup_error)
+            self.stack.set_visible_child_name('setup')
+            self.window.show_all()
+            self.indicator = None
+            self.tell('https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases')
+            return
+        self.scan_outputs()
+        self.window.get_screen().connect('monitors-changed', self.monitors_changed)
+        GLib.timeout_add_seconds(5, self.watch_connectors)
         self.dashboard_page(); self.screens_page(); self.profiles_page()
         self.sessions_page(); self.audio_page(); self.journal_page(); self.settings_page()
         if self.applied['audio_device'] == audio.MONITOR and not self.on_demand:
@@ -264,7 +309,10 @@ class App(Gtk.Application):
         except (ValueError, OSError) as error:
             self.tell(str(error)); return
         self.config = dict(config)
-        if Path(HELPER).exists():
+        if SANDBOX:
+            self.tell(_('Applying settings and restarting the service…'))
+            host_task('apply', lambda code, out: self.applied_done(config, code, out), config)
+        elif Path(HELPER).exists():
             self.tell(_('Applying settings and restarting the service…'))
             verb = 'apply-if-running' if self.on_demand else 'apply'
             background(['pkexec', HELPER, verb], lambda code, out: self.applied_done(config, code, out), PASSWORD_WAIT)
@@ -288,7 +336,7 @@ class App(Gtk.Application):
         if verb != 'stop':
             if self.applied['audio_device'] == audio.MONITOR and not self.prepare_audio():
                 return
-            if self.on_demand:
+            if self.on_demand and not SANDBOX:
                 code, output = run(['systemctl', '--user', 'start', 'open-parsec-session.service'])
                 if code:
                     self.tell(last_line(output))
@@ -300,13 +348,16 @@ class App(Gtk.Application):
             if code != 0:
                 self.terminal(['sudo', 'systemctl', verb, UNIT]); return
             if self.on_demand and verb == 'stop':
-                run(['systemctl', '--user', 'stop', 'open-parsec-session.service'])
+                if not SANDBOX: run(['systemctl', '--user', 'stop', 'open-parsec-session.service'])
                 self.release_audio()
                 if quitting:
                     self.quit()
                     return
             self.tell({'start': _('Service started.'), 'stop': _('Service stopped.'), 'restart': _('Service restarted.')}[verb])
-        helper = Path(HELPER).exists()
+        helper = SANDBOX or Path(HELPER).exists()
+        if SANDBOX:
+            host_task('service', done, verb)
+            return
         argv = ['pkexec', HELPER, verb] if helper else ['systemctl', '--no-ask-password', verb, UNIT]
         background(argv, done, PASSWORD_WAIT)
 
@@ -318,8 +369,12 @@ class App(Gtk.Application):
         return True
 
     def quit_panel(self):
-        if self.on_demand:
-            if run(['systemctl', 'is-active', UNIT])[1].strip() == 'inactive':
+        if self.on_demand and not self.setup_error:
+            try:
+                stopped = not host('active')
+            except (OSError, subprocess.TimeoutExpired):
+                stopped = True
+            if stopped:
                 self.release_audio()
                 self.quit()
                 return
@@ -379,23 +434,77 @@ class App(Gtk.Application):
         self.wifi_notice.show_all(); self.wifi_notice.set_no_show_all(True); self.wifi_notice.hide()
         self.update_dashboard_screens()
 
-    def read_monitors(self):
-        try: return {m['connector']: m for m in displays.monitors()}
+    def scan_outputs(self):
+        try:
+            self.outputs = host('displays')
         except displays.ERRORS as error:
-            self.tell(_('Screens unreadable: {}').format(getattr(error, 'message', error))); return {}
+            self.tell(_('Screens unreadable: {}').format(error))
+
+    def watch_connectors(self):
+        # GDK only emits changes for active outputs. A cabled but disabled
+        # monitor can still appear in DRM without a GDK event.
+        if self.window.get_visible() and not self.rescan_timer:
+            cached = [(m['card'], m['drm'], m['enabled']) for m in self.outputs if m['card']]
+            def checked(ports, error):
+                if not error and cached != [tuple(p) for p in ports]:
+                    self.monitors_changed()
+            later(lambda: host('ports'), checked)
+        return True
+
+    def monitors_changed(self, *_args):
+        # A single hotplug can emit several signals while the layout settles.
+        if self.rescan_timer:
+            GLib.source_remove(self.rescan_timer)
+        def refresh():
+            self.rescan_timer = None
+            self.reload_screens()
+            return False
+        self.rescan_timer = GLib.timeout_add(650, refresh)
+
+    def lit(self):
+        return [(m['card'], m['drm']) for m in self.outputs if m['enabled'] and m['card']]
+
+    def read_monitors(self):
+        return {m['connector']: m for m in self.outputs if m['enabled'] and m['card']}
 
     def connectors(self, found=None):
-        """Main and second connector for the current settings, as the kernel names them."""
         found = self.read_monitors() if found is None else found
-        return displays.choose(self.config, displays.connected(), displays.main_screen(found.values()))
+        return displays.choose(self.config, self.lit(), displays.main_screen(found.values()))
 
     def screens(self, found):
         for keys, drm in zip(SCREENS, self.connectors(found)):
-            yield (*keys[:3], displays.session_name(drm) if drm else '—', drm, keys[3])
+            connector = next((m['connector'] for m in self.outputs if m['drm'] == drm), drm or '—')
+            yield (*keys[:3], connector, drm, keys[3])
+
+    def inventory_card(self):
+        card = self.card(self.screens_box, _('Connected displays'))
+        if not self.outputs:
+            self.text(card, _('No connected displays.'), 'dim')
+        for output in self.outputs:
+            line = Gtk.Box(spacing=10)
+            card.pack_start(line, False, False, 0)
+            if not output['card']:
+                status = _('Desktop only')
+            elif not output['enabled']:
+                status = _('Disabled')
+            else:
+                status = mode_text(output['current']) if output['current'] else _('Active')
+            if output.get('hdr'):
+                status += '  ·  ' + _('HDR → SDR stream')
+            if output.get('primary') or output.get('desktop_primary'):
+                status = _('Primary') + '  ·  ' + status
+            ident = f"{output['card']}:{output['drm']}" if output['card'] else output['connector']
+            name = output['name']
+            self.text(line, f"{name}  ·  {ident}" if name != output['connector'] else ident)
+            detail = self.text(line, status, 'dim')
+            detail.set_hexpand(True)
+            detail.set_xalign(1)
 
     def update_dashboard_screens(self):
         found = self.read_monitors()
         for labels, (fps_key, rate_key, codec_key, connector, _drm, role) in zip(self.screen_cards, self.screens(found)):
+            labels['title'].get_parent().set_no_show_all(not _drm)
+            labels['title'].get_parent().set_visible(bool(_drm))
             monitor = found.get(connector)
             labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
             labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
@@ -415,7 +524,7 @@ class App(Gtk.Application):
     def watch_stats(self):
         if hasattr(self, 'stats_reader'):
             (self.stats_reader.active.set if self.window.get_visible() else self.stats_reader.active.clear)()
-        if self.window.get_visible(): self.read_wifi()
+        if self.window.get_visible() and not SANDBOX: self.read_wifi()
 
     # ---------- screens ----------
     def screens_page(self):
@@ -429,16 +538,15 @@ class App(Gtk.Application):
 
     def fill_screens(self):
         self.loading = True; self.clear(self.screens_box)
+        self.inventory_card()
         found = self.read_monitors()
         customs = self.custom_modes()
         for fps_key, rate_key, codec_key, connector, drm, role in self.screens(found):
+            if not drm: continue
             monitor = found.get(connector)
             card = self.card(self.screens_box)
             head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
-            if not drm and fps_key == 'fps2':
-                self.text(head, _('No second display connected.'), 'dim')
-                continue
-            title = Gtk.Label(label=f"{_(role)}  ·  {connector}  ·  " + (monitor['name'] if monitor else _('not detected')), xalign=0)
+            title = Gtk.Label(label=f"{_(role)}  ·  {connector}  ·  " + (monitor['name'] if monitor else _('Saved display offline')), xalign=0)
             title.get_style_context().add_class('heading'); head.pack_start(title, True, True, 0)
             if fps_key == 'fps2':
                 switch = Gtk.Switch(active=self.config['dual'], valign=Gtk.Align.CENTER)
@@ -447,7 +555,7 @@ class App(Gtk.Application):
             grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
             line = 0
             self.row(grid, line, _('Screen'), self.output_choice(fps_key == 'fps2', drm)); line += 1
-            if monitor:
+            if monitor and monitor['configurable']:
                 modes = Gtk.Box(spacing=8)
                 combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
                 ordered = sorted(monitor['modes'], key=lambda m: (-m['width'] * m['height'], -m['refresh'], m['vrr']))
@@ -477,7 +585,7 @@ class App(Gtk.Application):
             hint = _('Falls back to H.264 if the Parsec client cannot decode HEVC.') if codec_key == 'codec' else \
                 _('Falls back to H.264 if the Parsec client does not offer HEVC for this screen. Experimental.')
             self.row(grid, line, _('Codec'), codec, hint); line += 2
-            if drm: self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
+            if monitor and monitor['configurable'] and not SANDBOX: self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
         self.screens_box.show_all(); self.loading = False
         if hasattr(self, 'screen_cards'): self.update_dashboard_screens()
 
@@ -496,7 +604,7 @@ class App(Gtk.Application):
 
     def output_choice(self, second, drm):
         """Which connector a stream takes. The host knows the main one by card and name."""
-        combo = Gtk.ComboBoxText(); lit = displays.connected()
+        combo = Gtk.ComboBoxText(); lit = self.lit()
         main = self.connectors()[0]
         if second:
             names = [name for _card, name in lit if name != main]
@@ -519,7 +627,7 @@ class App(Gtk.Application):
             self.config['output2'] = self.connectors()[1] or ''
 
     def reload_screens(self):
-        self.adopt_second(); self.fill_screens(); self.refresh_dirty()
+        self.scan_outputs(); self.adopt_second(); self.fill_screens(); self.refresh_dirty()
 
     def choose_output(self, key, value):
         if self.loading or value is None: return
@@ -599,7 +707,7 @@ class App(Gtk.Application):
         background(['pkexec', HELPER, 'modes', drm, *saved], done, PASSWORD_WAIT)
 
     def after_custom(self, connector, trying):
-        self.fill_screens()
+        self.reload_screens()
         if not trying: return
         monitor = self.read_monitors().get(connector)
         width, height, hz = (int(v) for v in re.split('[x@]', trying))
@@ -613,8 +721,7 @@ class App(Gtk.Application):
     def change_mode(self, connector, mode_id):
         if not mode_id: return
         try:
-            before = displays.snapshot()
-            displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
+            before = host('try-modes', {connector: mode_id})
         except displays.ERRORS as error:
             self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
         self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
@@ -634,13 +741,12 @@ class App(Gtk.Application):
         answer = dialog.run(); dialog.destroy()
         if remaining[0] > 0: GLib.source_remove(timer)
         try:
-            if answer == Gtk.ResponseType.OK:
-                displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
-            else:
-                displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
+            keep = answer == Gtk.ResponseType.OK
+            host('finish-modes', before, keep)
+            self.tell(_('Display mode saved.') if keep else _('Previous mode restored.'))
         except displays.ERRORS as error:
             self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
-        GLib.timeout_add(800, lambda: self.fill_screens() or False)
+        GLib.timeout_add(800, lambda: self.reload_screens() or False)
 
     # ---------- profiles ----------
     def profiles_file(self): return self.directory / 'profiles.json'
@@ -693,7 +799,7 @@ class App(Gtk.Application):
             self.tell(_('Invalid or reserved profile name.')); return
         profile = {k: self.config[k] for k in PROFILE_KEYS}
         if self.profile_modes.get_active():
-            try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
+            try: profile['modes'] = {m['connector']: m['current']['id'] for m in host('displays') if m['current'] and m['configurable']}
             except displays.ERRORS: pass
         data = self.custom_profiles(); data[name] = profile
         control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
@@ -711,14 +817,11 @@ class App(Gtk.Application):
         modes = profile.get('modes') or {}
         if modes:
             try:
-                before = displays.snapshot()
-                for connector, mode_id in modes.items():
-                    displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
+                before = host('try-modes', modes)
                 self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
             except displays.ERRORS as error:
                 self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
         self.config = config; self.fill_screens(); self.apply()
-        self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
 
     # ---------- sessions ----------
     def sessions_page(self):
@@ -763,16 +866,16 @@ class App(Gtk.Application):
 
     def prepare_audio(self):
         try:
-            audio.ensure()
+            host('audio-start')
         except (OSError, RuntimeError) as error:
             self.tell(_('Audio unavailable: {}').format(error))
             return False
         return True
 
     def release_audio(self):
-        if audio.RUNTIME.exists():
+        if SANDBOX or audio.RUNTIME.exists():
             try:
-                audio.teardown()
+                host('audio-stop')
             except (OSError, RuntimeError) as error:
                 self.tell(_('Audio unavailable: {}').format(error))
 
@@ -797,10 +900,8 @@ class App(Gtk.Application):
         if not self.audio_enable.get_active():
             return
         try:
-            if self.applied['audio_device'] == audio.MONITOR:
-                audio.apply()
-            names = {audio.plain(name) for _ident, name, _sink in audio.apps()}
-            chosen = set(audio.selected())
+            names, selected = host('audio-list', self.applied['audio_device'] == audio.MONITOR)
+            names, chosen = set(names), set(selected)
             if not names and not chosen:
                 self.text(self.audio_list, _('No applications are playing audio.'), 'dim')
             for name in sorted(names | chosen):
@@ -814,7 +915,7 @@ class App(Gtk.Application):
 
     def toggle_app(self, widget, name):
         try:
-            audio.toggle(name, widget.get_active())
+            host('audio-toggle', name, widget.get_active())
         except (OSError, RuntimeError) as error:
             self.tell(_('Audio unavailable: {}').format(error))
             self.refresh_audio()
@@ -863,7 +964,7 @@ class App(Gtk.Application):
                      if (not wanted or wanted in l.lower()) and not (quiet and any(n in l for n in noisy))]
             self.journal_view.get_buffer().set_text('\n'.join(lines[-400:]) or _('No lines.'))
             adj = self.journal_scroll.get_vadjustment(); GLib.idle_add(lambda: adj.set_value(adj.get_upper()) or False)
-        background(['journalctl', '-u', UNIT, '-b', '-n', '1500', '-o', 'short', '--no-pager'], done, 10)
+        host_task('journal', done)
 
     # ---------- settings ----------
     def settings_page(self):
@@ -901,6 +1002,25 @@ class App(Gtk.Application):
         limit.connect('value-changed', lambda spin: self.change('max_guests', spin.get_value_as_int()))
         self.row(grid, 4, _('Maximum guests'), limit)
 
+        video_card = self.card(self.settings_box, _('Video hardware'))
+        encoder = Gtk.ComboBoxText()
+        encoder.append('auto', _('Automatic'))
+        encoder.append('nvenc', 'NVIDIA NVENC')
+        encoder.append('vaapi', 'VA-API')
+        encoder.set_active_id(self.config['encoder'])
+        encoder.connect('changed', lambda combo: self.change('encoder', combo.get_active_id()))
+        line = Gtk.Box(spacing=10)
+        video_card.pack_start(line, False, False, 0)
+        self.text(line, _('Encoder'))
+        line.pack_start(encoder, True, True, 0)
+        button = self.button(line, _('Test hardware'), lambda: self.test_hardware(button, report))
+        report = self.text(video_card, _('Test H.264 and H.265 with synthetic frames. NVDEC tests decoding only.'), 'dim')
+
+        account = self.card(self.settings_box, _('Parsec account'), _('The native sign-in helper sends credentials directly to Parsec.'))
+        line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
+        self.button(line, _('Sign in'), self.sign_in)
+        self.button(line, _('Open the Parsec client'), self.open_parsec)
+
         clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
         if displays.PLASMA:
             self.text(clip, _('Always on: the session service uses Plasma’s clipboard.'), 'ok')
@@ -909,6 +1029,10 @@ class App(Gtk.Application):
             switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
             line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
             clip.pack_start(line, False, False, 0)
+
+        if SANDBOX:
+            self.settings_box.show_all(); self.loading = False
+            return
 
         self.wifi_card = self.card(self.settings_box, _('Wi-Fi power saving'), _('Power saving can freeze the stream for a moment, again and again. Turning it off covers every Wi-Fi network on this PC and lasts after a restart. A laptop uses a little more battery.'))
         line = Gtk.Box(spacing=12); self.wifi_card.pack_start(line, False, False, 0)
@@ -924,11 +1048,6 @@ class App(Gtk.Application):
         self.update_state = Gtk.Label(xalign=0); line.pack_start(self.update_state, False, False, 0)
         self.show_update(self.update_text, self.update_busy)
 
-        account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
-        line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
-        self.button(line, _('Sign in'), self.sign_in)
-        self.button(line, _('Open the Parsec client'), self.open_parsec)
-
         rights = self.card(self.settings_box, _('Password-free actions'))
         if Path(HELPER).exists() and run(['pkcheck', '--action-id', 'org.openparsec.apply', '--process', str(os.getpid())], 4)[0] != 0:
             self.text(rights, _('Off: you are asked for your password when you change settings or the service.'), 'dim')
@@ -939,10 +1058,23 @@ class App(Gtk.Application):
         self.settings_box.show_all(); self.loading = False
 
     def sign_in(self):
-        login = ['sudo', 'open-parsec-login', '--install']
-        if self.on_demand and not self.online:
-            login.append('--no-start')
-        self.terminal(login)
+        def done(code, message):
+            self.tell(_('Signed in.') if code == 0 else _('Sign-in cancelled or failed.'))
+        host_task('login', done)
+
+    def test_hardware(self, button, report):
+        button.set_sensitive(False)
+        report.set_text(_('Testing hardware…'))
+        def done(code, results):
+            button.set_sensitive(True)
+            if code:
+                report.set_text(results)
+                return
+            report.set_text('\n'.join(f"{backend}  ·  {codec}  ·  " + (_('Unavailable') if error else 'OK')
+                                      for backend, codec, error in results))
+            report.set_tooltip_text('\n'.join(f'{backend} {codec}  {error.splitlines()[0]}'
+                                              for backend, codec, error in results if error))
+        host_task('hardware', done)
 
     def switch_language(self, code):
         if self.loading or not code or code == i18n.LANGUAGE: return
@@ -1009,16 +1141,21 @@ class App(Gtk.Application):
         background(['pkexec', str(system.HELPER), 'update', version], done, None)
 
     def clipboard_enabled(self):
-        return run(['systemctl', '--user', 'is-enabled', '--quiet', 'openparsec-clipboard.service'], 4)[0] == 0
+        try:
+            return host('clipboard')
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def toggle_clipboard(self, active):
         if self.loading: return
-        code, _out = run(['systemctl', '--user', 'enable' if active else 'disable', '--now', 'openparsec-clipboard.service'], 10)
-        self.tell(_('Clipboard updated.') if code == 0 else _('Could not change the clipboard.'))
+        host_task('clipboard', lambda code, _: self.tell(i18n._('Clipboard updated.') if not code
+                  else i18n._('Could not change the clipboard.')), active)
 
     def open_parsec(self):
-        if Path('/usr/bin/parsecd').exists(): subprocess.Popen(['/usr/bin/parsecd'])
-        else: self.tell(_('The official Parsec client is not installed.'))
+        try:
+            host('client')
+        except OSError:
+            self.tell(_('The official Parsec client is not installed.'))
 
     # ---------- live state ----------
     def render(self, online, state):
@@ -1053,6 +1190,7 @@ class App(Gtk.Application):
     # ---------- tray ----------
     def tray(self):
         self.indicator = None
+        if SANDBOX: return
         try:
             self.lib = ctypes.CDLL('libayatana-appindicator3.so.1')
         except OSError:
@@ -1088,5 +1226,5 @@ if __name__ == '__main__':
     GLib.set_prgname(APP_ID)
     GLib.set_application_name('Open Parsec')
     Gtk.Window.set_default_icon_name(APP_ID)
-    replace_old()
+    if not SANDBOX: replace_old()
     App().run([arg for arg in sys.argv if arg != '--background'])

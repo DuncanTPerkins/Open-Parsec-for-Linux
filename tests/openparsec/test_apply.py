@@ -62,7 +62,7 @@ class EdidTests(unittest.TestCase):
     def test_a_swapped_screen_is_read_again_unless_an_override_hides_it(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(helper, 'EDID_DIR', tmp):
             screen, override = Path(tmp) / 'edid', Path(tmp) / 'edid_override'
-            read = lambda: helper.base_edid('DP-3', tmp, tmp)[0]
+            read = lambda: helper.base_edid('DP-3', tmp, tmp)
             screen.write_bytes(b'A' * 128); override.write_bytes(b'')
             self.assertEqual(read(), b'A' * 128)
             override.write_bytes(b'X' * 256); screen.write_bytes(b'X' * 256)

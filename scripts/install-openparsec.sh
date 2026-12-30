@@ -34,6 +34,7 @@ install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
 install -d /usr/share/icons/hicolor/256x256/apps
 install -m 644 apps/control/assets/openparsec.png /usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png
+install -Dm644 -t /usr/share/dbus-1/services packaging/openparsec/io.github.DuncanTPerkins.OpenParsecHost.service
 install -m 644 packaging/openparsec/org.openparsec.Desktop.desktop /usr/share/applications/
 rm -f /usr/share/applications/open-parsec.desktop
 update-desktop-database /usr/share/applications || true
@@ -56,4 +57,4 @@ if [ ! -e /etc/openparsec/session.env ]; then
     printf 'KESSEL_SESSION=\n' > /etc/openparsec/session.env
 fi
 systemctl daemon-reload
-printf 'Installed. Hosting has not started. Sign in: sudo open-parsec-login --install\nThen, in the user terminal: systemctl --user daemon-reload && systemctl --user enable --now open-parsec-session.service\n'
+printf 'Installed. Hosting has not started. Sign in: open-parsec-login --gui\nThen, in the user terminal: systemctl --user daemon-reload && systemctl --user enable --now open-parsec-session.service\n'

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.DuncanTPerkins.OpenParsec</id>
+  <name>Open Parsec Panel</name>
+  <summary>Manage the Open Parsec Linux host</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT AND GPL-3.0-only</project_license>
+  <developer id="io.github.duncantperkins"><name>Open Parsec contributors</name></developer>
+  <description>
+    <p>Choose displays, adjust video quality, route application audio and manage connected guests on your Wayland desktop.</p>
+    <p>Requires the matching native Open Parsec host on this computer. The native service captures displays and sends input. The sandboxed panel cannot host on its own.</p>
+    <p>This independent project is unaffiliated with Parsec or Unity.</p>
+  </description>
+  <launchable type="desktop-id">io.github.DuncanTPerkins.OpenParsec.desktop</launchable>
+  <url type="homepage">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux</url>
+  <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.2.0-11" date="2026-12-30"/></releases>
+</component>

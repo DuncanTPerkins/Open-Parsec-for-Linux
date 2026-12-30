@@ -44,7 +44,10 @@ RuntimeDirectoryMode=0755
 
 # The signaling server and session are configuration rather than arguments.
 EnvironmentFile=/etc/openparsec/settings.env
-EnvironmentFile=/etc/openparsec/session.env
+# Keep the token out of /proc/*/environ and away from child processes.
+LoadCredential=session.env:/etc/openparsec/session.env
+LimitCORE=0
+UnsetEnvironment=MANGOHUD LIBVA_DRIVER_NAME
 
 # **Denied by default, then the classes it needs.** char-drm covers both the
 # display device and the render node; the input node is named because it is
