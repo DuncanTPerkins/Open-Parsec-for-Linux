@@ -17,6 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update
-      - run: sudo apt-get install -y python3-gi gir1.2-gtk-3.0
+      - name: Install desktop bindings and software graphics drivers
+        run: |
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 libpulse0 libopus0 \
+            libvulkan1 mesa-vulkan-drivers libegl1 libegl-mesa0 libgl1-mesa-dri libgbm1 libgles2
       - run: /usr/bin/python3 -m unittest discover -s tests/openparsec
       - run: cargo test --locked --release --workspace --lib --bins
