@@ -1,67 +1,62 @@
 # Open Parsec for Linux
 
-An experimental Linux host for Parsec clients, based on [Lowlat](https://github.com/nomi-san/lowlat). Includes a native GTK control panel inspired by [OpenParsec for iPadOS](https://github.com/hugeBlack/OpenParsec).
+Host a Linux desktop for Parsec clients using DRM/Vulkan capture, NVENC or VA-API encoding, and a GTK control panel for KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
 
-## New in 0.2.0
-
-Dual streaming targets DP-1 and HDMI-A-1 (HDMI-1 in GNOME). Set each stream’s FPS, bitrate and codec in the English or French GTK panel, or choose a single-screen profile. See [release notes and limitations](RELEASE-0.2.0.md) for AltGr, custom modes and upgrade guidance.
-
-## What it does
-
-- Capture the desktop through DRM/Vulkan and encode with hardware H.264 or HEVC.
-- Show the local host, live status and connected clients; disconnect sessions.
-- Configure host name, encoder, codec, frame rate, bitrate and display settings.
-- Keep a GNOME panel indicator available when the window closes.
-- Switch resolution through GNOME Mutter and remember DING desktop file positions.
-
-This version uses Parsec services and requires a Parsec account. Use the official client for outgoing connections, friends and other computers. PipeWire capture, AV1 and special DING icons are not supported.
+This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
 
 ## Install
 
-The guided installer targets **Ubuntu 24.04–26.x on x86_64**, with a graphical session and systemd. GPU drivers must already provide Vulkan and a supported hardware encoder. This is experimental: the installer accepts these Ubuntu versions, but that does not establish compatibility with every GPU or desktop combination.
-
-1. Download the [0.2.0 archive](https://github.com/cottarts/Open-Parsec-for-Linux/raw/main/open-parsec-0.2.0-linux-x86_64.tar.gz) and [SHA256SUMS](SHA256SUMS) into the same directory.
-2. Verify, extract and check the platform:
+Use an x86_64 Linux desktop with systemd, a Vulkan driver, a hardware H.264 or HEVC encoder and a recent stable Rust toolchain. Run these commands as the desktop user in a graphical session.
 
 ```sh
-sha256sum -c SHA256SUMS
-tar -xzf open-parsec-0.2.0-linux-x86_64.tar.gz
-cd open-parsec-0.2.0
+git clone https://github.com/DuncanTPerkins/Open-Parsec-for-Linux.git
+cd Open-Parsec-for-Linux
 ./install.sh --check
 ```
 
-3. The installer authorizes the active local installer account to apply settings, change display modes and control the host service without another password prompt through Polkit. Applying settings disconnects clients. From a terminal in your desktop session, run `./install.sh` as your normal user. It asks for sudo when needed, installs dependencies, guides Parsec sign-in and enables the host service and session interface. Binaries are included; a Rust compiler is not required for this archive.
+On Ubuntu 24–26, Fedora, Arch or an Arch derivative such as CachyOS, choose one startup mode.
 
-The checksum detects changes or download corruption; it is not an independent proof of publisher identity. The installer does not replace GPU drivers or enable desktop auto-login.
+| Command | Hosting behavior |
+| --- | --- |
+| `./install.sh` | Start the service at boot and the tray at desktop login. Quitting the panel leaves the service running. |
+| `./install.sh --on-demand` | Start hosting with **Start** in the panel. **Stop** and **Quit** stop hosting. Closing the window keeps the tray available. |
 
-See [installation and troubleshooting](docs/INSTALL.md) before installation, and [security guidance](SECURITY.md) before sharing logs.
+The source installer uses sudo for packages and system files, installs under `/opt/open-parsec`, and lets the active local installer account control the service through Polkit. Sign in from the terminal. Arch users can also build a [pacman package](arch/README.md). See [installation, upgrades and troubleshooting](docs/INSTALL.md).
 
-## Use and develop
+## Use the panel
 
-Closing the interface keeps its indicator active. Quitting the interface leaves the host service running. Use the launcher or the indicator's **Show Open Parsec** action to reopen the window.
+- **Screens** detects active displays, lets you select primary and secondary outputs and controls resolution, refresh rate, stream FPS, bitrate and codec. Use **Reload screens** after changing cables. Plasma uses KScreen and GNOME uses Mutter.
+- **Audio** can stream selected applications through a private PulseAudio or PipeWire mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
+- **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to connect automatically. Set the limit from 1 to 16.
+- **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
+- **Settings** includes theme, colour range, Wi-Fi power saving and clipboard options. The package updater looks for compatible Arch packages published by this fork.
 
-**This repository distributes an archive.** The application source, bundled binaries and upstream documentation are inside it; cloning this repository alone does not create an application source checkout. After extracting, run these commands from `open-parsec-0.2.0`:
+The host converts supported HDR desktop formats to SDR for streaming. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
+
+## Build and test
 
 ```sh
-python3 apps/control/desktop_app.py
+sh scripts/build-openparsec.sh release
+cargo test --locked --release --workspace
 python3 -m unittest discover -s tests/openparsec
-```
-
-For a panel-only launch, add `--background`. The optional local web panel starts with `./open-parsec web --port 47990` and requires its terminal PIN. Read the archive's `README.lowlat.md` and `docs/` for architecture and source-build details.
-
-Repository packaging checks, requiring only Python 3:
-
-```sh
-python3 scripts/verify_archive.py
 python3 -m unittest discover -s tests
 ```
 
-See [contributing](CONTRIBUTING.md) for safe reports and packaging changes.
+The desktop tests use system Python with PyGObject and GTK 3. For shader edits, run `bash scripts/build-shaders.sh` with glslang and SPIR-V tools and commit the generated shaders. The native panel starts with `python3 apps/control/desktop_app.py`. The optional local web panel starts with `./open-parsec web --port 47990` and uses the PIN displayed in the terminal.
 
-See [0.2.0 changes and validation](CHANGELOG.md) and [Linux client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
+## Source history
+
+| Source | Integrated work |
+| --- | --- |
+| [cottarts 0.2.0](https://github.com/cottarts/Open-Parsec-for-Linux/commit/f6d1ab2783205b5a1372e0d8d72d70405910c8f8) | Dual streams, profiles, GTK and GNOME integration |
+| [Imdabossou](https://github.com/Imdabossou/OpenParsec/commit/85a486156ff20510a37832a1e3fa8e1c954e23e7) | Plasma display and clipboard support, theme, HDR conversion, additional pixel formats, Arch packaging, update and Wi-Fi controls |
+| [JGaed](https://github.com/JGaed/Open-Parsec-for-Linux/commit/d4ef708648b2dbce837697cdaee9fa6d4dd12c61) | Per-app audio, guest capacity, input permissions, Fedora and on-demand hosting |
+| [KuraiKitsune](https://github.com/KuraiKitsune/Open-Parsec-for-Linux/commit/cb98875169fcc6edb199b3c66dd9297539635c92) | NVENC reference and buffer changes, rate control, diagnostic probes and Arch installer |
+
+The Tanju42 and btquan branch tips were already in the upstream history at integration time. See [Lowlat architecture](README.lowlat.md), [contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
 
 ## Licenses
 
-Host and Linux application code: [MIT](LICENSE), with [upstream attribution and pinned commit](UPSTREAM.md). The unchanged iPadOS OpenParsec logo has a separate [GPL-3.0 notice](docs/LOGO-NOTICE.md) and [license](docs/LICENSE.GPL-3.0). The GTK interface contains no Swift source.
+Host and Linux application code use the [MIT](LICENSE), with [upstream attribution and pinned commit](UPSTREAM.md). The unchanged iPadOS OpenParsec logo has a separate [GPL-3.0 notice](docs/LOGO-NOTICE.md) and [license](docs/LICENSE.GPL-3.0).
 
 This project is independent of Parsec/Unity, Lowlat and the iPadOS client maintainers. Compatibility with Parsec services is not guaranteed.

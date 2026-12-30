@@ -1,21 +1,13 @@
-# Packaging notes
+# Arch package
 
-To install, see the [main README](../README.md#install).
+Build this checkout on Arch or CachyOS with base-devel installed. The PKGBUILD copies the local source into the makepkg build tree, regenerates the shaders and runs the panel tests. Run the following commands from the repository root.
 
-The PKGBUILD downloads the original project's 0.2.0 archive, deletes the binaries bundled in it, applies `arch.patch` and compiles the rest. Files go to `/usr/lib/open-parsec` instead of `/opt` and `/usr/local`.
+```sh
+cd arch
+makepkg -si
+open-parsec-setup
+```
 
-## What the patch changes
+Use `open-parsec-setup --on-demand` for manual hosting. Setup asks whether to enable password-free service controls for the active desktop user. Run `open-parsec-setup --undo` before `sudo pacman -R open-parsec` to remove the per-user integration.
 
-- Screens are detected and can be chosen, instead of assuming `DP-1` and `HDMI-A-1`.
-- Display modes work on Plasma through `kscreen-doctor`.
-- The panel shows Plasma's clipboard as ready.
-- Sign-in finds Konsole and other terminals, not only Debian's and GNOME's.
-- The window buttons show under the Breeze theme.
-- The GNOME clipboard service that the panel switches on is included.
-- The web panel works with the second screen's settings.
-- Custom modes read the monitor's EDID again after a swap.
-- The password prompt has English text.
-
-## Changing the patch
-
-Extract the archive, commit it to a scratch Git repository, apply `arch.patch`, edit, then write `git diff` back to `arch.patch` and run `updpkgsums`. New files need `git add -N` first to appear in the diff.
+The package owns files under `/usr/lib/open-parsec`. Remove an existing `/opt/open-parsec` installation using its [uninstaller](../docs/INSTALL.md#remove-the-application) before switching. To upgrade, rebuild from the updated checkout, then restart the active service and session helper. The panel updater uses packages named `open-parsec-VERSION-RELEASE-x86_64.pkg.tar.zst` with a matching `vVERSION-RELEASE` tag and asset digest from this fork.
