@@ -79,6 +79,10 @@ AppPage {
                 property int fps: second ? applied.fps2 : applied.fps
                 Caption { heading: true; text: (stream.second ? t("Second screen") : t("Main screen")) + "  ·  " + stream.modelData.connector }
                 Caption { text: (dashboard.portal ? "" : stream.modelData.name + "   ·   ") + stream.modelData.mode; muted: true }
+                FrameTransport {
+                    objectName: "dashboardTransport" + stream.modelData.number
+                    screenData: stream.modelData
+                }
                 Divider {}
                 Caption {
                     visible: !dashboard.portal || live.guests.length > 0

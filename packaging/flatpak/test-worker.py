@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             channel.settimeout(10)
             state = host_channel.receive(channel)['state']
             assert state['capture_backend'] == 'portal' and not state['guests'], state
+            assert state['frame_transport'] is None, state
         assert worker.token not in worker.request('journal')
         process.stdin.close()
         assert process.wait(timeout=5) == 0

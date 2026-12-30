@@ -275,6 +275,12 @@ FRENCH = {
     'Not streamed': 'Non diffusé', 'Streaming off': 'Diffusion désactivée',
     'Target: {}  ·  {} Mbit/s max.  ·  {}': 'Cible : {}  ·  {} Mbit/s max.  ·  {}',
     'Live performance': 'Performances en direct',
+    'DMA-BUF active': 'DMA-BUF actif',
+    'DMA-BUF off · System memory': 'DMA-BUF désactivé · Mémoire système',
+    'DMA-BUF available · Idle': 'DMA-BUF disponible · En attente',
+    'System memory · Idle': 'Mémoire système · En attente',
+    'Checking DMA-BUF…': 'Vérification de DMA-BUF…',
+    'DMA-BUF status unavailable': 'État de DMA-BUF indisponible',
     'Refreshed every 2 seconds while the window is open.': 'Mis à jour toutes les 2 secondes pendant que la fenêtre est ouverte.',
     'Off: you are asked for your password when you change settings or the service.':
         'Désactivé : votre mot de passe est demandé pour changer les réglages ou le service.',

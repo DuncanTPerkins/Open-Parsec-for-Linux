@@ -111,6 +111,7 @@ class PortalTests(unittest.TestCase):
         with tempfile.TemporaryFile() as file:
             layout = portal_media.DMA_LAYOUT.pack(b'XR24', 0, 0, 7680)
             original.last = portal_media.DmaFrame(object(), file.fileno(), layout)
+            self.assertEqual(portal.status()['screens'][0]['source_memory'], 'dma-buf')
             original.pull.side_effect = [original.last, None, portal_media.UnsupportedBuffer()]
             with socket.socket(socket.AF_UNIX) as peer:
                 peer.settimeout(2)
@@ -135,6 +136,7 @@ class PortalTests(unittest.TestCase):
                     self.assertEqual(share.video.configure.call_args.args[1], 7)
                     self.assertEqual(share.video.configure.call_args.kwargs['formats'], ())
                     original.close.assert_called_once()
+                    self.assertEqual(portal.status()['screens'][0]['source_memory'], 'system-memory')
         self.assertTrue(share.finished.wait(2))
 
     def test_unsupported_layout_retries_only_the_same_portal_node(self):

@@ -321,8 +321,8 @@ def test_panel():
     other.setProperty('currentIndex', 1)
     other.activated.emit(1)
     QTest.qWait(25)
-    screens = [dict(label='Ultrawide', width=3440, height=1440, fps=144),
-               dict(label='Portrait', width=1080, height=1920, fps=60)]
+    screens = [dict(label='Ultrawide', width=3440, height=1440, fps=144, source_memory='dma-buf'),
+               dict(label='Portrait', width=1080, height=1920, fps=60, source_memory='system-memory')]
     responses['portal-status'] = responses['portal-select'] = dict(active=True, input=True, audio=False, remembered=True,
                                      clipboard=True, width=3440, height=1440, fps=144, screens=screens)
     click('access-confirmMonitors')
@@ -335,6 +335,27 @@ def test_panel():
     assert panel.page == 'home' and control('dashboardAccess').isVisible()
     assert not control('permissionWarning').isVisible(), panel.issues
     assert len(panel.status['portalScreens']) == 2
+    previous = panel.state
+    idle = dict(capture_backend='portal', signaling='online', guests=[])
+    panel.render(True, idle)
+    QTest.qWait(60)
+    assert control('dashboardTransport0').isVisible()
+    assert control('dashboardTransport0').property('text') == 'DMA-BUF available · Idle'
+    assert control('dashboardTransport1').property('text') == 'System memory · Idle'
+    active = dict(idle, guests=[guest], width=3440, height=1440, fps=144, codec='hevc',
+                  secondary=dict(frame_transport='system-memory', width=1080, height=1920, fps=60, codec='h264'))
+    for fields, expected in [({}, 'DMA-BUF status unavailable'),
+                             (dict(frame_transport=None), 'Checking DMA-BUF…'),
+                             (dict(frame_transport='dma-buf'), 'DMA-BUF active'),
+                             (dict(frame_transport='system-memory'), 'DMA-BUF off · System memory')]:
+        panel.render(True, dict(active, **fields))
+        QTest.qWait(50)
+        assert control('dashboardTransport0').property('text') == expected
+        assert control('dashboardTransport1').property('text') == 'DMA-BUF off · System memory'
+    panel.render(True, idle)
+    QTest.qWait(50)
+    assert control('dashboardTransport0').property('text') == 'DMA-BUF available · Idle'
+    panel.render(True, previous)
     click('dashboardAccess')
     QTest.qWait(150)
     assert control('access-forgetShare').isVisible()
@@ -349,6 +370,12 @@ def test_panel():
     QTest.qWait(170)
     click('nav-screens')
     assert not control('portalMode').isVisible()
+    panel.render(True, dict(active, frame_transport='dma-buf'))
+    QTest.qWait(50)
+    assert control('screenTransport0').isVisible()
+    assert control('screenTransport0').property('text') == 'DMA-BUF active'
+    assert control('screenTransport1').property('text') == 'DMA-BUF off · System memory'
+    panel.render(True, previous)
     responses['portal-status'] = dict(responses['portal-select'], input=False, clipboard=False)
     panel.portal_result(responses['portal-status'])
     assert control('permissionWarning').isVisible() and '!' in win.title()

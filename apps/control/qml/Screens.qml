@@ -82,6 +82,10 @@ AppPage {
                 text: editor.screenData.mode || ""
                 muted: true
             }
+            FrameTransport {
+                objectName: "screenTransport" + editor.screenData.number
+                screenData: editor.screenData
+            }
             Caption {
                 visible: editor.screenData.configurable; muted: true; compact: true
                 text: t("Applied right away on this PC, with 15 s to confirm. ★ = recommended mode.")

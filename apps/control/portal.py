@@ -496,7 +496,8 @@ def status():
                                for key, (node, _) in current.choices.items()]
         if active and current.selected:
             info['screens'] = [dict(label=current.labels[node], width=video.width, height=video.height,
-                                    fps=float(video.fps))
+                                    fps=float(video.fps),
+                                    source_memory='dma-buf' if isinstance(video.last, DmaFrame) else 'system-memory')
                                for node, video in zip(current.selected, (current.video, current.other))]
     return info
 

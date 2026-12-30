@@ -695,6 +695,7 @@ class Panel(QObject):
             if entry.get('fps'):
                 mode += f"  ·  {entry['fps']:.2f}".rstrip('0').rstrip('.') + ' FPS'
             screens.append(dict(number=i, connector=entry['label'], name=_('Shared screen'),
+                                sourceMemory=entry.get('source_memory', ''),
                                 mode=mode + '  ·  SDR', configurable=False, choices=[], customs=[], modes=[]))
         self.update(choices=result.get('choices', []), portalScreens=screens,
                     sharing=bool(result['active']), remoteInput=bool(result['input']),
