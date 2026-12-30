@@ -12,23 +12,28 @@ LANGUAGES = {'en': 'English', 'fr': 'Français'}
 FILE = Path(GLib.get_user_config_dir()) / 'openparsec' / 'ui.json'
 
 
-def load_language():
+def saved(key):
+    """One of the panel's own choices, kept apart from the host's settings."""
     try:
-        value = json.loads(FILE.read_text()).get('language', 'en')
-        return value if value in LANGUAGES else 'en'
+        return json.loads(FILE.read_text()).get(key)
     except (OSError, ValueError, AttributeError):
-        return 'en'
+        return None
 
 
-def save_language(value):
+def save(key, value):
     try:
         data = json.loads(FILE.read_text())
         data = data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         data = {}
-    data['language'] = value
+    data[key] = value
     FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     FILE.write_text(json.dumps(data, indent=2) + '\n')
+
+
+def load_language():
+    value = saved('language')
+    return value if value in LANGUAGES else 'en'
 
 
 LANGUAGE = load_language()
@@ -64,6 +69,12 @@ FRENCH = {
     'Target: {}  ·  {} Mbit/s max.  ·  {}': 'Cible : {}  ·  {} Mbit/s max.  ·  {}',
     'Live performance': 'Performances en direct',
     'Refreshed every 2 seconds while the window is open.': 'Mis à jour toutes les 2 secondes pendant que la fenêtre est ouverte.',
+    'Off: you are asked for your password when you change settings or the service.':
+        'Désactivé : votre mot de passe est demandé pour changer les réglages ou le service.',
+    'Service not changed: {}': 'Service inchangé : {}',
+    'Screen': 'Écran', 'Automatic': 'Automatique',
+    'Always on: the session service uses Plasma’s clipboard.':
+        'Toujours actif : le service de session utilise le presse-papiers de Plasma.',
     'NVENC load': 'Charge NVENC', 'Encoding': 'Encodage', 'Network latency': 'Latence réseau',
     'Encoder latency': 'Latence encodeur', 'Encoded streams': 'Flux encodés',
     'Sent: {}': 'Débit envoyé : {}',
@@ -91,6 +102,16 @@ FRENCH = {
     'Stream FPS': 'FPS du flux',
     'Above {} Hz the stream stays capped at {} FPS.': 'Au-delà de {} Hz, le flux reste plafonné à {} FPS.',
     'Max bitrate (Mbit/s)': 'Débit maximal (Mbit/s)',
+    'Suggested: 10 over the internet, 20 for desktop work, 50 for games, 100 on a cable. Any value works.':
+        'Conseillé : 10 par Internet, 20 pour la bureautique, 50 pour les jeux, 100 par câble. Toute valeur est possible.',
+    'Very high: the stream can stutter, freeze or become unusable, even on a fast network. Lower it if that happens.':
+        'Très élevé : le flux peut saccader, se figer ou devenir inutilisable, même sur un réseau rapide. Baissez-le dans ce cas.',
+    'Full colour range': 'Plage de couleurs complète',
+    'Colours': 'Couleurs',
+    'Follow the system': 'Suivre le système',
+    'Open Parsec purple': 'Violet Open Parsec',
+    'Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.':
+        'À essayer si le noir paraît gris dans l’application Parsec. Si les zones sombres perdent leurs détails, désactivez-la.',
     'Codec': 'Codec',
     'H.264  (most compatible)': 'H.264  (le plus compatible)',
     'HEVC / H.265  (better picture at the same bitrate)': 'HEVC / H.265  (meilleure image à débit égal)',
@@ -111,8 +132,8 @@ FRENCH = {
     'Updating the screen’s modes…': 'Mise à jour des modes de l’écran…',
     'The screen refused: {}': 'L’écran a refusé : {}',
     'Mode {} added.': 'Mode {} ajouté.',
-    'Mode {} was added but GNOME does not list it: the screen or the link refused it.':
-        'Mode {} ajouté, mais GNOME ne le propose pas : l’écran ou la liaison l’a refusé.',
+    'Mode {} was added but the desktop does not list it: the screen or the link refused it.':
+        'Mode {} ajouté, mais le bureau ne le propose pas : l’écran ou la liaison l’a refusé.',
     'At most 6 custom resolutions per screen.': 'Au plus 6 résolutions personnalisées par écran.',
     'Mode refused: {}': 'Mode refusé : {}',
     'Keep this display mode?': 'Garder ce mode d’affichage ?',
@@ -162,6 +183,27 @@ FRENCH = {
         'Inactif : chaque action ouvre un terminal pour ton mot de passe. Une installation unique règle ça.',
     'Install (once)': 'Installer (une seule fois)',
     'Language': 'Langue', 'The window restarts in the chosen language.': 'La fenêtre redémarre dans la langue choisie.',
+    # Wi-Fi power saving
+    'Wi-Fi power saving detected': 'Économie d’énergie du Wi-Fi détectée', 'Wi-Fi power saving': 'Économie d’énergie du Wi-Fi',
+    'It can freeze the stream for a moment, again and again.': 'Elle peut figer le flux un instant, à répétition.',
+    'Turn off Wi-Fi power saving': 'Désactiver l’économie d’énergie du Wi-Fi',
+    'Power saving can freeze the stream for a moment, again and again. Turning it off covers every Wi-Fi network on this PC and lasts after a restart. A laptop uses a little more battery.':
+        'L’économie d’énergie peut figer le flux un instant, à répétition. La désactivation vaut pour tous les réseaux Wi-Fi de ce PC et reste après un redémarrage. Un portable consomme un peu plus de batterie.',
+    'Keep Wi-Fi power saving off': 'Garder l’économie d’énergie désactivée',
+    'Power saving is on': 'Économie d’énergie activée', 'Power saving is off': 'Économie d’énergie désactivée', 'Not on Wi-Fi': 'Pas en Wi-Fi',
+    'Wi-Fi power saving not changed: {}': 'Économie d’énergie du Wi-Fi non modifiée : {}',
+    'Wi-Fi power saving is on again.': 'L’économie d’énergie du Wi-Fi est réactivée.',
+    'Wi-Fi power saving is off, now and after a restart.': 'L’économie d’énergie du Wi-Fi est désactivée, maintenant et après un redémarrage.',
+    # updates
+    'Updates': 'Mises à jour',
+    'From this project’s GitHub releases, test versions included. Installing one asks for your password and disconnects the current session.':
+        'Depuis les versions GitHub de ce projet, versions de test comprises. L’installation demande ton mot de passe et déconnecte la session en cours.',
+    'Check for updates': 'Rechercher une mise à jour', 'Install {}': 'Installer {}', 'Install': 'Installer', 'Installed: {}': 'Installée : {}',
+    'Only for the Arch package.': 'Seulement pour le paquet Arch.', 'Checking…': 'Recherche…', 'up to date': 'à jour',
+    'Could not check: {}': 'Recherche impossible : {}', 'Install Open Parsec {}?': 'Installer Open Parsec {} ?',
+    'The service restarts and anyone connected is disconnected. If you are connected through Parsec yourself, reconnect after a moment.':
+        'Le service redémarre et toute personne connectée est déconnectée. Si tu es toi-même connecté via Parsec, reconnecte-toi après un instant.',
+    'Not updated: {}': 'Mise à jour non effectuée : {}', 'Downloading and installing…': 'Téléchargement et installation…',
     # tray
     'Show Open Parsec': 'Afficher Open Parsec', 'Quit': 'Quitter',
     'Start the service': 'Démarrer le service', 'Stop the service': 'Arrêter le service',

@@ -31,6 +31,12 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(c.load(directory)['encoder'], 'vaapi')
             self.assertIn('--encoder vaapi', (directory / 'settings.env').read_text())
             self.assertIn('--name RenamedHost', (directory / 'settings.env').read_text())
+    def test_second_output_is_configurable_and_checked(self):
+        env=c.environment(c.DEFAULT|{'output2':'HDMI-A-3','dual':True})
+        self.assertIn('LOWLAT_SECOND_OUTPUT=HDMI-A-3\n',env)
+        self.assertIn('LOWLAT_SECOND_OUTPUT=\n',c.environment(c.DEFAULT|{'output2':'HDMI-A-3'}))
+        for bad in ('DP-1\nX=1','../DP-1',3):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):c.checked({'output2':bad})
     def test_auto_does_not_force_nvenc(self):
         self.assertEqual(c.DEFAULT['encoder'], 'auto')
         self.assertNotIn('--encoder', c.environment(c.DEFAULT))

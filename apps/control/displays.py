@@ -1,10 +1,54 @@
-"""GNOME display modes through Mutter's DisplayConfig, in the user's session."""
+"""Display modes of the user's session: Mutter's DisplayConfig here, Plasma in displays_kde."""
+import os
+from pathlib import Path
+
 from gi.repository import Gio, GLib
 
 FACE = 'org.gnome.Mutter.DisplayConfig'
 PATH = '/org/gnome/Mutter/DisplayConfig'
 SIGNATURE = '(uua(iiduba(ssa{sv}))a{sv})'
 TEMPORARY, PERSISTENT = 1, 2
+ERRORS = (GLib.Error, ValueError, OSError, StopIteration)
+PLASMA = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+
+
+def connected(root='/sys/class/drm'):
+    """Lit connectors as the host names them: [('card1', 'DP-1'), ...]."""
+    found = []
+    for path in sorted(Path(root).glob('card[0-9]*-*')):
+        try:
+            lit = (path / 'status').read_text().strip() == 'connected' and (path / 'enabled').read_text().strip() == 'enabled'
+        except OSError:
+            continue
+        if lit:
+            found.append(tuple(path.name.split('-', 1)))
+    return found
+
+
+def session_name(connector):
+    """Mutter calls the kernel's HDMI-A-1 HDMI-1; Plasma keeps its name."""
+    return connector if PLASMA else connector.replace('HDMI-A-', 'HDMI-', 1)
+
+
+def main_screen(found):
+    """The monitor the host takes as main: the one chosen in Plasma, else the top left."""
+    chosen = next((m['connector'] for m in found if m.get('primary')), None)
+    if chosen:
+        return chosen
+    left, top = min((m['x'] for m in found), default=0), min((m['y'] for m in found), default=0)
+    return next((m['connector'] for m in found if (m['x'], m['y']) == (left, top)), None)
+
+
+def choose(config, lit, first):
+    """The (main, second) connectors for these settings; None where there is none.
+
+    `first` is the session's name for the screen the host picks by itself.
+    """
+    names = [name for _card, name in lit]
+    main = config['output'].split(':', 1)[-1] or next((n for n in names if session_name(n) == first), None)
+    main = main or (names[0] if names else None)
+    saved = config['output2'] if config['output2'] != main else ''
+    return main, saved or next((n for n in names if n != main), None)
 
 
 def call(method, value=None):
@@ -22,8 +66,9 @@ def current_config(state):
 
 
 def monitors():
-    """Each lit monitor: connector, display name and its modes, current first."""
+    """Each lit monitor: connector, display name, position and modes."""
     state = call('GetCurrentState')
+    places = {spec[0]: logical[:2] for logical in state[2] for spec in logical[5]}
     found = []
     for spec, modes, props in state[1]:
         listed = []
@@ -33,8 +78,12 @@ def monitors():
                            'current': bool(extra.get('is-current', False)),
                            'preferred': bool(extra.get('is-preferred', False))})
         current = next((m for m in listed if m['current']), None)
+        if spec[0] not in places:
+            continue
+        x, y = places[spec[0]]
         found.append({'connector': spec[0], 'name': props.get('display-name', spec[0]),
-                      'vendor': spec[1], 'product': spec[2], 'modes': listed, 'current': current})
+                      'vendor': spec[1], 'product': spec[2], 'modes': listed, 'current': current,
+                      'x': x, 'y': y})
     return found
 
 
@@ -72,3 +121,7 @@ def with_mode(connector, mode_id):
             c[0] += delta
     logical[5][0][1] = mode_id
     return config
+
+
+if PLASMA:
+    from displays_kde import apply, monitors, snapshot, with_mode  # noqa: F401,E402

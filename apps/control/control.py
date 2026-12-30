@@ -16,7 +16,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
            "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
-           "bitrate2": 15, "dual": True, "codec2": "h264"}
+           "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
+# Mbit/s. The top is where the encoders' own numbers would soon run out, far past any network.
+BITRATE = (1, 2000)
 ROOT = Path(__file__).resolve().parents[2]
 
 def checked(value):
@@ -28,17 +30,19 @@ def checked(value):
     for key in ("fps", "fps2"):
         if type(config[key]) is not int or not (config[key] == 0 or 15 <= config[key] <= 240):
             raise ValueError(f"{key}: 0 (native) or an integer between 15 and 240")
-    for key, lo, hi in (("bitrate", 2, 100), ("bitrate2", 2, 100), ("owner_uid", 0, 4294967295)):
+    for key, lo, hi in (("bitrate", *BITRATE), ("bitrate2", *BITRATE), ("owner_uid", 0, 4294967295)):
         if type(config[key]) is not int or not lo <= config[key] <= hi:
             raise ValueError(f"{key}: integer between {lo} and {hi}")
     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
         raise ValueError("Invalid codec/encoder")
-    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool:
-        raise ValueError("allow_guests/dual: boolean required")
+    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool or type(config["full_range"]) is not bool:
+        raise ValueError("allow_guests/dual/full_range: boolean required")
     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
         raise ValueError("Name: 1–60 letters, digits, spaces, dots or hyphens")
     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
         raise ValueError("Display: empty or a DRM connector such as card0:DP-1")
+    if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
+        raise ValueError("Second display: empty or a connector such as HDMI-A-1")
     return config
 
 def load(directory):
@@ -70,10 +74,11 @@ def environment(config):
             f"OPEN_PARSEC_OWNER_UID={config['owner_uid']}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
-            f"LOWLAT_SECOND_OUTPUT={'HDMI-A-1' if config['dual'] else ''}\n"
+            f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
+            f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
             f"PULSE_SERVER=unix:/run/user/{config['owner_uid']}/pulse/native\n"
             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
 
