@@ -160,7 +160,8 @@ jobs:
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/native"
           install -Dm755 -t bin "$RUNNER_TEMP/native/usr/lib/open-parsec/bin/"*
           sudo apt-get update
-          sudo apt-get install -y flatpak appstream desktop-file-utils
+          # Flatpak validates the scalable launcher icons with the host's SVG loader.
+          sudo apt-get install -y flatpak appstream desktop-file-utils librsvg2-common
           desktop-file-validate packaging/flatpak/*.desktop
           appstreamcli validate --no-net packaging/flatpak/*.xml
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
