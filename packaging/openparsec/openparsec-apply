@@ -112,7 +112,8 @@ def read_settings(uid):
 def checked(data, uid):
     default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
                "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
-               "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
+               "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
+               "max_guests": 1, "audio_device": ""}
     if not isinstance(data, dict) or set(data) - set(default):
         fail("unknown fields")
     config = default | data
@@ -122,6 +123,10 @@ def checked(data, uid):
     for key in ("bitrate", "bitrate2"):
         if type(config[key]) is not int or not 1 <= config[key] <= 2000:
             fail(f"{key} out of range")
+    if type(config["max_guests"]) is not int or not 1 <= config["max_guests"] <= 16:
+        fail("invalid guest limit")
+    if not isinstance(config["audio_device"], str) or not re.fullmatch(r"(?:[A-Za-z0-9_@][A-Za-z0-9_.:@-]{0,254})?", config["audio_device"]):
+        fail("invalid audio device")
     if config["owner_uid"] != uid:
         fail("owner differs from caller")
     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
@@ -139,12 +144,14 @@ def checked(data, uid):
 
 def environment(config):
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
-            "--bitrate", str(config["bitrate"]), "--max-guests", "1", "--quality", "latency",
+            "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency",
             "--no-host-mute"]
     if config["encoder"] != "auto":
         args += ["--encoder", config["encoder"]]
     if config["output"]:
         args += ["--output", config["output"]]
+    if config["audio_device"]:
+        args += ["--audio-device", config["audio_device"]]
     if config["allow_guests"]:
         args += ["--allow-guests"]
     uid = config["owner_uid"]
@@ -256,7 +263,7 @@ def systemctl(verb):
 
 
 def main():
-    verbs = ("apply", "restart", "start", "stop")
+    verbs = ("apply", "apply-if-running", "restart", "start", "stop")
     if len(sys.argv) >= 3 and sys.argv[1] == "modes":
         caller()
         custom_modes(sys.argv[2], sys.argv[3:])
@@ -264,9 +271,9 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1] not in verbs:
         fail("usage: openparsec-apply " + "|".join(verbs) + " | modes SCREEN [WxH@HZ ...]")
     uid = caller()
-    if sys.argv[1] == "apply":
+    if sys.argv[1] in ("apply", "apply-if-running"):
         write(environment(checked(read_settings(uid), uid)))
-        systemctl("restart")
+        systemctl("try-restart" if sys.argv[1] == "apply-if-running" else "restart")
     systemctl(sys.argv[1])
 
 

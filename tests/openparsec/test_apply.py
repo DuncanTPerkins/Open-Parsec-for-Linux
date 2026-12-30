@@ -1,14 +1,61 @@
 import importlib.machinery
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/control'))
+import control
+
 HELPER = str(Path(__file__).resolve().parents[2] / 'packaging/openparsec/openparsec-apply')
 loader = importlib.machinery.SourceFileLoader('openparsec_apply', HELPER)
 helper = importlib.util.module_from_spec(importlib.util.spec_from_loader('openparsec_apply', loader))
 loader.exec_module(helper)
+
+
+class CombinedSettingsTests(unittest.TestCase):
+    def test_panel_and_service_agree_on_audio_and_dual_display_settings(self):
+        config = control.checked({'max_guests': 4, 'audio_device': 'openparsec_mix.monitor',
+                                  'dual': True, 'output': 'card1:HDMI-A-1', 'output2': 'DP-3',
+                                  'full_range': True, 'bitrate': 150, 'fps': 0})
+        actual = helper.environment(helper.checked(config, config['owner_uid']))
+        self.assertEqual(control.environment(config).splitlines()[1:], actual.splitlines()[1:])
+        self.assertIn('--max-guests 4', actual)
+        self.assertIn('--audio-device openparsec_mix.monitor', actual)
+        self.assertIn('LOWLAT_SECOND_OUTPUT=DP-3', actual)
+        self.assertNotIn('--allow-guests', actual)
+
+    def test_settings_from_old_panels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'settings.json').write_text('{"second_output":"DP-3","dual":true}')
+            loaded = control.load(directory)
+            self.assertEqual(loaded['output2'], 'DP-3')
+            self.assertEqual(loaded['max_guests'], 1)
+            self.assertEqual(loaded['audio_device'], '')
+            self.assertEqual(helper.checked(loaded, loaded['owner_uid']), loaded)
+
+    def test_reject_invalid_guest_limits_and_audio_devices(self):
+        for settings in ({'max_guests': True}, {'max_guests': 0}, {'max_guests': 17},
+                         {'audio_device': '--allow-guests'}, {'audio_device': 'sink\nX=1'}):
+            with self.subTest(settings=settings):
+                with self.assertRaises(ValueError):
+                    control.checked(settings)
+                with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                    helper.checked(settings, 1000)
+
+    def test_on_demand_apply_cannot_start_a_stopped_service(self):
+        with mock.patch.object(helper, 'caller', return_value=1000), \
+                mock.patch.object(helper, 'read_settings', return_value={}), \
+                mock.patch.object(helper, 'write') as write, \
+                mock.patch.object(helper, 'systemctl', side_effect=SystemExit) as service, \
+                mock.patch.object(sys, 'argv', [HELPER, 'apply-if-running']):
+            with self.assertRaises(SystemExit):
+                helper.main()
+            write.assert_called_once()
+            service.assert_called_once_with('try-restart')
 
 
 class EdidTests(unittest.TestCase):

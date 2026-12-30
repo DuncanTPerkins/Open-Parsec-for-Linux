@@ -5,7 +5,7 @@ set -euo pipefail
 
 lib=/usr/lib/open-parsec
 rule=/etc/polkit-1/rules.d/49-openparsec.rules
-usage='Usage: open-parsec-setup [--undo]'
+usage='Usage: open-parsec-setup [--on-demand | --undo]'
 
 die() { echo "open-parsec-setup: $*" >&2; exit 2; }
 
@@ -22,7 +22,7 @@ case "${1:-}" in
     sudo rm -f "$rule"
     echo 'Hosting is off. Sign-in and settings are still in /etc/openparsec and ~/.config/openparsec.'
     exit ;;
-  '') ;;
+  ''|--on-demand) ;;
   *) die "$usage" ;;
 esac
 
@@ -33,8 +33,8 @@ esac
 ! systemctl is-active --quiet lowlatd.service || die 'stop lowlatd.service first; both hosts cannot run together'
 
 cat <<TEXT
-This sets up hosting for $user: the system service (runs as root, starts at
-boot), the session helper, and the panel at login. You sign in to Parsec here.
+This sets up hosting for $user with the system service and desktop panel.
+You sign in to Parsec here.
 
 TEXT
 read -rp 'Also let the panel change settings and restart the service without a password? [y/N] ' answer
@@ -71,12 +71,16 @@ fi
   echo 'Remote keyboard and mouse will not work until you reboot: uinput could not be loaded.' >&2
 
 systemctl --user daemon-reload
-systemctl --user enable open-parsec-session.service
-systemctl --user restart open-parsec-session.service
-python3 "$lib/setup-desktop.py"
-
-echo
-echo 'Parsec sign-in (your password goes only to Parsec):'
-sudo open-parsec-login --install
-sudo systemctl enable --now open-parsecd.service
+if [[ ${1:-} == --on-demand ]]; then
+  sudo systemctl disable --now open-parsecd.service
+  systemctl --user disable --now open-parsec-session.service
+  python3 "$lib/setup-desktop.py" --on-demand
+  sudo open-parsec-login --install --no-start
+else
+  systemctl --user enable open-parsec-session.service
+  systemctl --user restart open-parsec-session.service
+  python3 "$lib/setup-desktop.py"
+  sudo open-parsec-login --install
+  sudo systemctl enable --now open-parsecd.service
+fi
 echo 'Done. Open Parsec is in your application menu.'

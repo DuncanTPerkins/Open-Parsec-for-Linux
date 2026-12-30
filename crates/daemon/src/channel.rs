@@ -374,6 +374,34 @@ pub(crate) fn is_kick(body: &[u8]) -> Option<u32> {
         .and_then(|guest| u32::try_from(guest).ok())
 }
 
+/// A tray's request to change what one guest may drive.
+pub(crate) struct Permissions {
+    pub guest: u32,
+    pub keyboard: bool,
+    pub pointer: bool,
+    pub gamepad: bool,
+}
+
+/// Read a permissions request.
+///
+/// **Every flag is named, not merged with what the guest has now.** A reader
+/// that filled a missing flag from the current state would make an omitted key
+/// mean "leave it", which is the opposite of how a switch is clicked.
+pub(crate) fn is_permissions(body: &[u8]) -> Option<Permissions> {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let change = value.get("permissions")?;
+    let guest = change
+        .get("guest")?
+        .as_u64()
+        .and_then(|guest| u32::try_from(guest).ok())?;
+    Some(Permissions {
+        guest,
+        keyboard: change.get("keyboard")?.as_bool()?,
+        pointer: change.get("pointer")?.as_bool()?,
+        gamepad: change.get("gamepad")?.as_bool()?,
+    })
+}
+
 /// A tray's request to change the stream, in the shape a guest's own
 /// request has, so the two are answered by one rule.
 pub(crate) fn config(config: &serde_json::Value) -> Vec<u8> {
@@ -424,13 +452,17 @@ fn accept(listener: &UnixListener) {
 }
 
 /// One connection, from its first frame to the end of it.
-fn serve(mut stream: UnixStream) {
-    let Some(greeting) = greet(&mut stream) else {
-        return;
-    };
+fn serve(stream: UnixStream) {
     let owner = std::env::var("OPEN_PARSEC_OWNER_UID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
+    serve_for_owner(stream, owner);
+}
+
+fn serve_for_owner(mut stream: UnixStream, owner: Option<u32>) {
+    let Some(greeting) = greet(&mut stream) else {
+        return;
+    };
     if !crate::policy::local_allowed(greeting.peer.uid, owner) {
         lowlat_common::log_warn!(
             "Open Parsec: local channel refused uid={}",
@@ -1503,7 +1535,8 @@ mod tests {
         let _ = take_said();
 
         let (near, mut far) = pair();
-        let served = std::thread::spawn(move || serve(near));
+        let owner = peer_of(&near).expect("tray credentials").uid;
+        let served = std::thread::spawn(move || serve_for_owner(near, Some(owner)));
         write_frame(&mut far, &hello(Role::Tray, Can::default())).expect("hello");
         write_frame(&mut far, &kick(3)).expect("a kick");
         let wanted = serde_json::json!({ "video": [{ "encoderMaxBitrate": 20 }] });
@@ -1527,7 +1560,8 @@ mod tests {
 
         // And the other way round: a helper's frame is not an action.
         let (near, mut far) = pair();
-        let served = std::thread::spawn(move || serve(near));
+        let owner = peer_of(&near).expect("tray credentials").uid;
+        let served = std::thread::spawn(move || serve_for_owner(near, Some(owner)));
         write_frame(&mut far, &hello(Role::Helper, Can::default())).expect("hello");
         write_frame(&mut far, &kick(3)).expect("a kick from the wrong role");
         drop(far);
@@ -1541,5 +1575,22 @@ mod tests {
         let (mut a, mut b) = pair();
         write_frame(&mut a, b"{not json").expect("written");
         assert!(greet(&mut b).is_none());
+    }
+
+    #[test]
+    fn a_permissions_request_is_read() {
+        let body = br#"{"permissions":{"guest":3,"keyboard":false,"pointer":true,"gamepad":true}}"#;
+        let change = is_permissions(body).expect("a request");
+        assert_eq!(change.guest, 3);
+        assert!(!change.keyboard);
+        assert!(change.pointer);
+        assert!(change.gamepad);
+    }
+
+    #[test]
+    fn a_partial_permissions_request_is_refused() {
+        // A missing flag must not silently inherit the current state.
+        assert!(is_permissions(br#"{"permissions":{"guest":3,"keyboard":true}}"#).is_none());
+        assert!(is_permissions(br#"{"kick":3}"#).is_none());
     }
 }

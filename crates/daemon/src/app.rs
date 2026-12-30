@@ -395,6 +395,27 @@ pub(crate) fn on_action(
             lowlat_common::log_info!("lowlatd: {by} asked to kick guest {guest}, who is not here");
         }
     }
+    if let Some(change) = crate::channel::is_permissions(body) {
+        let permissions = lowlat::inject::Permissions {
+            keyboard: change.keyboard,
+            pointer: change.pointer,
+            gamepad: change.gamepad,
+        };
+        if seam.set_permissions(change.guest, permissions) {
+            lowlat_common::log_info!(
+                "lowlatd: guest {} permissions changed keyboard={} pointer={} gamepad={}, asked by {by}",
+                change.guest,
+                u8::from(change.keyboard),
+                u8::from(change.pointer),
+                u8::from(change.gamepad)
+            );
+        } else {
+            lowlat_common::log_info!(
+                "lowlatd: {by} asked to change guest {} permissions, refused",
+                change.guest
+            );
+        }
+    }
     // **The same reader a guest's request goes to**, so what a tray may change
     // and what a guest may change are one rule rather than two that drift.
     if let Some(config) = crate::channel::is_config(body) {
@@ -467,6 +488,12 @@ pub(crate) fn state(
                 "owner": guest.owner,
                 "name": peers.get(&guest.attempt).map_or("", |peer| peer.name.as_str()),
                 "connected": established.contains(&guest.attempt),
+                // What the guest may drive now, so a tray can show and change it.
+                "perms": {
+                    "gamepad": guest.permissions.gamepad,
+                    "keyboard": guest.permissions.keyboard,
+                    "mouse": guest.permissions.pointer,
+                },
             })
         })
         .collect();

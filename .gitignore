@@ -137,3 +137,8 @@ desktop-layouts.json
 # Local repository publication artifacts
 *.tar.gz
 *.sha256
+
+# Local makepkg build tree and output
+/arch/src/
+/arch/pkg/
+/arch/*.pkg.tar.*

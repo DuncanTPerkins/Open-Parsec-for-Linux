@@ -11,8 +11,13 @@ if systemctl is-active --quiet lowlatd.service; then
 fi
 username=$(id -nu "$owner")
 case "$username" in ''|*[!a-zA-Z0-9_.-]*) echo "Unsupported local username" >&2; exit 2;; esac
-install -d /usr/local/libexec /usr/share/polkit-1/actions /etc/polkit-1/rules.d
+if [ -x /usr/lib/open-parsec/openparsec-apply ]; then
+    echo 'Use pacman to update the existing Arch package.' >&2
+    exit 2
+fi
+install -d /usr/local/bin /usr/local/libexec /usr/share/polkit-1/actions /etc/polkit-1/rules.d
 install -m 755 packaging/openparsec/openparsec-apply /usr/local/libexec/openparsec-apply
+install -m 755 packaging/openparsec/openparsec-system /usr/local/libexec/openparsec-system
 install -m 644 packaging/openparsec/org.openparsec.apply.policy /usr/share/polkit-1/actions/
 rule=$(mktemp)
 trap 'rm -f "$rule"' EXIT
@@ -24,7 +29,7 @@ for binary in open-parsecd open-parsec-probe; do
     mv "/opt/open-parsec/bin/$binary.new" "/opt/open-parsec/bin/$binary"
 done
 install -m 755 open-parsec /opt/open-parsec/
-install -m 644 apps/control/displays.py apps/control/i18n.py apps/control/clipboard_gnome.py apps/control/gnome_mode.py apps/control/desktop_icons.py apps/control/desktop_app.py apps/control/host_channel.py apps/control/control.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
+install -m 644 apps/control/*.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
 install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
 install -d /usr/share/icons/hicolor/256x256/apps
@@ -36,7 +41,7 @@ if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -f /u
 ln -sf /opt/open-parsec/open-parsec /usr/local/bin/open-parsec
 install -m 755 scripts/open-parsec-login.py /usr/local/bin/open-parsec-login
 install -m 644 packaging/openparsec/open-parsecd.service /etc/systemd/system/
-install -m 644 packaging/openparsec/open-parsec-session.service /etc/systemd/user/
+install -m 644 packaging/openparsec/open-parsec-session.service packaging/openparsec/openparsec-clipboard.service /etc/systemd/user/
 if [ ! -e /etc/openparsec/settings.env ]; then
     python3 - "$owner" <<'PY'
 import importlib.util,sys,os
