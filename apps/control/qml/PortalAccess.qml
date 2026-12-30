@@ -25,7 +25,7 @@ ColumnLayout {
     Caption {
         visible: access.requesting
         text: access.state.remembered && access.options.remember ?
-              t("The desktop may reuse your saved screens. Forget access to choose again.") :
+              t("Resume with your saved screens. To choose different screens, forget access first.") :
               access.state.features.includes("portal-multi") ? t("Choose one or two monitors in the desktop dialog.") :
               t("Choose one monitor in the desktop dialog.")
         muted: true
@@ -75,7 +75,7 @@ ColumnLayout {
               !access.options.input && access.state.features.includes("portal-clipboard") ?
               access.t("Clipboard sync requires keyboard and mouse access.") + " " : "") +
               (access.options.audio ? access.t("Audio includes all apps on the selected output.") + " " : "") +
-              (access.options.remember ? access.t("If allowed, sharing stays active between connections and resumes when hosting starts.") :
+              (access.options.remember ? access.t("Allow the desktop to remember this choice. Sharing resumes when hosting starts.") :
                access.t("Sharing ends on disconnect or after two minutes without a client."))
         compact: true; muted: true
     }
@@ -158,6 +158,7 @@ ColumnLayout {
             primary: !access.state.sharing
             enabled: access.state.sharing || access.requesting
             text: access.t(access.state.sharing ? "Stop sharing" :
+                           access.state.remembered && access.options.remember ? "Resume sharing" :
                            !panel.live.online ? "Start and share" : "Request access")
             onClicked: access.state.sharing ? panel.stopShare() : panel.requestAccess()
         }

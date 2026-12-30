@@ -115,6 +115,8 @@ class Share:
         self.other = self.other_fd = None
         self.restore = self.rotated = None
         self.repeat = False
+        self.interrupted = False
+        self.on_interrupted = None
         self.cancelled = threading.Event()
         self.ready = threading.Event()
         self.released = threading.Event()
@@ -138,6 +140,8 @@ class Share:
         # A desktop-side revocation also disarms restoration. A queued
         # callback from a previous session must not affect its replacement.
         with _lock:
+            if self.cancelled.is_set():
+                return
             self.cancel()
             if self.remember and _share is self:
                 portal_restore.forget()
@@ -178,6 +182,13 @@ class Share:
         finally:
             self.bus.signal_unsubscribe(signal)
 
+    def _consume_restore(self):
+        if self.restore:
+            with _lock:
+                if self.cancelled.is_set() or not portal_restore.take(self.restore):
+                    raise ValueError('Saved screen access changed. Check sharing permissions.')
+                self.restore = None
+
     def _authorize(self):
         interface = REMOTE if self.enable_input else CAST
         result = self._request(interface, 'CreateSession', '(a{sv})', (),
@@ -190,11 +201,11 @@ class Share:
             persist['persist_mode'] = GLib.Variant('u', 2)
             if self.restore:
                 persist['restore_token'] = GLib.Variant('s', self.restore)
-                self.restore = None
         options = dict(types=GLib.Variant('u', 1), multiple=GLib.Variant('b', True))
         if self.enable_input:
             # RemoteDesktop owns persistence for a combined session. XDP
             # rejects these options on SelectSources in that case.
+            self._consume_restore()
             self._request(REMOTE, 'SelectDevices', '(oa{sv})', (self.session,),
                           types=GLib.Variant('u', 3), **persist)
         else:
@@ -205,6 +216,8 @@ class Share:
         mode = cursor_mode(modes, self.enable_input)
         if mode:
             options['cursor_mode'] = GLib.Variant('u', mode)
+        if not self.enable_input:
+            self._consume_restore()
         self._request(CAST, 'SelectSources', '(oa{sv})', (self.session,), **options)
         if self.want_clipboard:
             portal_clipboard.request(self.bus, self.session)
@@ -228,11 +241,11 @@ class Share:
     def open(self):
         self.gst = _gst()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        # Session.Closed cannot arrive after a portal crash. Stop when the
-        # bus name changes owner as well, even if the last frame was static.
+        # A portal restart invalidates the live connection, not the user's
+        # saved consent. Only Session.Closed on a live share revokes it.
         self.owner_signal = self.bus.signal_subscribe(
             'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
-            '/org/freedesktop/DBus', DESKTOP, Gio.DBusSignalFlags.NONE, self.revoke)
+            '/org/freedesktop/DBus', DESKTOP, Gio.DBusSignalFlags.NONE, self.cancel)
         streams = self._authorize()
         keys = [_identity(props) for _, props in streams]
         self.labels = {node: _label(i, props) for i, (node, props) in enumerate(streams)}
@@ -248,6 +261,10 @@ class Share:
             with _lock:
                 if not self._valid():
                     raise ValueError('The desktop ended screen sharing.')
+                # Store the rotated token even if the panel closes during
+                # monitor selection. An empty selection always needs confirmation.
+                if self.repeat:
+                    portal_restore.save(self.rotated, self.enable_input, self.audio, self.want_clipboard, [])
                 self.choices = {_token(): item for item in streams}
                 self.timer = threading.Timer(IDLE_SECONDS, self.expire)
                 self.timer.daemon = True
@@ -313,6 +330,19 @@ class Share:
 
     def activate(self, streams):
         self.selected = [node for node, _ in streams]
+        # Start has already rotated the desktop token. Commit it before
+        # opening EIS, PipeWire or the clipboard, which can fail independently.
+        with _lock:
+            if not self._valid():
+                raise ValueError('The desktop ended screen sharing.')
+            if self.repeat:
+                outputs = [self.identities[node] for node in self.selected]
+                if not all(outputs):
+                    outputs = [] if len(self.identities) > 1 else None
+                portal_restore.save(self.rotated, self.enable_input, self.audio, self.want_clipboard, outputs)
+            elif not self.remember:
+                portal_restore.forget()
+            self.rotated = None
         if self.enable_input:
             if len(streams) == 2:
                 a, b = (props for _, props in streams)
@@ -336,17 +366,6 @@ class Share:
         with _lock:
             if not self._valid():
                 raise ValueError('The desktop ended screen sharing.')
-            if self.remember:
-                if self.repeat:
-                    outputs = [self.identities[node] for node in self.selected]
-                    # An empty list requires fresh confirmation on restoration.
-                    if not all(outputs):
-                        outputs = [] if len(self.identities) > 1 else None
-                    portal_restore.save(self.rotated, self.enable_input, self.audio, self.want_clipboard, outputs)
-                self.rotated = None
-            else:
-                # An explicitly temporary share replaces an older startup grant.
-                portal_restore.forget()
             self.ready.set()
 
     def _valid(self):
@@ -527,13 +546,16 @@ class Share:
     def run(self):
         try:
             self._serve()
-            if not self.cancelled.is_set() and (self.bus.is_closed() or
-                    (self.input and self.input.status().startswith('error:'))):
-                self.revoke()
         except (OSError, ValueError, GLib.Error):
-            self.revoke()
+            # A failed capture ends this stream. It does not mean that the
+            # user withdrew the permission stored by the desktop.
+            pass
         finally:
+            with _lock:
+                self.interrupted = self.repeat and not self.cancelled.is_set()
             self.close()
+            if self.interrupted and self.on_interrupted:
+                self.on_interrupted()
 
     def close(self):
         self.cancel()
@@ -581,6 +603,12 @@ def status():
                 clipboard=active and bool(current.clipboard), remembered=portal_restore.remembered(),
                 width=current.video.width if active else 0, height=current.video.height if active else 0,
                 fps=float(current.video.fps) if active else 0)
+    if current and current.ready.is_set() and not active and info['remembered']:
+        if current.interrupted and current.released.is_set():
+            info['interrupted'] = True
+        elif current.interrupted or not current.cancelled.is_set():
+            # Wait for the old listener and EIS devices to close before resuming.
+            info['releasing'] = True
     if current and not current.cancelled.is_set():
         if current.mode_error:
             info['mode_error'] = current.mode_error
@@ -614,19 +642,24 @@ def choose(main, second=''):
         raise
 
 
-def start(enable_input=False, audio=False, remember=False, clipboard=False, fps=0, encoder='auto', fps2=60):
+def start(enable_input=False, audio=False, remember=False, clipboard=False, fps=0, encoder='auto', fps2=60,
+          *, on_interrupted=None):
     if any(type(flag) is not bool for flag in (enable_input, audio, remember, clipboard)):
         raise ValueError('Invalid sharing options.')
     if clipboard and not enable_input:
         raise ValueError('The clipboard requires a Remote Desktop input grant.')
-    return _start(Share(enable_input, audio, remember, clipboard, fps, encoder, fps2))
+    current = Share(enable_input, audio, remember, clipboard, fps, encoder, fps2)
+    current.on_interrupted = on_interrupted
+    return _start(current)
 
 
-def resume(fps=0, encoder='auto', fps2=60):
+def resume(fps=0, encoder='auto', fps2=60, *, on_interrupted=None):
     """One explicit startup attempt, without retries or a fresh-session fallback."""
     if not portal_restore.remembered():
         return status()
-    return _start(Share(False, remember=True, fps=fps, encoder=encoder, fps2=fps2), restore_only=True)
+    current = Share(False, remember=True, fps=fps, encoder=encoder, fps2=fps2)
+    current.on_interrupted = on_interrupted
+    return _start(current, restore_only=True)
 
 
 def _start(current, restore_only=False):
@@ -641,7 +674,7 @@ def _start(current, restore_only=False):
                 return status()
             raise ValueError('A desktop share is already in progress.')
         if current.remember:
-            saved = portal_restore.take()
+            saved = portal_restore.read()
             if restore_only and not saved:
                 return status()
             if saved:
@@ -651,6 +684,10 @@ def _start(current, restore_only=False):
                 if scope == (current.enable_input, current.audio, current.want_clipboard):
                     current.restore = saved['token']
                     current.saved_outputs = saved.get('outputs')
+                else:
+                    # An explicit change of permissions must never restore
+                    # the old, possibly broader, scope on the next launch.
+                    portal_restore.forget()
         _share = current
     try:
         features = capabilities()
@@ -671,8 +708,10 @@ def _start(current, restore_only=False):
 def _stop(forget_permission):
     with _lock:
         current = _share
-        if current and not current.released.is_set():
-            current.cancel()
+        if current:
+            current.interrupted = False
+            if not current.released.is_set():
+                current.cancel()
         if forget_permission:
             portal_restore.forget()
     if current and not current.released.is_set():

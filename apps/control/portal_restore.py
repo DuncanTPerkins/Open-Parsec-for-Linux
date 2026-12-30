@@ -25,8 +25,8 @@ def valid_token(token):
 
 def remembered():
     try:
-        return _safe(_path().lstat())
-    except OSError:
+        return read() is not None
+    except (OSError, ValueError):
         return False
 
 
@@ -34,8 +34,8 @@ def forget():
     _path().unlink(missing_ok=True)
 
 
-def take():
-    """Consume before prompting. A failed restore must not loop on next launch."""
+def read():
+    """Inspect the saved scope without consuming a single-use desktop token."""
     path = _path()
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -44,7 +44,6 @@ def take():
     with os.fdopen(fd, 'rb') as source:
         if not _safe(os.fstat(fd)):
             raise ValueError('Unsafe remembered permission. Forget it and share again.')
-        path.unlink()
         try:
             value = json.loads(source.read(LIMIT + 1))
         except (ValueError, UnicodeError):
@@ -58,6 +57,15 @@ def take():
                                 or not all(valid_token(key) for key in outputs)
                                 or len(set(outputs)) != len(outputs)):
         return None
+    return value
+
+
+def take(expected=None):
+    """Consume only the permission selected for this portal request."""
+    value = read()
+    if value is None or (expected is not None and expected != value['token']):
+        return None
+    _path().unlink()
     return value
 
 

@@ -77,7 +77,8 @@ def worker_command(config):
 
 
 class Host:
-    def __init__(self, directory):
+    def __init__(self, directory, on_interrupted=None):
+        self.on_interrupted = on_interrupted
         self.directory = directory / 'standard'
         self.runtime = Path(os.environ['XDG_RUNTIME_DIR']) / 'app' / APP / 'host'
         self.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -253,7 +254,8 @@ class Host:
             return portal.forget()
         if action in ('portal-start', 'portal-resume') and self.active():
             method = portal.start if action == 'portal-start' else portal.resume
-            return method(*args, fps=self.config['fps'], encoder=self.config['encoder'], fps2=self.config['fps2'])
+            return method(*args, fps=self.config['fps'], encoder=self.config['encoder'],
+                          fps2=self.config['fps2'], on_interrupted=self.on_interrupted)
         raise ValueError('Unavailable in Standard hosting.')
 def autostart(enable):
     """Request a desktop-managed login entry for this Flatpak only."""

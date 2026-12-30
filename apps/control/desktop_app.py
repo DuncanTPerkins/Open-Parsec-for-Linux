@@ -116,6 +116,7 @@ class Panel(QObject):
     focusRequested = Signal()
     finished = Signal(object, object, object)
     received = Signal(bool, dict)
+    shareInterrupted = Signal()
     quitRequested = Signal()
 
     def __init__(self, parent=None):
@@ -123,6 +124,8 @@ class Panel(QObject):
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         mode = i18n.saved('hosting_mode') if SANDBOX else 'enhanced'
         self.resume_pending = False
+        self.recovery_after = 0
+        self.last_share_size = None
         self.share_on_connect = None
         self.start_timeout = QTimer(self, singleShot=True, interval=15000)
         self.start_timeout.timeout.connect(self.finish_share_start)
@@ -132,7 +135,7 @@ class Panel(QObject):
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
                        closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
                        mode=mode or '', standard=mode == 'standard', installer={}, checking=False,
-                       background=i18n.saved('start_at_login') is True, remembered=False,
+                       background=i18n.saved('start_at_login') is True, remembered=False, restoring=False,
                        choices=[], portalScreens=[], requested=requested if isinstance(requested, dict) else {},
                        source='', sharedClipboard=False, waitingInstall=False, folder=False,
                        sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
@@ -168,6 +171,7 @@ class Panel(QObject):
         self.configChanged.connect(self.readinessChanged)
         self.finished.connect(self.complete, Qt.QueuedConnection)
         self.received.connect(self.render, Qt.QueuedConnection)
+        self.shareInterrupted.connect(self.refresh_portal, Qt.QueuedConnection)
         self.timer(2000, self.sample)
         self.timer(5000, self.watch)
         self.timer(3000, lambda: self.refresh_log() if self.visible and self.page == 'journal' and self.follow else None)
@@ -265,7 +269,7 @@ class Panel(QObject):
     @Property('QVariantMap', notify=uiChanged)
     def shareOptions(self):
         wizard = self.ui['sandbox'] and self.ui['step'] in ('start', 'verify')
-        choices = dict(input=wizard, audio=False, remember=wizard, clipboard=False)
+        choices = dict(input=wizard, audio=False, remember=wizard or self.ui['remembered'], clipboard=False)
         choices.update(self.ui['requested'])
         choices.update(self.share_draft)
         features = self.ui['features']
@@ -350,14 +354,17 @@ class Panel(QObject):
             import standard
             import resource
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            bridge.standard = standard.Host(self.directory)
+            bridge.standard = standard.Host(self.directory, self.shareInterrupted.emit)
         def ready(result):
             config, on_demand, plasma, api = result
             self.applied = dict(config)
             self.config = dict(config)
             displays.PLASMA = plasma
             displays.WLR = api['backends'].get('display') == 'wlr-randr'
-            self.update(available=True, loaded=True, onDemand=on_demand, plasma=plasma,
+            restoring = bool(self.ui['standard'] and self.ui['background'] and not self.ui['step']
+                             and bridge.standard.token and config.get('portal_capture')
+                             and 'portal-restore' in api['features'])
+            self.update(available=True, loaded=True, onDemand=on_demand, plasma=plasma, restoring=restoring,
                         hostVersion=api['version'], features=api['features'], backends=api['backends'],
                         api=f"{api['major']}.{api['minor']}")
             self.configChanged.emit()
@@ -365,7 +372,11 @@ class Panel(QObject):
             self.refresh_screens()
             self.channel = Channel(self.received.emit)
             self.resume_pending = bool(self.applied.get('portal_capture') and not self.ui['step'])
-            self.refresh_portal()
+            if restoring:
+                # Wait for worker telemetry before claiming access is missing.
+                QTimer.singleShot(15000, self.finish_restore_wait)
+            else:
+                self.refresh_portal()
             self.check_host()
             if self.applied['audio_device'] == audio.MONITOR and not on_demand:
                 self.job('mix', lambda: host('audio-start'), lambda _: self.refresh_audio())
@@ -616,8 +627,10 @@ class Panel(QObject):
                     self.update(busy=_('Starting host…'))
                     self.start_timeout.start()
                 return
+            self.recovery_after = 0
             self.resume_pending = verb != 'stop' and self.applied.get('portal_capture', False)
             if verb == 'stop':
+                self.update(restoring=False)
                 self.refresh_portal()
             elif self.online:
                 self.resume_share()
@@ -626,6 +639,7 @@ class Panel(QObject):
             self.check_host()
 
         def error(reason):
+            self.update(restoring=False)
             self.focusRequested.emit()
             self.tell(_('Service not changed: {}').format(reason))
         self.job('service', work, done, _('Starting host…') if share_request else _('Please wait…'), error)
@@ -675,15 +689,42 @@ class Panel(QObject):
         else:
             self.start_share(request)
 
+    def finish_restore_wait(self):
+        if self.ui['restoring'] and self.resume_pending:
+            self.update(restoring=False)
+            self.refresh_portal()
+
     def resume_share(self):
         if self.ui['busy'] or not self.resume_pending or not self.live['portal'] or self.live['policyMismatch']:
             return
         self.resume_pending = False
         if 'portal-restore' in self.ui['features'] and not self.ui['choices']:
+            self.update(restoring=True)
             self.job('resume', lambda: host('portal-resume'), self.portal_result,
-                     _('Checking saved sharing permission…'))
+                     _('Restoring screen access…'), self.share_error)
 
     def portal_result(self, result):
+        # Only recover from an interrupted live share. Do not retry a denial,
+        # a stopped share, an explicit revocation or a failed restore.
+        if result.get('releasing'):
+            self.update(restoring=True, sharing=False, portalScreens=[])
+            QTimer.singleShot(300, self.refresh_portal)
+            return
+        if result['active']:
+            size = result.get('width'), result.get('height')
+            if time.monotonic() >= self.recovery_after or (self.last_share_size and size != self.last_share_size):
+                self.recovery_after = 0
+            self.last_share_size = size
+        if (result.get('interrupted') and result.get('remembered') and self.online
+                and self.live['portal'] and not self.live['policyMismatch']
+                and 'portal-restore' in self.ui['features'] and not self.ui['busy']
+                and not self.recovery_after and not self.dirty):
+            # Re-arm after a stable share. Persistent failures never loop.
+            self.recovery_after = time.monotonic() + 10
+            self.resume_pending = True
+            self.update(sharing=False, portalScreens=[], remembered=True, restoring=True)
+            self.resume_share()
+            return
         source = ''
         if result.get('width') and result.get('height'):
             source = f"{result['width']} × {result['height']}"
@@ -699,7 +740,7 @@ class Panel(QObject):
                                 mode=mode + '  ·  SDR', configurable=False, choices=[], customs=[], modes=[]))
         if result.get('mode_error') and self.ui.get('message') != result['mode_error']:
             self.tell(result['mode_error'])
-        self.update(choices=result.get('choices', []), portalScreens=screens,
+        self.update(choices=result.get('choices', []), portalScreens=screens, restoring=False,
                     sharing=bool(result['active']), remoteInput=bool(result['input']),
                     sharedAudio=bool(result.get('audio')), sharedClipboard=bool(result.get('clipboard')),
                     source=source, remembered=bool(result.get('remembered')))
@@ -716,7 +757,7 @@ class Panel(QObject):
                      _('Checking monitor streams and input…'), self.share_error)
 
     def share_error(self, reason):
-        self.update(sharing=False, remoteInput=False, sharedAudio=False, sharedClipboard=False,
+        self.update(sharing=False, restoring=False, remoteInput=False, sharedAudio=False, sharedClipboard=False,
                     source='', choices=[], portalScreens=[], message=reason)
         self.refresh_portal()
 
@@ -727,6 +768,8 @@ class Panel(QObject):
 
 
     def refresh_portal(self):
+        if self.ui['restoring'] and self.resume_pending and not self.online:
+            return
         if 'portal-capture' in self.ui['features'] and self.active_jobs.isdisjoint(('share', 'resume', 'portal-check')):
             def result(value):
                 if not self.ui['busy'] and self.active_jobs.isdisjoint(('share', 'resume')):
@@ -745,6 +788,7 @@ class Panel(QObject):
             self.service('start', share_request=self.shareOptions)
 
     def start_share(self, request):
+        self.recovery_after = 0
         try:
             i18n.save('share_' + self.ui['mode'], request)
         except OSError as error:

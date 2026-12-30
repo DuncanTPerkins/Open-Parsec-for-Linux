@@ -392,6 +392,25 @@ def test_panel():
     responses['portal-status'] = dict(active=True, input=False)
     panel.portal_result(responses['portal-status'])
     assert not control('permissionWarning').isVisible(), panel.issues
+    recovered = dict(active=True, input=False, remembered=True, width=1920, height=1080)
+    panel.portal_result(recovered)
+    interrupted = dict(active=False, input=False, remembered=True, interrupted=True)
+    with patch.object(d, 'host', return_value=recovered) as reconnect:
+        panel.portal_result(interrupted)
+        assert panel.access['phase'] == 'restoring' and not panel.issues
+        wait_for_jobs()
+        assert panel.status['sharing'] and panel.status['remembered']
+        panel.portal_result(interrupted)
+        wait_for_jobs()
+        assert [c.args[0] for c in reconnect.call_args_list].count('portal-resume') == 1
+        assert not any(c.args[0] == 'portal-start' for c in reconnect.call_args_list)
+        panel.portal_result(dict(recovered, width=3440, height=1440))
+        panel.portal_result(dict(active=False, input=False, remembered=True, releasing=True))
+        assert panel.access['phase'] == 'restoring' and not panel.issues
+        panel.portal_result(interrupted)
+        wait_for_jobs()
+        assert panel.status['sharing']
+        assert [c.args[0] for c in reconnect.call_args_list].count('portal-resume') == 2
     print('Standard and Enhanced first-run wizard and ultrawide sharing controls passed.')
     test_access_startup()
 

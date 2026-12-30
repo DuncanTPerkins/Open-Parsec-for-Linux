@@ -467,6 +467,7 @@ class PortalTests(unittest.TestCase):
 
     def test_remote_grant_persistence_and_clipboard_belong_to_remote_desktop(self):
         share = portal.Share(True, remember=True, clipboard=True)
+        portal_restore.save('old', True, False, True)
         share.restore = 'old'
         share.bus = Mock()
         responses = [{'session_handle': '/s'}, {}, {}, dict(streams=[(1, {})], devices=3,
@@ -511,7 +512,7 @@ class PortalTests(unittest.TestCase):
         responses = [{'session_handle': '/s'}, {}, dict(streams=[(1, {})], restore_token='new')]
         def inspect_order(_):
             listener.assert_not_called()
-            self.assertFalse(self.permission.exists())
+            self.assertEqual(portal_restore.read()['token'], 'new')
         video.start.side_effect = inspect_order
         listener.return_value = (Mock(), None)
         with patch.object(portal, '_share', None), patch.object(portal, '_gst'), \
@@ -530,6 +531,51 @@ class PortalTests(unittest.TestCase):
             self.assertFalse(self.permission.exists())
             video.close.assert_called_once()
             self.assertEqual(bus.call_sync.call_args.args[3], 'Close')
+
+    def test_restore_preflight_preserves_token_until_the_desktop_request(self):
+        portal_restore.save('original', False, False, False)
+        self.multi([(41, {})])
+        with patch.object(portal, 'capabilities', return_value=[]), self.assertRaises(ValueError):
+            portal.resume()
+        self.assertEqual(portal_restore.read()['token'], 'original')
+        with patch.object(portal.Share, '_request', side_effect=ValueError('no session')), self.assertRaises(ValueError):
+            portal.resume()
+        self.assertEqual(portal_restore.read()['token'], 'original')
+        self.assertTrue(portal.resume()['active'])
+        self.assertEqual(portal_restore.read()['token'], 'rotated')
+
+    def test_capture_failure_keeps_rotation_and_preserves_exact_scope(self):
+        self.multi([(2, dict(id='main'))])
+        portal_restore.save('original', True, True, False, ['id=main'])
+        with patch.object(portal.Share, '_capture', side_effect=ValueError('mode change')), self.assertRaises(ValueError):
+            portal.resume()
+        self.assertEqual(portal_restore.read(), dict(token='rotated', input=True,
+                        audio=True, clipboard=False, outputs=['id=main']))
+        interrupted = threading.Event()
+        self.assertTrue(portal.resume(on_interrupted=interrupted.set)['active'])
+        old = portal._share
+        old.video.check.side_effect = ValueError('capture renegotiated')
+        self.assertTrue(interrupted.wait(2))
+        self.assertTrue(old.finished.is_set())
+        self.assertTrue(portal.status()['interrupted'])
+        self.assertTrue(portal.status()['remembered'])
+        self.assertTrue(portal.resume()['active'])
+        old.revoke()
+        self.assertTrue(portal.status()['remembered'])
+        portal.stop()
+        self.assertNotIn('interrupted', portal.status())
+        self.assertTrue(portal.resume()['active'])
+        portal._share.revoke()
+        self.assertFalse(portal.status()['remembered'])
+
+    def test_denied_restore_is_not_prompted_again(self):
+        self.multi([(2, {})])
+        portal_restore.save('old', False, False, False)
+        with patch.object(portal.Share, '_request', side_effect=[
+                {'session_handle': '/s'}, {}, ValueError('denied')]), self.assertRaises(ValueError):
+            portal.resume()
+        self.assertFalse(portal_restore.remembered())
+        self.assertFalse(portal.resume()['active'])
 
     def test_revoked_token_is_not_repeated_or_reused_for_a_different_scope(self):
         portal_restore.save('stale', True, False, True)

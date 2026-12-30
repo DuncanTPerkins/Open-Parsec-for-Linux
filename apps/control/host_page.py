@@ -69,6 +69,8 @@ def streaming_access(ui, live, config, dirty=False):
             issues.append(_('Check the uinput device for remote input.'))
         return state('direct', *issues)
 
+    if ui.get('restoring'):
+        return state('restoring')
     if ui['sharing']:
         request = ui['requested']
         if request.get('input') and not ui['remoteInput']:
@@ -90,4 +92,6 @@ def streaming_access(ui, live, config, dirty=False):
         return state('confirm', _('Confirm which monitors to share.'))
     if not live['online']:
         return state('request', _('Start hosting and choose screens.'))
+    if ui['remembered']:
+        return state('request', _('Resume screen sharing.'), *issues)
     return state('request', _('Grant screen sharing access.'), *issues)

@@ -7,7 +7,7 @@ AppPage {
     function stat(key, unit) { return live.stats[key] === undefined ? "—" : live.stats[key] + unit }
     readonly property bool portal: Boolean(panel.activeSettings.portal_capture)
     readonly property bool connected: live.guests.some(g => g.connected)
-    readonly property bool ready: live.online && panel.issues.length === 0
+    readonly property bool ready: live.online && !s.restoring && panel.issues.length === 0
     Surface {
         RowLayout {
             spacing: 16
@@ -42,16 +42,21 @@ AppPage {
             visible: dashboard.portal || live.policyMismatch
             spacing: 10
             Caption {
-                text: s.sharing ? win.sharedFeatures : win.phase === "request" ? t("No screens shared") :
+                text: s.restoring ? t("Restoring screen access…") : s.sharing ? win.sharedFeatures :
+                      win.phase === "request" && s.remembered ? t("Screen sharing paused") :
+                      win.phase === "request" ? t("No screens shared") :
                       panel.issues.join("\n")
                 muted: s.sharing
             }
             ActionButton {
                 objectName: "dashboardAccess"
+                visible: !s.restoring
                 primary: !s.sharing
-                text: t(s.sharing ? "Manage access" : win.phase === "confirm" ? "Confirm monitors" :
+                text: t(s.sharing ? "Manage access" : win.phase === "request" && s.remembered ? "Resume sharing" :
+                        win.phase === "confirm" ? "Confirm monitors" :
                         win.phase === "request" ? "Set up sharing" : "Check access")
-                onClicked: win.showAccess()
+                onClicked: win.phase === "request" && s.remembered && panel.shareOptions.remember ?
+                           panel.requestAccess() : win.showAccess()
             }
             ActionButton {
                 visible: s.sharing

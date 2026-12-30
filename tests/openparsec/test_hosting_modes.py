@@ -78,7 +78,8 @@ class StandardTests(unittest.TestCase):
         self.host.config = standard.settings(dict(encoder='software', fps=90, fps2=75))
         with patch.object(self.host, 'active', return_value=True), patch.object(standard.portal, 'start') as start:
             self.host.request('portal-start', True, False, True, True)
-            start.assert_called_once_with(True, False, True, True, encoder='software', fps=90, fps2=75)
+            start.assert_called_once_with(True, False, True, True, encoder='software', fps=90, fps2=75,
+                                          on_interrupted=None)
 
 
 class EnhancedTests(unittest.TestCase):

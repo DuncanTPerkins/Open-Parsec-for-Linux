@@ -44,6 +44,12 @@ class StreamingAccessTests(unittest.TestCase):
         self.ui['sharedClipboard'] = False
         self.assertEqual(len(self.access()['issues']), 1)
 
+    def test_restoring_access_does_not_warn_or_request_new_permissions(self):
+        self.ui.update(remembered=True, restoring=True)
+        self.assertEqual(self.access(), dict(phase='restoring', issues=[]))
+        self.ui.update(restoring=False)
+        self.assertEqual(self.access()['issues'], ['Resume screen sharing.'])
+
     def test_block_start_for_unavailable_or_inconsistent_configuration(self):
         self.assertEqual(self.access(dirty=True)['phase'], 'pending')
         self.live['policyMismatch'] = True
