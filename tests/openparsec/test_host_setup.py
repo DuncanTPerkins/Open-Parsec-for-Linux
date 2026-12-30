@@ -16,6 +16,45 @@ import host_page
 import host_setup as setup
 
 
+class StreamingAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = dict(loaded=True, available=True, step='', health={}, features=['portal-capture'],
+                       standard=True, requested=dict(input=True, audio=True, clipboard=True, remember=True),
+                       choices=[], sharing=False, background=True, remembered=False)
+        self.live = dict(online=True, policyMismatch=False, signaling='online')
+
+    def access(self, **options):
+        return host_page.streaming_access(self.ui, self.live, dict(portal_capture=True), **options)
+
+    def test_only_offer_the_current_permission_step(self):
+        self.live['online'] = False
+        self.ui['health']['signed_in'] = False
+        self.assertEqual(self.access()['phase'], 'login')
+        self.ui['health']['signed_in'] = True
+        self.assertEqual(self.access()['phase'], 'request')
+        self.live['online'] = True
+        self.assertEqual(len(self.access()['issues']), 1)
+        self.ui['choices'] = [dict(id='left'), dict(id='right')]
+        self.assertEqual(self.access()['phase'], 'confirm')
+        self.assertEqual(len(self.access()['issues']), 1)
+        self.ui.update(choices=[], sharing=True, remoteInput=True, sharedAudio=True, sharedClipboard=True)
+        self.assertEqual(len(self.access()['issues']), 1)
+        self.ui['remembered'] = True
+        self.assertEqual(self.access()['issues'], [])
+        self.ui['sharedClipboard'] = False
+        self.assertEqual(len(self.access()['issues']), 1)
+
+    def test_block_start_for_unavailable_or_inconsistent_configuration(self):
+        self.assertEqual(self.access(dirty=True)['phase'], 'pending')
+        self.live['policyMismatch'] = True
+        self.assertEqual(self.access()['phase'], 'restart')
+        self.live['policyMismatch'] = False
+        self.ui['health']['portal'] = False
+        self.assertEqual(self.access()['phase'], 'unavailable')
+        direct = host_page.streaming_access(self.ui, self.live, dict(portal_capture=False))
+        self.assertEqual(direct, dict(phase='direct', issues=[]))
+
+
 class BundleTests(unittest.TestCase):
     def test_only_explicit_operations_and_modes_reach_host(self):
         with patch.object(bridge, 'SANDBOX', True), patch.object(subprocess, 'run') as run:

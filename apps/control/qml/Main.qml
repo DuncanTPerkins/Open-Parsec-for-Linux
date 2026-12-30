@@ -33,16 +33,17 @@ ApplicationWindow {
     property var live: panel.live
     property var config: panel.settings
     property bool compact: width < 955
-    // The wizard, Screens and the access dialog edit the same pending request.
-    // Save it only when the user actually asks the desktop for access.
     readonly property bool inWizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
-    property var shareDraft: ({})
-    readonly property var shareOptions: Object.assign({input: inWizard, remember: inWizard, audio: false, clipboard: false},
-                                                      s.requested, shareDraft)
-    function setShareOption(key, value) {
-        let draft = Object.assign({}, shareDraft)
-        draft[key] = value
-        shareDraft = draft
+    readonly property string phase: panel.access.phase
+    readonly property bool portalStep: ["request","confirm","sharing"].includes(phase)
+    readonly property string sharedFeatures: [t(s.remoteInput ? "Keyboard and mouse" : "View only"),
+        s.sharedAudio ? t("Desktop audio") : "", s.sharedClipboard ? t("Clipboard") : ""].filter(Boolean).join("  ·  ")
+    // Keep the monitor order when the user moves between setup and the dialog.
+    property string mainKey: ""
+    property string secondKey: ""
+    function showAccess() {
+        panel.check_host()
+        readiness.open()
     }
     readonly property var routes: ["home","screens","profiles","sessions","audio","journal","host","settings"]
     readonly property var titles: ["Dashboard","Screens","Profiles","Sessions","Audio","Log","Host","Settings"]
@@ -129,10 +130,10 @@ ApplicationWindow {
                     Layout.leftMargin: compact ? 18 : 12
                     Layout.preferredHeight: 45
                     spacing: 10
-                    Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 5; color: live.online ? c.ok : c.dim }
+                    Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 5; color: !live.online ? c.dim : panel.issues.length ? c.warn : c.ok }
                     Caption {
                         visible: !win.compact
-                        text: live.online ? t("Online") : t("Offline")
+                        text: !live.online ? t("Offline") : panel.issues.length ? t("Host running") : t("Online")
                         compact: true
                     }
                 }
@@ -154,24 +155,25 @@ ApplicationWindow {
                 }
                 ToolButton {
                     objectName: "permissionWarning"
-                    visible: panel.issues.length > 0
-                    text: "!"
-                    font.bold: true
-                    font.pixelSize: 19
-                    implicitWidth: 34; implicitHeight: 34
-                    Accessible.name: win.t("Check streaming access") + ". " + panel.issues.join(" ")
+                    visible: s.available && panel.issues.length > 0
+                    text: win.t(win.phase === "confirm" ? "Confirm monitors" :
+                                win.phase === "request" ? "Screen access" : "Check access")
+                    icon.source: "icons/alert.svg"
+                    icon.color: c.warn; icon.width: 19; icon.height: 19
+                    display: win.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                    spacing: 7; leftPadding: 10; rightPadding: 10
+                    implicitHeight: 36
+                    palette.buttonText: c.text
+                    Accessible.name: text + ". " + panel.issues.join(" ")
                     ToolTip.visible: hovered || visualFocus
                     ToolTip.text: panel.issues.join("\n")
                     background: Rectangle {
-                        radius: 17
+                        radius: 7
                         color: parent.hovered ? c.hover : c.inset
-                        border.width: parent.visualFocus ? 3 : 2
-                        border.color: c.warn
+                        border.width: parent.visualFocus ? 2 : 1
+                        border.color: parent.visualFocus ? c.warn : c.line
                     }
-                    onClicked: {
-                        panel.check_host()
-                        readiness.open()
-                    }
+                    onClicked: win.showAccess()
                 }
                 ActionButton {
                     objectName: "hideToTray"
@@ -181,14 +183,14 @@ ApplicationWindow {
                     onClicked: panel.hideToTray()
                 }
                 ActionButton {
-                    visible: s.available
-                    enabled: !s.busy && live.online
+                    visible: s.available && live.online && !win.inWizard
+                    enabled: !s.busy
                     text: t("Restart")
                     onClicked: panel.service("restart")
                 }
                 ActionButton {
                     objectName: "serviceButton"
-                    visible: s.available; enabled: !s.busy
+                    visible: s.available && (!win.inWizard || live.online); enabled: !s.busy
                     text: live.online ? t("Stop") : t("Start")
                     primary: !live.online
                     onClicked: panel.service(live.online ? "stop" : "start")
@@ -225,7 +227,7 @@ ApplicationWindow {
             Divider { visible: footerRow.visible }
             RowLayout {
                 id: footerRow
-                visible: Boolean(s.busy || s.message || !s.loaded)
+                visible: !readiness.visible && Boolean(s.busy || s.message || !s.loaded)
                 Layout.fillWidth: true; Layout.margins: 12; Layout.leftMargin: 22
                 BusyIndicator { running: Boolean(s.busy || !s.loaded); visible: running; implicitWidth: 24; implicitHeight: 24 }
                 Caption {
@@ -259,73 +261,7 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
-        id: readiness
-        objectName: "accessDetails"
-        title: t("Streaming access")
-        modal: true; focus: true; anchors.centerIn: parent
-        width: Math.min(550, win.width - 50)
-        readonly property bool needsLogin: s.step === "login" ||
-            (!live.online && (s.health.signed_in === false || s.health.sealed === false))
-        readonly property bool canShare: Boolean(s.available && !needsLogin && panel.activeSettings.portal_capture &&
-            live.online && live.portal && !live.policyMismatch && !panel.dirty &&
-            s.features.includes("portal-capture") && s.health.portal !== false)
-        readonly property bool sharing: s.sharing
-        readonly property string progress: s.busy
-        property bool attempted: false
-        onProgressChanged: if (visible && progress) attempted = true
-        onCanShareChanged: if (canShare) attempted = false
-        onClosed: attempted = false
-        onSharingChanged: if (sharing && opened && !panel.issues.length) close()
-        contentItem: ColumnLayout {
-            spacing: 12
-            Caption {
-                visible: !readiness.canShare || s.sharing
-                text: panel.issues.length ? panel.issues.join("\n") : win.t("Ready to stream")
-            }
-            Caption {
-                objectName: "accessFeedback"
-                visible: Boolean(readiness.progress || (readiness.attempted && s.message))
-                text: readiness.progress || s.message
-                maximumLineCount: 4; elide: Text.ElideRight
-                color: readiness.progress ? c.text : c.warn
-            }
-            PortalAccess {
-                visible: readiness.canShare
-                enabled: !s.busy
-                dialog: true
-                onDismiss: readiness.close()
-            }
-            Caption {
-                visible: panel.dirty
-                text: win.t("Apply or discard your changes first.")
-            }
-            RowLayout {
-                visible: !readiness.canShare
-                Layout.alignment: Qt.AlignRight
-                ActionButton { text: win.t("Close"); onClicked: readiness.close() }
-                ActionButton {
-                    objectName: "accessPrerequisite"
-                    visible: s.available && !panel.dirty && (win.inWizard || !s.step) &&
-                             (readiness.needsLogin || !live.online)
-                    enabled: !s.busy
-                    text: win.t(readiness.needsLogin ? "Sign in" : "Start host")
-                    primary: true
-                    onClicked: {
-                        if (readiness.needsLogin) {
-                            readiness.close()
-                            panel.login(win.inWizard)
-                        } else panel.service("start")
-                    }
-                }
-                ActionButton {
-                    visible: win.routes[win.current] !== "host" && !panel.dirty
-                    text: win.t("Host setup")
-                    onClicked: { readiness.close(); win.navigate("host") }
-                }
-            }
-        }
-    }
+    AccessDialog { id: readiness }
     Dialog {
         id: mode
         objectName: "modeTrial"

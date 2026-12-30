@@ -44,6 +44,63 @@ def _(text):
 
 
 FRENCH = {
+    'Screen access': 'Accès aux écrans', 'Check access': 'Vérifier l’accès',
+    'Set up sharing': 'Configurer le partage', 'Manage access': 'Gérer l’accès',
+    'Streaming access': 'Accès à la diffusion', 'Screen sharing': 'Partage d’écran',
+    'Start and share': 'Démarrer et partager', 'Request access': 'Demander l’accès',
+    'Start hosting': 'Démarrer l’hébergement', 'Ready to stream': 'Prêt à diffuser',
+    'Host running': 'Hôte en marche', 'Host stopped': 'Hôte arrêté',
+    'No screens shared': 'Aucun écran partagé', 'Starting host…': 'Démarrage de l’hôte…',
+    'Start sharing': 'Partager', 'Confirm monitors': 'Confirmer les écrans',
+    'Keyboard and mouse': 'Clavier et souris', 'Forget access': 'Oublier l’accès',
+    'Sync clipboard text with owner': 'Synchroniser le texte avec le propriétaire',
+    'Remember sharing permissions': 'Mémoriser les autorisations de partage',
+    'Share up to two monitors after you sign in. No administrator access required.':
+        'Partagez jusqu’à deux écrans après connexion, sans droits d’administration.',
+    'Host at boot and change display modes. Requires a native package and administrator approval.':
+        'Hébergez dès le démarrage et changez de mode d’affichage. Un paquet natif et l’accord d’un administrateur sont requis.',
+    'Apply and start': 'Appliquer et démarrer',
+    'Apply the new capture settings before sharing.': 'Appliquez les réglages de capture avant le partage.',
+    'Review the system check before connecting.': 'Vérifiez le système avant de vous connecter.',
+    'Start the host to accept connections.': 'Démarrez l’hôte pour accepter les connexions.',
+    'Save your sign-in to enable automatic startup.': 'Enregistrez votre connexion pour activer le démarrage automatique.',
+    'Automatic sharing also needs a saved screen permission.':
+        'Le partage automatique nécessite aussi une autorisation d’écran mémorisée.',
+    'The desktop may reuse your saved screens. Forget access to choose again.':
+        'Le bureau peut réutiliser les écrans enregistrés. Oubliez l’accès pour les choisir à nouveau.',
+    'Choose one monitor in the desktop dialog.': 'Choisissez un écran dans la fenêtre du bureau.',
+    'Choose one or two monitors in the desktop dialog.': 'Choisissez un ou deux écrans dans la fenêtre du bureau.',
+    'Choose screens in the desktop dialog…': 'Choisissez les écrans dans la fenêtre du bureau…',
+    'Keyboard and mouse access is unavailable.': 'Le clavier et la souris ne sont pas disponibles.',
+    'Clipboard sync requires keyboard and mouse access.':
+        'La synchronisation du presse-papiers nécessite l’accès au clavier et à la souris.',
+    'Audio includes all apps on the selected output.': 'Le son inclut toutes les applications sur la sortie choisie.',
+    'If allowed, sharing stays active between connections and resumes when hosting starts.':
+        'Si le bureau l’autorise, le partage reste actif entre les connexions et reprend au démarrage de l’hôte.',
+    'Sharing ends on disconnect or after two minutes without a client.':
+        'Le partage prend fin à la déconnexion ou après deux minutes sans client.',
+    'Only selected monitors are shared. Only the owner can see the second screen.':
+        'Seuls les écrans sélectionnés sont partagés. Le second écran est réservé au propriétaire.',
+    'Stop sharing and remove the saved screen permission from Open Parsec?':
+        'Arrêter le partage et supprimer l’autorisation d’écran enregistrée dans Open Parsec ?',
+    'Stop sharing to change permissions.': 'Arrêtez le partage pour modifier les autorisations.',
+    'Sharing settings changed. Review access and try again.': 'Les réglages ont changé. Vérifiez l’accès et réessayez.',
+    'The host did not connect. Check the host and try again.': 'Échec de la connexion. Vérifiez l’hôte et réessayez.',
+    'Finish host setup.': 'Terminez la configuration de l’hôte.',
+    'Check the host installation.': 'Vérifiez l’installation de l’hôte.',
+    'Sign in to Parsec.': 'Connectez-vous à Parsec.', 'Start hosting.': 'Démarrez l’hébergement.',
+    'Start hosting and choose screens.': 'Démarrez l’hôte et choisissez les écrans.',
+    'Restart the host to apply capture and approval settings.':
+        'Redémarrez l’hôte pour appliquer les réglages de capture et d’approbation.',
+    'The screen sharing portal is unavailable.': 'Le portail de partage d’écran est indisponible.',
+    'Confirm which monitors to share.': 'Confirmez les écrans à partager.',
+    'Grant screen sharing access.': 'Autorisez le partage d’écran.',
+    'Grant keyboard and mouse access.': 'Autorisez le clavier et la souris.',
+    'Check desktop audio access.': 'Vérifiez l’accès au son du bureau.',
+    'Grant text clipboard access.': 'Autorisez le partage du texte du presse-papiers.',
+    'Sharing permission is temporary. The desktop may ask again.':
+        'Le partage est temporaire. Le bureau peut redemander votre autorisation.',
+    'Save your sign-in to host at login.': 'Enregistrez votre connexion pour héberger à l’ouverture de session.',
     'Standard': 'Standard', 'Enhanced': 'Avancé',
     'Host from this computer': 'Héberger depuis cet ordinateur',
     'Choose how Open Parsec can access your desktop. You can switch later from Host.':

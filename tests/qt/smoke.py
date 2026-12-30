@@ -254,7 +254,7 @@ def test_panel():
     assert control('accessPrerequisite').property('text') == 'Start host'
     click('accessPrerequisite')
     wait_for_jobs()
-    assert control('accessDetails').property('visible')
+    assert not control('accessDetails').property('visible')
     d.host.assert_any_call('service', 'start')
     assert panel.status['step'] == 'verify'
     panel.update(mode='standard', standard=True, requested={}, features=['portal-video', 'portal-capture',
@@ -262,13 +262,10 @@ def test_panel():
     responses['describe']['features'] = panel.status['features']
     panel.applied = panel.config = dict(d.control.DEFAULT, portal_capture=True, fps=0)
     panel.configChanged.emit()
-    panel.render(True, dict(capture_backend='portal', signaling='online'))
+    panel.render(False, {})
     QTest.qWait(60)
     assert panel.page == 'host' and control('permissionWarning').isVisible()
-    assert control('access-portalShare').isVisible()
-    assert not control('accessPrerequisite').isVisible()
-    QTest.keyClick(win, Qt.Key_Escape)
-    QTest.qWait(170)
+    assert control('wizard-portalShare').property('text') == 'Start and share'
     assert control('wizard-requestInput').property('checked')
     assert control('wizard-rememberShare').property('checked')
     control('wizard-shareClipboard').click()
@@ -277,9 +274,10 @@ def test_panel():
     QTest.qWait(150)
     assert control('accessDetails').property('visible')
     assert control('access-shareClipboard').property('checked')
-    assert control('access-portalShare').property('text') == 'Request access'
+    assert control('access-portalShare').property('text') == 'Start and share'
     click('access-requestInput')
-    assert not control('access-shareClipboard').isVisible()
+    assert not control('access-shareClipboard').isEnabled()
+    assert not control('access-shareClipboard').property('checked')
     assert not control('wizard-requestInput').property('checked')
     responses['portal-status'] = dict(active=False, input=False)
     def deny_access(key, *args):
@@ -289,12 +287,23 @@ def test_panel():
     with patch.object(d, 'host', side_effect=deny_access) as denied:
         click('access-portalShare')
         wait_for_jobs()
+        denied.assert_any_call('service', 'start')
+        assert panel.share_on_connect is not None and not control('access-portalShare').isEnabled()
+        assert 'portal-start' not in [c.args[0] for c in denied.call_args_list]
+        panel.render(True, dict(capture_backend='portal', signaling='online'))
+        panel.render(True, dict(capture_backend='portal', signaling='online'))
+        wait_for_jobs()
         denied.assert_any_call('portal-start', False, False, True, False)
+        assert [c.args[0] for c in denied.call_args_list if c.args[0].startswith('portal-')] == [
+            'portal-start', 'portal-status']
+    assert control('access-portalShare').property('text') == 'Request access'
     assert control('accessDetails').property('visible') and control('accessFeedback').isVisible()
     assert 'denied' in control('accessFeedback').property('text')
     assert panel.status['step'] == 'verify' and not panel.status['sharing']
     click('access-requestInput')
-    assert control('access-shareClipboard').isVisible()
+    assert control('access-shareClipboard').isEnabled()
+    assert not control('access-shareClipboard').property('checked')
+    click('access-shareClipboard')
     responses['portal-status'] = responses['portal-start'] = dict(active=False, input=False,
         choices=[dict(id='left', label='Portrait'), dict(id='wide', label='Ultrawide')])
     click('access-portalShare')
@@ -323,13 +332,27 @@ def test_panel():
     d.host.assert_any_call('portal-select', 'wide', 'left')
     assert panel.status['source'] == '3440 × 1440  ·  144 FPS'
     assert panel.status['step'] == '' and panel.status['sharedClipboard']
+    assert panel.page == 'home' and control('dashboardAccess').isVisible()
     assert not control('permissionWarning').isVisible(), panel.issues
     assert len(panel.status['portalScreens']) == 2
+    click('dashboardAccess')
+    QTest.qWait(150)
+    assert control('access-forgetShare').isVisible()
+    click('access-forgetShare')
+    QTest.qWait(160)
+    assert control('confirmation').property('visible')
+    click('cancelAction')
+    QTest.qWait(150)
+    assert control('accessDetails').property('visible') and panel.status['sharing']
+    assert 'portal-forget' not in [call.args[0] for call in d.host.call_args_list]
+    QTest.keyClick(win, Qt.Key_Escape)
+    QTest.qWait(170)
     click('nav-screens')
     assert not control('portalMode').isVisible()
     responses['portal-status'] = dict(responses['portal-select'], input=False, clipboard=False)
     panel.portal_result(responses['portal-status'])
     assert control('permissionWarning').isVisible() and '!' in win.title()
+    QTest.qWait(60)
     click('permissionWarning')
     assert control('accessDetails').property('visible')
     assert control('access-portalShare').property('text') == 'Stop sharing'
@@ -343,6 +366,33 @@ def test_panel():
     panel.portal_result(responses['portal-status'])
     assert not control('permissionWarning').isVisible(), panel.issues
     print('Standard and Enhanced first-run wizard and ultrawide sharing controls passed.')
+    test_access_startup()
+
+
+def test_access_startup():
+    # A failed startup must never trigger a late desktop prompt.
+    responses['portal-status'] = dict(active=False, input=False)
+    panel.portal_result(responses['portal-status'])
+    panel.render(False, {})
+    panel.update(requested=dict(input=True, clipboard=True, audio=True, remember=True))
+    wait_for_jobs()
+    with patch.object(d, 'host', side_effect=lambda key, *args: responses.get(key)) as calls:
+        panel.requestAccess()
+        wait_for_jobs()
+        assert panel.start_timeout.isActive()
+        panel.finish_share_start()
+        assert not panel.status['busy'] and 'did not connect' in panel.status['message']
+        panel.render(True, dict(capture_backend='portal', signaling='online'))
+        wait_for_jobs()
+        assert not panel.start_timeout.isActive()
+        assert not any(c.args[0] in ('portal-resume', 'portal-start') for c in calls.call_args_list)
+        panel.update(features=['portal-video', 'portal-capture'])
+        assert panel.shareOptions == dict(input=False, audio=True, clipboard=False, remember=False)
+        panel.update(features=[])
+        assert panel.access['phase'] == 'unavailable'
+        panel.requestAccess()
+        assert not panel.status['busy']
+    print('Timed-out startup, late connection and unsupported permissions passed.')
 
 
 def test_portal():

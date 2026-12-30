@@ -5,158 +5,161 @@ import QtQuick.Layouts
 ColumnLayout {
     id: access
     Layout.fillWidth: true
-    spacing: 10
+    spacing: 12
     property bool wizard: false
     property bool dialog: false
     signal dismiss()
     readonly property var state: panel.status
-    readonly property var session: panel.live
-    readonly property bool multi: state.features.includes("portal-multi")
-    readonly property bool picking: state.choices.length > 0
-    readonly property bool ready: !panel.dirty && session.portal && !session.policyMismatch
-    property string firstKey: ""
-    property string secondKey: ""
-    readonly property string main: state.choices.some(x => x.id === firstKey) ? firstKey :
-                                   (picking ? state.choices[0].id : "")
+    readonly property var options: panel.shareOptions
+    readonly property bool requesting: win.phase === "request"
+    readonly property bool picking: win.phase === "confirm"
+    readonly property bool hasInput: state.features.includes("portal-input")
+    readonly property bool canRemember: state.features.includes("portal-restore")
+    readonly property string main: state.choices.some(x => x.id === win.mainKey) ? win.mainKey :
+                                   (state.choices.length ? state.choices[0].id : "")
     readonly property var others: [{id:"", label:t("Do not share")}].concat(state.choices.filter(x => x.id !== main))
-    readonly property string second: others.some(x => x.id === secondKey) ? secondKey : ""
+    readonly property string second: others.some(x => x.id === win.secondKey) ? win.secondKey : ""
     function t(text) { return panel.trText(text) }
     function controlName(name) { return (dialog ? "access-" : wizard ? "wizard-" : "") + name }
 
     Caption {
-        visible: !access.picking && !access.state.sharing
-        text: access.dialog ? t("Choose the monitors to share in the desktop dialog.") :
-              !access.state.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
-              access.multi ? t("Choose monitors in the desktop dialog. If it allows several, confirm the main screen and an optional second screen here. Only the owner can view the second screen.") :
-              t("This host can share one monitor. Update the native host for multiple monitors.")
+        visible: access.requesting
+        text: access.state.remembered && access.options.remember ?
+              t("The desktop may reuse your saved screens. Forget access to choose again.") :
+              access.state.features.includes("portal-multi") ? t("Choose one or two monitors in the desktop dialog.") :
+              t("Choose one monitor in the desktop dialog.")
         muted: true
     }
     GridLayout {
-        visible: !access.picking && !access.state.sharing
-        columns: width < 570 ? 1 : 2
+        visible: access.requesting
+        columns: width < 585 ? 1 : 2
         Layout.fillWidth: true
-        columnSpacing: 20
+        columnSpacing: 20; rowSpacing: 4
         TickBox {
-            id: remoteInput
             objectName: access.controlName("requestInput")
-            visible: access.state.features.includes("portal-input")
-            checked: win.shareOptions.input
-            onToggled: win.setShareOption("input", checked)
-            text: access.t("Allow keyboard and mouse")
+            visible: access.hasInput
+            Layout.fillWidth: true
+            checked: access.options.input
+            onToggled: panel.setShareOption("input", checked)
+            text: access.t("Keyboard and mouse")
         }
         TickBox {
-            id: shareAudio
             objectName: access.controlName("shareAudio")
-            checked: win.shareOptions.audio
-            onToggled: win.setShareOption("audio", checked)
-            text: access.t("Include desktop audio")
+            Layout.fillWidth: true
+            checked: access.options.audio
+            onToggled: panel.setShareOption("audio", checked)
+            text: access.t("Desktop audio")
         }
         TickBox {
-            id: remember
+            objectName: access.controlName("shareClipboard")
+            visible: access.hasInput && access.state.features.includes("portal-clipboard")
+            enabled: access.options.input
+            Accessible.description: access.t("Clipboard sync requires keyboard and mouse access.")
+            Layout.fillWidth: true
+            checked: access.options.clipboard
+            onToggled: panel.setShareOption("clipboard", checked)
+            text: access.t("Sync clipboard text with owner")
+        }
+        TickBox {
             objectName: access.controlName("rememberShare")
-            visible: access.state.features.includes("portal-restore")
-            checked: win.shareOptions.remember
-            onToggled: win.setShareOption("remember", checked)
+            visible: access.canRemember
+            Layout.fillWidth: true
+            checked: access.options.remember
+            onToggled: panel.setShareOption("remember", checked)
             text: access.t("Remember sharing permissions")
         }
-        TickBox {
-            id: clip
-            objectName: access.controlName("shareClipboard")
-            visible: remoteInput.visible && remoteInput.checked && access.state.features.includes("portal-clipboard")
-            checked: win.shareOptions.clipboard
-            onToggled: win.setShareOption("clipboard", checked)
-            text: access.t("Sync text clipboard with owner")
-        }
     }
     Caption {
-        visible: shareAudio.visible && shareAudio.checked
-        text: access.t("Includes all applications routed to the configured audio source.")
+        visible: access.requesting
+        text: (!access.hasInput ? access.t("Keyboard and mouse access is unavailable.") + " " :
+              !access.options.input && access.state.features.includes("portal-clipboard") ?
+              access.t("Clipboard sync requires keyboard and mouse access.") + " " : "") +
+              (access.options.audio ? access.t("Audio includes all apps on the selected output.") + " " : "") +
+              (access.options.remember ? access.t("If allowed, sharing stays active between connections and resumes when hosting starts.") :
+               access.t("Sharing ends on disconnect or after two minutes without a client."))
         compact: true; muted: true
-    }
-    Caption {
-        visible: !access.picking && !access.state.sharing
-        text: remember.visible && remember.checked ?
-              access.t("If the desktop allows it, selected permissions stay active between connections and resume when hosting starts. Your desktop may ask again.") :
-              access.t("Temporary sharing ends after disconnecting or waiting two minutes for a client.")
-        compact: true; muted: true
-    }
-    Caption {
-        visible: !access.picking && !access.state.sharing && !remoteInput.visible
-        text: access.t("Keyboard and mouse access is unavailable. You can share in view-only mode.")
-        color: look.colors.warn
     }
     ColumnLayout {
         visible: access.picking
         Layout.fillWidth: true
-        Caption { heading: true; text: access.t("Confirm monitors") }
+        spacing: 12
         Caption {
-            text: access.t("Check the order before sharing. Sizes and coordinates are in desktop units. Unselected monitors stay private.")
-            muted: true; compact: true
+            text: access.t("Only selected monitors are shared. Only the owner can see the second screen.")
+            muted: true
         }
         GridLayout {
             columns: width < 440 ? 1 : 2
             Layout.fillWidth: true
+            columnSpacing: 16; rowSpacing: 10
             Label { text: access.t("Main screen") }
             Choice {
                 objectName: access.controlName("mainMonitor")
-                Layout.fillWidth: true
+                Accessible.name: access.t("Main screen")
+                Layout.fillWidth: true; Layout.minimumWidth: 0
                 model: access.state.choices
                 textRole: "label"
                 currentIndex: access.state.choices.findIndex(x => x.id === access.main)
                 onActivated: function(index) {
-                    access.firstKey = model[index].id
-                    if (access.secondKey === access.firstKey) access.secondKey = ""
+                    win.mainKey = model[index].id
+                    if (win.secondKey === win.mainKey) win.secondKey = ""
                 }
             }
             Label { visible: access.others.length > 1; text: access.t("Second screen") }
             Choice {
                 objectName: access.controlName("secondMonitor")
+                Accessible.name: access.t("Second screen")
                 visible: access.others.length > 1
-                Layout.fillWidth: true
+                Layout.fillWidth: true; Layout.minimumWidth: 0
                 model: access.others
                 textRole: "label"
                 currentIndex: access.others.findIndex(x => x.id === access.second)
-                onActivated: function(index) { access.secondKey = model[index].id }
+                onActivated: function(index) { win.secondKey = model[index].id }
             }
-        }
-        RowLayout {
-            Layout.alignment: access.dialog ? Qt.AlignRight : Qt.AlignLeft
-            ActionButton {
-                objectName: access.controlName("confirmMonitors")
-                primary: true
-                text: access.t("Start sharing")
-                enabled: access.ready && !!access.main
-                onClicked: panel.selectScreens(access.main, access.second)
-            }
-            ActionButton { text: access.t("Cancel"); onClicked: panel.share(false, false, false) }
         }
     }
+    Caption {
+        visible: access.state.sharing
+        text: win.sharedFeatures
+    }
     RowLayout {
-        visible: access.state.remembered
+        visible: access.state.remembered && !access.picking
         Caption { text: access.t("Sharing permission saved"); muted: true }
-        ActionButton { text: access.t("Stop and forget"); onClicked: panel.forgetShare() }
+        ActionButton {
+            objectName: access.controlName("forgetShare")
+            text: access.t("Forget access")
+            onClicked: win.confirm(access.t("Forget access"),
+                access.t("Stop sharing and remove the saved screen permission from Open Parsec?"),
+                access.t("Forget access"), true, () => panel.forgetShare())
+        }
     }
     RowLayout {
-        visible: !access.picking
+        Layout.fillWidth: true
         Caption {
-            text: access.state.sharing ? access.t(access.state.remoteInput ? "Sharing with input" : "Sharing · view only") +
-                  (access.state.sharedAudio ? "  ·  " + access.t("Audio") : "") +
-                  (access.state.sharedClipboard ? "  ·  " + access.t("Clipboard") : "") :
-                  remoteInput.checked && remoteInput.visible ? "" : access.t("View only")
+            text: access.picking ? "" : access.state.sharing ? access.t("Stop sharing to change permissions.") :
+                  access.options.input ? "" : access.t("View only")
+            compact: true; muted: true
         }
         ActionButton {
-            visible: access.dialog
-            text: access.t("Close")
-            onClicked: access.dismiss()
+            visible: access.dialog || access.picking
+            text: access.t(access.picking ? "Cancel" : "Close")
+            onClicked: access.picking ? panel.stopShare() : access.dismiss()
         }
         ActionButton {
+            visible: access.picking
+            objectName: access.controlName("confirmMonitors")
+            primary: true
+            text: access.t("Start sharing")
+            enabled: !panel.dirty && !!access.main && panel.live.online && panel.live.portal
+            onClicked: panel.selectScreens(access.main, access.second)
+        }
+        ActionButton {
+            visible: !access.picking
             objectName: access.controlName("portalShare")
             primary: !access.state.sharing
-            enabled: access.state.sharing || (access.state.features.includes("portal-capture") && access.ready)
-            text: access.t(access.state.sharing ? "Stop sharing" : access.dialog ? "Request access" : "Choose screens")
-            onClicked: panel.share(!access.state.sharing, remoteInput.checked && remoteInput.visible,
-                                   shareAudio.checked, remember.checked && remember.visible,
-                                   clip.checked && clip.visible)
+            enabled: access.state.sharing || access.requesting
+            text: access.t(access.state.sharing ? "Stop sharing" :
+                           !panel.live.online ? "Start and share" : "Request access")
+            onClicked: access.state.sharing ? panel.stopShare() : panel.requestAccess()
         }
     }
 }

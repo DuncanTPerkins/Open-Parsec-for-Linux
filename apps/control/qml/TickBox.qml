@@ -6,6 +6,7 @@ CheckBox {
     id: control
     spacing: 9
     indicator: Rectangle {
+        opacity: control.enabled ? 1 : 0.5
         implicitWidth: 18; implicitHeight: 18
         x: control.leftPadding
         y: (control.height - height) / 2
