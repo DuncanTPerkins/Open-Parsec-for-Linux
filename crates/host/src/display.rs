@@ -202,6 +202,8 @@ impl From<vulkan::Error> for Error {
 /// imported. A backend matches its own and refuses the other, which is the
 /// same shape as a frame arriving for a pipeline that cannot take it.
 pub enum Registration {
+    /// The software encoder reads this slot back only if it can accept it.
+    Software,
     /// An address registered with the vendor runtime.
     Vendor {
         input: lowlat_encode::nvenc::Input,
@@ -218,6 +220,7 @@ pub enum Registration {
 impl core::fmt::Debug for Registration {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Software => f.write_str("Software"),
             Self::Vendor { .. } => f.write_str("Vendor"),
             Self::Open { surface } => write!(f, "Open({surface})"),
             Self::Vulkan { slot } => write!(f, "Vulkan({slot})"),
@@ -286,6 +289,8 @@ impl Slot {
 /// A closure would put each caller in the position of knowing which pairs
 /// work, which is exactly the knowledge that has to live in one place.
 pub enum Register<'a> {
+    /// Convert to NV12 without exporting or registering a hardware surface.
+    Software,
     /// The vendor runtime, which takes an address it was told about.
     Vendor(&'a lowlat_encode::nvenc::Encoder<'a>),
     /// The display stack's encoder, which takes a descriptor.
@@ -309,6 +314,7 @@ pub enum Register<'a> {
 impl core::fmt::Debug for Register<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Software => f.write_str("Software"),
             Self::Vendor(_) => f.write_str("Vendor"),
             Self::Open(_) => f.write_str("Open"),
             Self::VulkanRing { targets, .. } => write!(f, "VulkanRing({})", targets.len()),
@@ -934,6 +940,8 @@ impl Display {
                         // Each encoder is handed the descriptor kind it has a
                         // name for; the allocation is built able to produce
                         // either.
+                        Register::Software if !colour.ten_bit() => Ok(Registration::Software),
+                        Register::Software => Err(Error::NotTogether),
                         Register::Vendor(encoder) => {
                             let (fd, exported) = device.export_nv12(&frame, false)?;
                             Self::register_vendor(encoder, fd, &exported)
@@ -997,7 +1005,9 @@ impl Display {
                 // The third interface codes no full chroma on any measured
                 // part, so the pairing is refused rather than silently built
                 // subsampled.
-                (true, Register::VulkanRing { .. }) => return Err(Error::NotTogether),
+                (true, Register::VulkanRing { .. } | Register::Software) => {
+                    return Err(Error::NotTogether);
+                }
             };
             targets.push(slot);
         }
@@ -1009,13 +1019,8 @@ impl Display {
         })))
     }
 
-    /// The other interface, whose targets are views of regions the display
-    /// device allocated.
-    ///
-    /// **It reaches one encoder, and the other is refused here.** The vendor
-    /// runtime takes an address it was told about, which means importing this
-    /// allocation through that vendor's own compute interface; that interface
-    /// has no name for a descriptor this one can produce.
+    /// GL can import a linear surface for VA-API or provide ordinary NV12
+    /// textures for the CPU encoder. NVENC needs a CUDA registration.
     fn build_gl(
         node: &std::path::Path,
         card: &Card,
@@ -1025,9 +1030,9 @@ impl Display {
         shape: Shape,
         register: &Register<'_>,
     ) -> Result<Pipeline, Error> {
-        let Register::Open(display) = register else {
+        if !matches!(register, Register::Open(_) | Register::Software) {
             return Err(Error::NotTogether);
-        };
+        }
         // **This tier codes eight bits at half-resolution chroma and says
         // so.** Its targets are named by the display interface as a two-plane
         // eight-bit layout, and the parts old enough to need this tier encode
@@ -1049,6 +1054,13 @@ impl Display {
         let mut targets = Vec::with_capacity(depth);
         let mut regions = Vec::with_capacity(depth);
         for _ in 0..depth {
+            let Register::Open(display) = register else {
+                targets.push(Target {
+                    frame: device.allocate_nv12(width, height).map_err(Error::Gl)?,
+                    registration: Registration::Software,
+                });
+                continue;
+            };
             let (region, fd) = card.allocate_linear(width, height / 2 * 3)?;
             let frame = device
                 .import_nv12(
@@ -1370,6 +1382,24 @@ impl Display {
     pub fn presented(&self) -> Option<&Registration> {
         let slot = self.next.checked_sub(1)? % self.pipeline.depth().max(1);
         self.pipeline.registration(slot)
+    }
+
+    /// Read a completed 8-bit conversion for an encoder without GPU input.
+    pub(crate) fn read_nv12(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let slot = self.next.checked_sub(1).ok_or(Error::Register)? % self.pipeline.depth().max(1);
+        match &self.pipeline {
+            Pipeline::Vulkan(vk) => {
+                let Some(Slot::Nv12(target)) = vk.targets.get(slot) else {
+                    return Err(Error::Register);
+                };
+                vk.device.read_nv12(&target.frame).map_err(Error::Convert)
+            }
+            Pipeline::Gl(gl) => {
+                let target = gl.targets.get(slot).ok_or(Error::Register)?;
+                gl.device.read_nv12(&target.frame).map_err(Error::Gl)
+            }
+            Pipeline::VulkanRing(_) => Err(Error::NotTogether),
+        }
     }
 
     /// Submit the conversion of what the display is showing now.

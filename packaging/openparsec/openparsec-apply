@@ -87,8 +87,12 @@ def caller():
         uid = int(os.environ["PKEXEC_UID"])
     except (KeyError, ValueError):
         fail("must run through pkexec")
-    if uid == 0:
+    if uid <= 0:
         fail("refused for root")
+    with open(TARGET, encoding="utf-8") as settings:
+        owners = [s.strip() for s in settings if s.startswith("OPEN_PARSEC_OWNER_UID=")]
+    if owners != [f"OPEN_PARSEC_OWNER_UID={uid}"]:
+        fail("only the configured host owner may control hosting")
     return uid
 
 
@@ -113,7 +117,8 @@ def checked(data, uid):
     default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
                "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
                "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
-               "max_guests": 1, "audio_device": "", "hdr_tonemap": True}
+               "max_guests": 1, "audio_device": "", "hdr_tonemap": True,
+               "require_approval": False, "trusted_users": [], "audio_backend": "auto", "portal_capture": False}
     if not isinstance(data, dict) or set(data) - set(default):
         fail("unknown fields")
     config = default | data
@@ -125,14 +130,21 @@ def checked(data, uid):
             fail(f"{key} out of range")
     if type(config["max_guests"]) is not int or not 1 <= config["max_guests"] <= 16:
         fail("invalid guest limit")
+    if config["audio_backend"] not in ("auto", "pipewire", "pulse"):
+        fail("invalid audio backend")
     if not isinstance(config["audio_device"], str) or not re.fullmatch(r"(?:[A-Za-z0-9_@][A-Za-z0-9_.:@-]{0,254})?", config["audio_device"]):
         fail("invalid audio device")
-    if config["owner_uid"] != uid:
+    if type(config["owner_uid"]) is not int or config["owner_uid"] != uid:
         fail("owner differs from caller")
-    if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
+    if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto", "software"):
         fail("invalid codec or encoder")
-    if any(type(config[key]) is not bool for key in ("allow_guests", "dual", "full_range", "hdr_tonemap")):
+    if any(type(config[key]) is not bool for key in ("allow_guests", "dual", "full_range", "hdr_tonemap", "require_approval", "portal_capture")):
         fail("boolean expected")
+    trusted = config["trusted_users"]
+    if (not isinstance(trusted, list) or len(trusted) > 64
+            or not all(isinstance(key, str) and re.fullmatch(r"[1-9][0-9]{0,19}", key)
+                       and int(key) < 2**64 for key in trusted) or len(trusted) != len(set(trusted))):
+        fail("Expected up to 64 unique Parsec account IDs")
     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
         fail("invalid name")
     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
@@ -143,6 +155,10 @@ def checked(data, uid):
 
 
 def environment(config):
+    if config['portal_capture']:
+        # Keep direct-mode preferences intact for the next switch back.
+        config = dict(config, encoder='software', codec='h264', fps=30, dual=False, output='',
+                      max_guests=1, hdr_tonemap=False, full_range=False)
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
             "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency",
             "--no-host-mute"]
@@ -160,12 +176,16 @@ def environment(config):
             f"OPEN_PARSEC_OWNER_UID={uid}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
+            f"OPEN_PARSEC_REQUIRE_APPROVAL={int(config['require_approval'])}\n"
+            f"OPEN_PARSEC_TRUSTED_USERS={','.join(config['trusted_users'])}\n"
             f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
             f"LOWLAT_HDR_TONEMAP={int(config['hdr_tonemap'])}\n"
             f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
+            f"OPEN_PARSEC_PORTAL_CAPTURE={int(config['portal_capture'])}\n"
+            f"OPEN_PARSEC_AUDIO_BACKEND={config['audio_backend']}\n"
             f"PULSE_SERVER=unix:/run/user/{uid}/pulse/native\n"
             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
 

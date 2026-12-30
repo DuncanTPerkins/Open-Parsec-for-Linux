@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::pulse::{self, Pulse};
+
+mod pipewire;
 use crate::{Error, FRAME_BYTES};
 
 /// The device name that means "whichever output is the default one". The
@@ -172,6 +174,9 @@ impl Capture {
     where
         S: FnMut(&[u8]) + Send + 'static,
     {
+        if pipewire::selected(&config) {
+            return pipewire::open(config, sink);
+        }
         if PULSE.get().is_none() {
             // A second thread racing this one loses and drops its copy, which
             // costs a load and nothing else.

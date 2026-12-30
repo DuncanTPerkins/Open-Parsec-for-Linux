@@ -75,16 +75,49 @@ AppPage {
         }
     }
     Surface {
+        visible: s.features.includes("approval")
+        Caption { text: t("Connection approval"); heading: true }
+        RowLayout {
+            Caption { text: t("Ask before accepting connections") }
+            Toggle {
+                objectName: "requireApproval"
+                checked: Boolean(config.require_approval)
+                onToggled: panel.change("require_approval",checked)
+            }
+        }
+        Caption {
+            text: t("Keep this panel running to approve requests, including your own. Unanswered requests expire after 20 seconds. Trust a connected account in Sessions to skip approval on all its devices.")
+            muted: true; compact: true
+        }
+        Repeater {
+            model: config.trusted_users || []
+            RowLayout {
+                required property string modelData
+                Caption { text: t("Trusted account #{}").replace("{}",modelData) }
+                ActionButton { text: t("Remove"); onClicked: panel.trustAccount(modelData, false) }
+            }
+        }
+    }
+    Surface {
+        visible: !config.portal_capture
         Caption { text: t("Video hardware"); heading: true }
         RowLayout {
             Caption { text: t("Encoder") }
             Choice {
                 Layout.preferredWidth: 240
-                property var codes: ["auto","nvenc","vaapi"]
-                model: [t("Automatic"),"NVIDIA NVENC","VA-API"]
+                property var codes: ["auto","nvenc","vaapi","software"].filter(k =>
+                    k === "auto" || k === config.encoder || (s.backends.encoders !== undefined ?
+                        s.backends.encoders.split(",").includes(k) : k !== "software"))
+                model: codes.map(k => ({"auto": t("Automatic"), "nvenc": "NVIDIA NVENC",
+                                      "vaapi": "VA-API", "software": t("Software H.264")})[k])
                 currentIndex: Math.max(0,codes.indexOf(config.encoder))
                 onActivated: panel.change("encoder",codes[currentIndex])
             }
+        }
+        Caption {
+            visible: config.encoder === "software"
+            text: t("Software encoding uses H.264 up to 60 FPS and can increase CPU load.")
+            muted: true; compact: true
         }
         RowLayout {
             Caption { text: t("Full colour range") }
@@ -113,6 +146,13 @@ AppPage {
         Caption { text: t("The native sign-in helper sends credentials directly to Parsec."); muted: true }
         RowLayout {
             ActionButton { text: t("Sign in"); onClicked: panel.login(false) }
+            ActionButton {
+                visible: s.features.includes("logout")
+                text: t("Sign out")
+                onClicked: win.confirm(t("Sign out of Parsec?"),
+                    t("Revoke this host’s saved session and stop hosting. Connected clients will be disconnected."),
+                    t("Sign out"), true, () => panel.logout())
+            }
             ActionButton { text: t("Open the Parsec client"); onClicked: panel.openClient() }
         }
     }

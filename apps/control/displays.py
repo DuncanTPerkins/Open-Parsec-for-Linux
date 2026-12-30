@@ -1,5 +1,6 @@
 """Display modes of the user's session: Mutter's DisplayConfig here, Plasma in displays_kde."""
 import os
+import shutil
 from pathlib import Path
 
 from gi.repository import Gio, GLib
@@ -11,6 +12,10 @@ TEMPORARY, PERSISTENT = 1, 2
 ERRORS = (GLib.Error, ValueError, OSError, StopIteration)
 DESKTOP = os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
 PLASMA = 'KDE' in DESKTOP or (DESKTOP == [''] and bool(os.environ.get('KDE_FULL_SESSION')))
+
+
+WLR = not PLASMA and 'GNOME' not in DESKTOP and bool(os.getenv('WAYLAND_DISPLAY') and shutil.which('wlr-randr'))
+BACKEND = 'KScreen' if PLASMA else 'wlr-randr' if WLR else 'Mutter'
 
 
 def ports(root='/sys/class/drm'):
@@ -45,7 +50,7 @@ def inventory(root='/sys/class/drm'):
         mode = details.pop(connector, None) if active else None
         found.append(dict(mode or {'connector': connector, 'name': screen_name(name),
                                    'current': None, 'modes': [], 'x': 0, 'y': 0},
-                          card=card, drm=name, enabled=active, configurable=bool(mode)))
+                          card=card, drm=name, enabled=active, configurable=bool(mode and mode.get('configurable', True))))
     # A compositor can also expose a virtual monitor with no DRM connector.
     for monitor in details.values():
         if not any(session_name(m['drm']) == monitor['connector'] for m in found if m['drm']):
@@ -55,7 +60,7 @@ def inventory(root='/sys/class/drm'):
 
 def session_name(connector):
     """Mutter calls the kernel's HDMI-A-1 HDMI-1; Plasma keeps its name."""
-    return connector if PLASMA else connector.replace('HDMI-A-', 'HDMI-', 1)
+    return connector if PLASMA or WLR else connector.replace('HDMI-A-', 'HDMI-', 1)
 
 
 def main_screen(found):
@@ -169,3 +174,5 @@ def with_mode(connector, mode_id):
 
 if PLASMA:
     from displays_kde import apply, monitors, snapshot, with_mode  # noqa: F401,E402
+elif WLR:
+    from displays_wlr import apply, monitors, snapshot, with_mode  # noqa: F401,E402

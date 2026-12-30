@@ -1,0 +1,7 @@
+#!/bin/sh
+# The /opt installer owns several of the same desktop integration paths.
+set -eu
+if [ -e /opt/open-parsec ] || [ -L /opt/open-parsec ] || [ -x /usr/local/libexec/openparsec-apply ]; then
+    echo 'Remove the existing /opt installation using the Flatpak Host page or archive uninstaller first.' >&2
+    exit 1
+fi

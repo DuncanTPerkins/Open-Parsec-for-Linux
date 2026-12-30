@@ -45,8 +45,8 @@ use lowlat_net::{Guest, Shell, Socket, Wake};
 use crate::session::{Negotiation, State};
 use crate::stream::{SeatHold, Seats, Stream};
 use crate::video::Packetiser;
+use lowlat_inject::backend::Devices;
 use lowlat_inject::event::{Extents, Injector, Place};
-use lowlat_inject::uinput::Devices;
 
 /// Video, stream 0. See docs/01-protocol.md section 6.
 const VIDEO_CHANNEL: u8 = 1;
@@ -188,6 +188,8 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome {
+    /// Signaling supplied no usable endpoint before the connectivity deadline.
+    NoCandidates,
     /// Negotiated, but no path was found. The only outcome that justifies
     /// escalating to a relay.
     ConnectivityFailed,
@@ -327,6 +329,8 @@ pub enum Error {
     AlreadyBegun,
     /// Withdrawn before it was registered, so it is over before it began.
     Withdrawn,
+    /// The desktop owner has not granted this connection a screencast.
+    PortalUnavailable,
     /// A socket could not be opened, or a thread could not be spawned.
     Io,
     /// Entropy or key material.
@@ -343,6 +347,7 @@ impl core::fmt::Display for Error {
             Self::AtCapacity => "at the configured guest limit",
             Self::AlreadyBegun => "attempt already approved",
             Self::Withdrawn => "attempt was withdrawn before it was registered",
+            Self::PortalUnavailable => "no attended portal share is available",
             Self::Io => "socket or thread could not be created",
             Self::Crypto => "credentials could not be produced",
             Self::Fingerprint => "the offer's certificate digest is missing or malformed",
@@ -434,6 +439,7 @@ const TOMBSTONES: usize = 16;
 
 struct Attempt {
     peer: Peer,
+    portal: Option<Arc<crate::portal::Grant>>,
     /// The peer has signalled it is ready. Recorded rather than acted on: the
     /// engine checks whatever candidates arrive whenever they arrive.
     peer_ready: bool,
@@ -475,6 +481,13 @@ pub(crate) struct Telemetry {
     pointer_ms: AtomicU32,
     gamepad_ms: AtomicU32,
     frames: AtomicU32,
+    dropped_frames: AtomicU32,
+    audio_drops: AtomicU32,
+    capture_bits: AtomicU32,
+    encoder_bits: AtomicU32,
+    delivered_bits: AtomicU32,
+    secondary_bits: AtomicU32,
+    secondary_frames: AtomicU32,
     window: AtomicU32,
     stale: AtomicU32,
     /// Times the rate this guest is allowed dropped, which is what congestion
@@ -655,6 +668,13 @@ impl Telemetry {
             pointer_ms: self.pointer_ms.load(Ordering::Relaxed),
             gamepad_ms: self.gamepad_ms.load(Ordering::Relaxed),
             frames: self.frames.load(Ordering::Relaxed),
+            dropped_frames: self.dropped_frames.load(Ordering::Relaxed),
+            audio_drops: self.audio_drops.load(Ordering::Relaxed),
+            capture_ms: Self::load(&self.capture_bits),
+            encoder_ms: Self::load(&self.encoder_bits),
+            delivered_mbps: Self::load(&self.delivered_bits),
+            secondary_mbps: Self::load(&self.secondary_bits),
+            secondary_frames: self.secondary_frames.load(Ordering::Relaxed),
             window: self.window.load(Ordering::Relaxed),
             stale: self.stale.load(Ordering::Relaxed),
             cg_events: self.cg_events.load(Ordering::Relaxed),
@@ -726,6 +746,17 @@ pub struct Metrics {
     pub pointer_ms: u32,
     pub gamepad_ms: u32,
     pub frames: u32,
+    /// Primary frames refused by the guest queue or transport after gating.
+    pub dropped_frames: u32,
+    /// Audio packets skipped when the transport could not send them.
+    pub audio_drops: u32,
+    /// Latest acquisition and encoder stage durations on the shared stream.
+    pub capture_ms: f32,
+    pub encoder_ms: f32,
+    /// Acknowledged primary video and sent secondary video, in decimal Mbit/s.
+    pub delivered_mbps: f32,
+    pub secondary_mbps: f32,
+    pub secondary_frames: u32,
     /// Fragments outstanding, and how many of those are past due. These are
     /// what the congestion controller reads, and together they are what
     /// "chronically behind" means.
@@ -838,6 +869,9 @@ impl core::fmt::Debug for Attempt {
 
 impl Admission {
     fn secondary_stream(config: &Config) -> Option<(crate::display::Selectable, Stream)> {
+        if crate::portal::enabled() {
+            return None;
+        }
         config.stream.clone().and_then(|mut cfg| {
             let connector = std::env::var("LOWLAT_SECOND_OUTPUT").ok()?;
             if !cfg.display {
@@ -943,7 +977,9 @@ impl Admission {
             self.withdrawn.remove(at);
             return Err(Error::Withdrawn);
         }
-        if self.occupancy() >= self.config.max_guests {
+        if self.occupancy() >= self.config.max_guests
+            || (crate::portal::enabled() && self.occupancy() > 0)
+        {
             return Err(Error::AtCapacity);
         }
         // A browser is trusted by its digest and nothing else, so an offer
@@ -960,6 +996,7 @@ impl Admission {
             id.to_string(),
             Attempt {
                 peer,
+                portal: None,
                 peer_ready: false,
                 pending: Vec::new(),
                 guest: None,
@@ -1018,7 +1055,9 @@ impl Admission {
     /// made on the gateway, a rule it opened on the firewall, a pool it is
     /// allocating from -- and none of those survive the SDK choosing for it.
     pub fn begin_p2p(&mut self, id: &str, port: u16) -> Result<HostCredentials, Error> {
-        if self.occupancy() >= self.config.max_guests {
+        if self.occupancy() >= self.config.max_guests
+            || (crate::portal::enabled() && self.occupancy() > 0)
+        {
             return Err(Error::AtCapacity);
         }
         // At boot the compositor may light HDMI after the daemon starts.
@@ -1028,6 +1067,17 @@ impl Admission {
         let attempt = self.attempts.get_mut(id).ok_or(Error::UnknownAttempt)?;
         if attempt.guest.is_some() {
             return Err(Error::AlreadyBegun);
+        }
+
+        if crate::portal::enabled() {
+            let grant = self
+                .stream
+                .as_ref()
+                .ok_or(Error::PortalUnavailable)?
+                .reserve_portal()
+                .map_err(|_| Error::PortalUnavailable)?;
+            grant.limit(&mut attempt.peer.permissions);
+            attempt.portal = Some(grant);
         }
 
         let local = lowlat_crypto::credentials().map_err(|_| Error::Crypto)?;
@@ -1069,10 +1119,7 @@ impl Admission {
                     .ok_or(Error::Crypto)?
                     .copy_from_slice(&prefix);
                 if cipher == Cipher::Aes128 {
-                    lowlat_common::log_info!(
-                        "guest: attempt={} takes the legacy cipher, the offer carried no media key",
-                        id
-                    );
+                    lowlat_common::log_info!("guest: legacy transport selected");
                 }
                 Keying::Bud { material, cipher }
             }
@@ -1085,7 +1132,7 @@ impl Admission {
                     .as_deref()
                     .and_then(|text| lowlat_crypto::cert::parse_fingerprint(text).ok())
                     .ok_or(Error::Fingerprint)?;
-                lowlat_common::log_info!("guest: attempt={} takes the browser pipe", id);
+                lowlat_common::log_info!("guest: browser transport selected");
                 Keying::Web { expect }
             }
         };
@@ -1131,7 +1178,14 @@ impl Admission {
         let emit = self.emit.clone();
         let servers = self.config.servers.clone();
         let seats = self.stream.as_ref().map(Stream::seats);
-        let video = self.config.stream.as_ref().map(|s| (s.width, s.height));
+        let video = self.config.stream.as_ref().map(|s| {
+            if attempt.portal.is_some() {
+                (1280, 720)
+            } else {
+                (s.width, s.height)
+            }
+        });
+        let input_allowed = attempt.portal.as_ref().is_none_or(|grant| grant.input);
         let ours = (local.ufrag.clone(), local.pwd.clone());
         let theirs = (attempt.peer.ufrag.clone(), attempt.peer.pwd.clone());
         let permissions = attempt.peer.permissions;
@@ -1164,6 +1218,7 @@ impl Admission {
                         seats,
                         secondary,
                         video,
+                        input_allowed,
                         guest: guest_number,
                         floor,
                         permissions,
@@ -1374,6 +1429,10 @@ impl Admission {
         else {
             return false;
         };
+        let mut permissions = permissions;
+        if let Some(grant) = &attempt.portal {
+            grant.limit(&mut permissions);
+        }
         attempt.peer.permissions = permissions;
         attempt
             .ask
@@ -1473,7 +1532,11 @@ impl Admission {
     /// what a guest's absolute input is mapped against.
     pub fn set_place(&self, place: Option<lowlat_capture::desktop::Placement>) {
         if let Some(stream) = self.stream.as_ref() {
-            stream.set_place(place);
+            stream.set_place(if crate::portal::enabled() {
+                None
+            } else {
+                place
+            });
         }
     }
 
@@ -1613,6 +1676,8 @@ struct Driven {
     /// The stream's configured dimensions, which the video header carries
     /// until the picture's own are known.
     video: Option<(u32, u32)>,
+    /// A view-only portal grant never connects to an input service.
+    input_allowed: bool,
     /// This guest's small number, used where a name has to be short.
     guest: u32,
     /// Who has the pointer.
@@ -1711,8 +1776,7 @@ const fn moves_the_pointer(opcode: u8) -> bool {
 fn second_hevc() -> bool {
     static HEVC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HEVC.get_or_init(|| {
-        std::env::var("LOWLAT_SECOND_CODEC")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("hevc"))
+        std::env::var("LOWLAT_SECOND_CODEC").is_ok_and(|v| v.trim().eq_ignore_ascii_case("hevc"))
     })
 }
 
@@ -1821,11 +1885,15 @@ impl Secondary {
             self.sent += send_frames(1, session, s, p, &mut self.neg);
         }
     }
-    fn feedback<M: Media>(&mut self, session: &mut M, now: f64, holds: bool) {
+    fn feedback<M: Media>(&mut self, session: &mut M, now: f64, holds: bool, metrics: &Telemetry) {
         let Some(s) = &self.seat else { return };
         if let Some(p) = session.send_pressure(SECOND_CHANNEL) {
             let rate = self.throughput.sample(p.bytes_sent, now);
             s.report(p.window, p.stale, rate);
+            Telemetry::store(&metrics.secondary_bits, crate::rate::to_decimal_mbps(rate));
+            metrics
+                .secondary_frames
+                .store(saturating(self.sent), Ordering::Relaxed);
             if now >= self.next_report {
                 self.next_report = now + 2000.0;
                 lowlat_common::log_info!(
@@ -2375,6 +2443,14 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
         let _ = conn.add_server(*server);
     }
 
+    // Setup can fail before the media loop owns teardown. Report each
+    // failure so admission can release this guest and its occupied slot.
+    let setup_failed = |outcome| {
+        driven.emit.send(Event::Ended {
+            attempt: driven.attempt_id.clone(),
+            outcome,
+        })
+    };
     match keying {
         Keying::Bud { material, cipher } => {
             // Allocated once, here, and lent to the rings for the life of the
@@ -2402,6 +2478,7 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
             let mut audio_send_meta = vec![SendSlot::default(); AUDIO_SEND_SLOTS];
 
             let Ok(envelope) = Envelope::from_credential(&material, cipher) else {
+                setup_failed(Outcome::HandshakeFailed);
                 return;
             };
             let mut session = Session::new(envelope, 1, 0.0);
@@ -2413,6 +2490,7 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
                     &mut secondary_meta,
                 )
             {
+                setup_failed(Outcome::TransportFailed);
                 return;
             }
             if !attach_recv(
@@ -2436,6 +2514,7 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
                 &mut audio_send_bodies,
                 &mut audio_send_meta,
             ) {
+                setup_failed(Outcome::TransportFailed);
                 return;
             }
             let shell = Shell::new(socket, wake, Endpoint::new(conn, session));
@@ -2444,11 +2523,8 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
         Keying::Web { expect } => {
             let session = match WebSession::client(expect, 1, 0.0) {
                 Ok(session) => session,
-                Err(error) => {
-                    lowlat_common::log_error!(
-                        "guest: attempt={} has no browser session, error={error}",
-                        driven.attempt_id
-                    );
+                Err(_) => {
+                    setup_failed(Outcome::HandshakeFailed);
                     return;
                 }
             };
@@ -2491,16 +2567,17 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
     // A device takes a fifth of a second to become usable and there is nothing
     // to wait on; starting now puts that behind connectivity and session
     // initialization, which are longer, so it costs nothing anybody can see.
-    let mut input = Input::open(&args.guest.to_string(), args.video);
+    let mut input = if args.input_allowed {
+        Input::open(&args.guest.to_string(), args.video)
+    } else {
+        None
+    };
     if let Some(input) = input.as_mut() {
-        // **The one line that joins the two identifiers.** Everything else
-        // logs the attempt, and a device name and a pointer holder both need
-        // something short; this is where a support question crosses between
-        // them.
+        // Only the local guest number belongs in logs. The signaling
+        // identifier stays between admission and the protocol adapter.
         lowlat_common::log_info!(
-            "guest: number={} attempt={} owner={} keyboard={} pointer={} gamepad={}",
+            "guest: number={} owner={} keyboard={} pointer={} gamepad={}",
             args.guest,
-            args.attempt_id,
             u8::from(args.owner),
             u8::from(args.permissions.keyboard),
             u8::from(args.permissions.pointer),
@@ -2811,12 +2888,15 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                 // outcome that justifies escalating to a relay, and no
                 // candidates is a signaling gap rather than a network one.
                 lowlat_common::log_info!(
-                    "guest: punch failed, outcome={failure:?} attempt={}",
-                    args.attempt_id
+                    "guest: punch failed, outcome={failure:?} attempt=local-{}",
+                    args.guest
                 );
                 args.emit.send(Event::Ended {
                     attempt: args.attempt_id.clone(),
-                    outcome: Outcome::ConnectivityFailed,
+                    outcome: match failure {
+                        lowlat_core::conn::Failure::NoCandidates => Outcome::NoCandidates,
+                        _ => Outcome::ConnectivityFailed,
+                    },
                 });
                 return;
             }
@@ -2873,8 +2953,8 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                 extra.cursor.caches(asked.caches_cursor);
             }
             lowlat_common::log_info!(
-                "guest: declared attempt={} max_w={} max_h={} res={}x{} fps={} flags={:#x}",
-                args.attempt_id,
+                "guest: declared attempt=local-{} max_w={} max_h={} res={}x{} fps={} flags={:#x}",
+                args.guest,
                 asked.max_width,
                 asked.max_height,
                 asked.resolution_x,
@@ -2892,9 +2972,9 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
             // it is what every colour decision downstream is computed from.
             if asked.hevc() || asked.color444() || asked.ten_bit() {
                 lowlat_common::log_info!(
-                    "guest: attempt={} prefers hevc={} 444={} 10bit={}; the stream carries what \
+                    "guest: attempt=local-{} prefers hevc={} 444={} 10bit={}; the stream carries what \
                      every seat can take",
-                    args.attempt_id,
+                    args.guest,
                     u8::from(asked.hevc()),
                     u8::from(asked.color444()),
                     u8::from(asked.ten_bit())
@@ -3033,7 +3113,7 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                     u8::from(extra.pointing)
                 );
             }
-            extra.feedback(shell.endpoint().session(), now, holds);
+            extra.feedback(shell.endpoint().session(), now, holds, &args.telemetry);
         }
         if !second.as_ref().is_some_and(|e| e.pointing)
             && let Some(seat) = seat.as_ref()
@@ -3065,8 +3145,8 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                 );
                 announced = Some(accepting);
                 lowlat_common::log_info!(
-                    "guest: attempt={} microphone accepted={accepting}",
-                    args.attempt_id
+                    "guest: attempt=local-{} microphone accepted={accepting}",
+                    args.guest
                 );
             }
             // Built on the first pass that wants it, and given back when it is
@@ -3158,6 +3238,19 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
             // cadence is seen while it is happening rather than after it.
             ack_gap_peak = ack_gap_peak.max(now - shell.endpoint().session().last_ack_in_ms());
             seat.report(window, stale, measured);
+            args.telemetry.progressed(now, saturating(sent));
+            args.telemetry
+                .dropped_frames
+                .store(seat.dropped_frames(), Ordering::Relaxed);
+            args.telemetry
+                .audio_drops
+                .store(saturating(sound.dropped), Ordering::Relaxed);
+            Telemetry::store(&args.telemetry.capture_bits, seat.capture_ms());
+            Telemetry::store(&args.telemetry.encoder_bits, seat.encoder_ms());
+            Telemetry::store(
+                &args.telemetry.delivered_bits,
+                crate::rate::to_decimal_mbps(got),
+            );
             // **Published where it is already computed.** These are the
             // controller's own inputs; an application asking what a guest is
             // doing gets the numbers the host is steering by rather than a
@@ -3287,8 +3380,6 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                     let (refused, panicked) = ear.refused();
                     (ear.taken(), refused, panicked)
                 });
-                args.telemetry
-                    .progressed(now, u32::try_from(sent).unwrap_or(u32::MAX));
                 // **What this guest was allowed and what it was coded in.**
                 // A picture is decided by the two together, and a room that
                 // gains a less capable guest changes both at once: the rate
@@ -3300,8 +3391,8 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                     .colour()
                     .map_or("none", |(codec, _, _)| crate::stream::codec_name(codec));
                 lowlat_common::log_info!(
-                    "guest: attempt={} frames={sent} window={window} stale={stale} allowed={allowed:.1} rate={applied:.1} codec={codec} mbps={measured:.2} delivered={got:.2} nacks={nacks} rtos={rtos} encode_ms={:.2} rx_frag={rx} rx_msg={inbound_messages} rx_dup={} rx_oow={} rx_big={} dg_in={} dg_out={} rej={} srtt={:.1} rtt_min={rtt_min:.1} ack_gap={ack_gap:.0} keys={} btn={} wheel={} motion={} pad={} snd={} snd_drop={} snd_mbps={sound_mbps:.3} mic={} mic_refused={} mic_panicked={}",
-                    args.attempt_id,
+                    "guest: attempt=local-{} frames={sent} window={window} stale={stale} allowed={allowed:.1} rate={applied:.1} codec={codec} mbps={measured:.2} delivered={got:.2} nacks={nacks} rtos={rtos} encode_ms={:.2} rx_frag={rx} rx_msg={inbound_messages} rx_dup={} rx_oow={} rx_big={} dg_in={} dg_out={} rej={} srtt={:.1} rtt_min={rtt_min:.1} ack_gap={ack_gap:.0} keys={} btn={} wheel={} motion={} pad={} snd={} snd_drop={} snd_mbps={sound_mbps:.3} mic={} mic_refused={} mic_panicked={}",
+                    args.guest,
                     seat.encode_latency_ms(),
                     rx_drops.duplicate,
                     rx_drops.out_of_window,
@@ -3356,8 +3447,8 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
         // gets a chance to call it a peer gone.
         if let Some(fault) = shell.endpoint().fault() {
             lowlat_common::log_warn!(
-                "guest: attempt={} pipe failed, fault={fault:?}",
-                args.attempt_id
+                "guest: attempt=local-{} pipe failed, fault={fault:?}",
+                args.guest
             );
             args.emit.send(Event::Ended {
                 attempt: args.attempt_id.clone(),
@@ -3419,8 +3510,8 @@ fn drive<M: Media>(args: Driven, mut shell: Shell<'_, M>, running: &lowlat_net::
                     if !stalled_said {
                         stalled_said = true;
                         lowlat_common::log_warn!(
-                            "guest: attempt={} stalled, nothing received for {:.0} ms",
-                            args.attempt_id,
+                            "guest: attempt=local-{} stalled, nothing received for {:.0} ms",
+                            args.guest,
                             lowlat_core::session::LIVENESS_SOFT_MS
                         );
                     }

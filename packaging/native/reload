@@ -1,0 +1,6 @@
+#!/bin/sh
+# New hosts stay disabled until the desktop user explicitly chooses setup.
+set -eu
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi

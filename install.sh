@@ -40,13 +40,13 @@ printf '\nOpen Parsec setup\nDependencies, application launcher and hosting will
 sudo -v
 if [ "$distro" = ubuntu ]; then
     sudo apt-get update
-    sudo apt-get install -y pkexec polkitd pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xterm
+    sudo apt-get install -y pkexec polkitd pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xdg-desktop-portal libei1 pipewire-bin gstreamer1.0-pipewire gstreamer1.0-plugins-base gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 python3-gst-1.0 xterm
 elif [ "$distro" = arch ]; then
     sudo pacman -S --needed base-devel pkgconf python python-gobject gtk3 pyside6 qt6-declarative qt6-svg \
         desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates \
-        libva polkit libkscreen iw
+        libva polkit libkscreen iw xdg-desktop-portal libei gst-plugin-pipewire gst-plugins-base gst-python
 else
-    sudo dnf install -y polkit pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates
+    sudo dnf install -y polkit pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates xdg-desktop-portal libei pipewire-utils pipewire-gstreamer gstreamer1-plugins-base python3-gstreamer1
 fi
 if [ "$distro" = fedora ] && [ "$freeworld" = 1 ]; then
     # Optional: Fedora's stock Mesa does not always expose H.264/HEVC hardware
@@ -67,7 +67,7 @@ sudo sh scripts/install-openparsec.sh
 systemctl --user daemon-reload
 sign_in_if_needed() {
     if sudo grep -qx "OPEN_PARSEC_OWNER_UID=$(id -u)" /etc/openparsec/settings.env &&
-       sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+       { sudo test -s /etc/openparsec/session.cred || sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; }; then
         echo 'Using the saved host session. Use Settings to sign in again if needed.'
     else
         /usr/local/bin/open-parsec-login --gui --no-start

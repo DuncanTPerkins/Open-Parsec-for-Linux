@@ -1,4 +1,4 @@
-//! GNOME mode changes run in the graphical user's session, never in root host.
+//! GNOME mode changes run in the graphical user's session helper.
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

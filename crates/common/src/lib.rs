@@ -6,6 +6,8 @@
 
 pub mod bytes;
 pub mod clock;
+#[cfg(target_os = "linux")]
+pub mod devices;
 pub mod dynlib;
 pub mod log;
 // RFC 1982 sequence arithmetic lives in `lowlat-core`: it is protocol
@@ -25,5 +27,12 @@ pub mod sync;
 /// range labelled as the other are wrong on every client.
 pub fn full_range() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("LOWLAT_FULL_RANGE").is_ok_and(|value| value == "1"))
+    *ASKED.get_or_init(|| {
+        // ScreenCast ingress always delivers limited-range NV12.
+        #[cfg(target_os = "linux")]
+        if devices::portal() {
+            return false;
+        }
+        std::env::var("LOWLAT_FULL_RANGE").is_ok_and(|value| value == "1")
+    })
 }

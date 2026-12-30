@@ -3,14 +3,13 @@
 //!
 //! See docs/05-host.md section 4.
 
-// Phase 5 lands the hardware backend; Phase 11 the software one.
-
 pub mod bitstream;
 pub mod cuda;
 mod ffi;
 pub mod h264;
 pub mod h265;
 pub mod nvenc;
+pub mod software;
 pub mod vaapi;
 pub mod vulkan;
 
@@ -89,6 +88,8 @@ pub enum Poll<'a> {
     /// consumer that keeps the slice rather than copying out of it reads a
     /// picture that has since been overwritten.
     Ready {
+        /// Empty when CPU rate control skipped a non-reference picture.
+        /// Retire its timestamp without sending a packet.
         bitstream: &'a [u8],
         /// Whether this access unit can be decoded without any before it.
         /// The delivery gate needs it to release a guest that is skipping,

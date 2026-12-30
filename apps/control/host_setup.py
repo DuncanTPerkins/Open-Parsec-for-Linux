@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -13,7 +14,8 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.2.0-15'
+VERSION = '0.3.0-1'
+PACKAGED = ('pacman', 'dpkg', 'rpm')
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
 SESSION = 'open-parsec-session.service'
@@ -26,9 +28,9 @@ ETC = Path('/etc/openparsec')
 ACTIONS = ('install', 'reinstall', 'uninstall')
 MODES = ('boot', 'on-demand')
 PACKAGES = {
-    'arch': 'python-gobject gtk3 pyside6 qt6-declarative qt6-svg desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates libva libkscreen iw',
-    'ubuntu': 'pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates',
-    'fedora': 'pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates',
+    'arch': 'python-gobject gtk3 pyside6 qt6-declarative qt6-svg desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates libva libkscreen iw xdg-desktop-portal libei gst-plugin-pipewire gst-plugins-base gst-python',
+    'ubuntu': 'pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xdg-desktop-portal libei1 pipewire-bin gstreamer1.0-pipewire gstreamer1.0-plugins-base gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 python3-gst-1.0',
+    'fedora': 'pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates xdg-desktop-portal libei pipewire-utils pipewire-gstreamer gstreamer1-plugins-base python3-gstreamer1',
 }
 
 
@@ -50,6 +52,16 @@ def distro():
     return ''
 
 
+def components(s):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(\d+))?", s or "")
+    return tuple(map(int, match.groups('0'))) if match else None
+
+
+def newer(candidate, installed):
+    a, b = components(candidate), components(installed)
+    return bool(a and b and a > b)
+
+
 def installation():
     local = OPT.exists() or Path('/etc/systemd/system', UNIT).exists()
     if OPT.is_symlink() or (OPT.exists() and not any(p.exists() for p in (
@@ -58,7 +70,11 @@ def installation():
     package = ARCH.exists() or (shutil.which('pacman') and run('pacman', '-Qq', 'open-parsec', check=False).returncode == 0)
     if local and package:
         return 'mixed'
-    return 'pacman' if package else 'native' if local else 'missing'
+    if package:
+        marker = ARCH / 'PACKAGE_MANAGER'
+        kind = marker.read_text().strip() if marker.is_file() else 'pacman'
+        return kind if kind in PACKAGED else 'unknown'
+    return 'native' if local else 'missing'
 
 
 def unit_state(unit, user=False):
@@ -68,23 +84,23 @@ def unit_state(unit, user=False):
 
 def inspect_host():
     kind = installation()
-    root = ARCH if kind == 'pacman' else OPT
+    root = ARCH if kind in PACKAGED else OPT
     version = root / 'VERSION'
     folder = root / 'apps/control'
-    helper = ARCH if kind == 'pacman' else Path('/usr/local/libexec')
-    login = '/usr/bin' if kind == 'pacman' else '/usr/local/bin'
-    units = Path('/usr/lib/systemd' if kind == 'pacman' else '/etc/systemd')
+    helper = ARCH if kind in PACKAGED else Path('/usr/local/libexec')
+    login = '/usr/bin' if kind in PACKAGED else '/usr/local/bin'
+    units = Path('/usr/lib/systemd' if kind in PACKAGED else '/etc/systemd')
     installed = all(p.is_file() for p in (
         units / 'system' / UNIT, units / 'user' / SESSION, root / 'bin/open-parsec-probe',
         root / 'bin/open-parsecd', folder / 'companion.py', SERVICE,
-        folder / 'qt_theme.py', folder / 'tray.py', folder / 'qml/Main.qml', folder / 'qml/Login.qml',
+        folder / 'bridge.py', folder / 'host_setup.py',
         helper / 'openparsec-apply', Path(login, 'open-parsec-login'),
         Path('/usr/share/polkit-1/actions/org.openparsec.apply.policy')))
     enabled = run('systemctl', 'is-enabled', UNIT, check=False).stdout.strip() == 'enabled'
     system = distro()
     reason = ''
     if kind == 'mixed':
-        reason = 'Both pacman and /opt installations were found. Resolve the conflict before setup.'
+        reason = 'Both a distribution package and an /opt installation were found. Resolve the conflict before setup.'
     elif kind == 'unknown':
         reason = 'An unrecognized installation exists in /opt/open-parsec. It will not be modified.'
     elif not system or platform.machine() != 'x86_64':
@@ -96,10 +112,19 @@ def inspect_host():
     elif unit_state('lowlatd.service') == 'active':
         reason = 'Stop the separate Lowlat service before setting up Open Parsec.'
     session = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
-    return dict(kind=kind, version=version.read_text().strip()[:40] if version.is_file() else '',
+    release = version.read_text().strip()[:40] if version.is_file() else ''
+    sealed = None
+    if (components(release) or ()) >= (0, 3, 0, 0):
+        try:
+            sealed = (ETC / 'session.cred').stat().st_size > 0
+        except FileNotFoundError:
+            sealed = False
+        except OSError:
+            pass
+    return dict(kind=kind, version=release, sealed=sealed,
                 files=installed, boot=enabled, blocked=reason, service=unit_state(UNIT),
                 session=unit_state(SESSION, True), wayland=bool(os.getenv('WAYLAND_DISPLAY')),
-                audio=(session / 'pulse/native').is_socket(), input=Path('/dev/uinput').exists(),
+                audio=(session / 'pulse/native').is_socket() or (session / 'pipewire-0').is_socket(), input=Path('/dev/uinput').exists(),
                 outputs=sum(1 for p in Path('/sys/class/drm').glob('card*-*/enabled')
                             if p.read_text().strip() == 'enabled'))
 
@@ -152,13 +177,17 @@ def system_action(action, mode):
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LANG='C.UTF-8', SUDO_UID=str(uid))
     os.umask(0o022)
     kind = installation()
+    if kind in ('dpkg', 'rpm'):
+        raise ValueError('Manage this installation with the system package manager.')
     if kind in ('unknown', 'mixed') or (kind == 'missing') != (action == 'install'):
         raise ValueError('Installation changed. Check again before proceeding.')
+    if action == 'reinstall' and (OPT / 'VERSION').is_file() and newer((OPT / 'VERSION').read_text().strip(), VERSION):
+        raise ValueError('The installed host is newer. Update the panel before repairing the host.')
     settings = ETC / 'settings.env'
     session = ETC / 'session.env'
     if settings.exists() and f'OPEN_PARSEC_OWNER_UID={uid}' not in settings.read_text().splitlines():
         raise ValueError('This host belongs to another account. Use the original desktop account.')
-    signed_in = session.exists() and any(line.startswith('KESSEL_SESSION=') and line.split('=', 1)[1]
+    signed_in = (ETC / 'session.cred').is_file() or session.exists() and any(line.startswith('KESSEL_SESSION=') and line.split('=', 1)[1]
                                           for line in session.read_text().splitlines())
     if signed_in and not settings.exists():
         raise ValueError('Cannot confirm the owner of the saved session.')

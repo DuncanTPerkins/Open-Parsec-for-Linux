@@ -13,7 +13,7 @@ jobs:
       - name: Build the pacman package in a clean Arch environment
         shell: bash
         run: |
-          pacman -Syu --noconfirm --needed libgcc rust glslang spirv-tools gtk3 hicolor-icon-theme iw \
+          pacman -Syu --noconfirm --needed libgcc rust nasm glslang spirv-tools gtk3 hicolor-icon-theme iw \
             pyside6 qt6-declarative qt6-svg libglvnd libpulse libva mesa polkit python python-gobject sudo systemd vulkan-icd-loader
           useradd -m builder
           cp -a . /home/builder/source
@@ -36,6 +36,8 @@ jobs:
           persist-credentials: false
       - name: Build the host archive with source and license notices
         run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm cpio nasm
           sh scripts/build-openparsec.sh release
           version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{print v "-" $2}' arch/PKGBUILD)
           sh scripts/package-release.sh "$version"
@@ -43,4 +45,90 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-host
-          path: dist/*
+          path: dist/*.tar.gz*
+      - name: Build and inspect native packages without installing them
+        run: |
+          scripts/build-native-package.sh deb
+          scripts/build-native-package.sh rpm
+          tests/native-packages.sh dist/*.deb dist/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-host
+          path: dist/*.deb*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-host
+          path: dist/*.rpm*
+  install:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", package: debian-host }
+          - { image: "debian:13", package: debian-host }
+          - { image: "fedora:44", package: fedora-host }
+    container: ${{ matrix.image }}
+    steps:
+      - name: Provide checkout tools in minimal container images
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git tar gzip
+          else
+            dnf install -y git-core tar gzip
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.package }}
+          path: dist
+      - name: Resolve dependencies and install in a clean container
+        run: |
+          (cd dist && sha256sum -c *.sha256)
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb fonts-dejavu-core \
+              libei1 wireplumber pipewire-bin pipewire-pulse xdg-desktop-portal gstreamer1.0-pipewire \
+              gstreamer1.0-plugins-base gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 python3-gst-1.0
+          else
+            dnf install -y ./dist/*.rpm dejavu-sans-fonts libei wireplumber pipewire-utils pipewire-pulseaudio \
+              pipewire-gstreamer gstreamer1-plugins-base python3-gstreamer1 xdg-desktop-portal
+          fi
+      - name: Test the installed Qt application without hosting
+        run: |
+          test ! -e /etc/openparsec/settings.env
+          test ! -L /etc/systemd/system/multi-user.target.wants/open-parsecd.service
+          desktop-file-validate /usr/share/applications/org.openparsec.Desktop.desktop
+          command -v pw-cat
+          command -v wireplumber
+          python3 -B - <<'PY'
+          import ctypes
+          import gi
+          ctypes.CDLL("libei.so.1")
+          gi.require_version('Gst', '1.0')
+          gi.require_version("GstApp", "1.0")
+          from gi.repository import Gst, GstApp
+          Gst.init(None)
+          for name in ('pipewiresrc', 'videoconvert', 'videoscale', 'videorate', 'appsink'):
+              assert Gst.ElementFactory.find(name), name
+          PY
+          export PYTHONPATH=/usr/lib/open-parsec/apps/control
+          python3 -B -c 'import desktop_app'
+          PYTHONPATH=$PYTHONPATH:/usr/lib/open-parsec/qt python3 -B tests/qt/smoke.py
+      - name: Remove the package
+        run: |
+          dropin=/etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf
+          install -Dm644 /dev/null "$dropin"
+          if command -v apt-get >/dev/null; then
+            apt-get remove -y open-parsec
+          else
+            rpm -e open-parsec
+          fi
+          test ! -e /usr/lib/open-parsec/bin/open-parsecd
+          test ! -e /usr/lib/systemd/system/open-parsecd.service
+          test ! -L /usr/bin/open-parsec
+          test ! -e "$dropin"

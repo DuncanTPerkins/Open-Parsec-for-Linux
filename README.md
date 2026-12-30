@@ -1,20 +1,30 @@
 # Open Parsec for Linux
 
-Host a Linux desktop for Parsec clients using DRM/Vulkan capture, NVENC or VA-API encoding, and a Qt 6 control panel built with PySide6 and QML for KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
+Host a Linux desktop for Parsec clients using direct DRM capture or the desktop sharing portal. The Qt 6 control panel uses PySide6 and QML on KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
 
 This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
 
 ## Flatpak preview
 
-Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-15) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
+Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
 
 **The Flatpak can run commands as your desktop account.** System installation requires administrator approval. The native host remains installed if you remove the panel first. Read the [Flatpak guide](docs/FLATPAK.md) and [desktop audit](docs/DESKTOP-AUDIT.md).
 
+## What changed in 0.3.0
+
+- **Settings → Connection approval** can require approval even for the owner. Keep the panel running. Unanswered requests expire after 20 seconds. Trusting a connected account in **Sessions** allows all its devices to skip the prompt, subject to guest policy. Apply changes to activate them. Owner access stays automatic by default and guest access stays off.
+- **Sessions** shows the last 64 connection events. **Dashboard** distinguishes service availability from Parsec connectivity and reports frame delivery, capture, encoding, network and audio metrics. See [diagnostics and policy](docs/TELEMETRY.md).
+- **Screens → Use the desktop sharing dialog** enables attended sharing on supported desktops. Apply, start hosting and choose a screen. Each grant allows one client and one monitor in 720p SDR at up to 30 FPS. Audio and keyboard/mouse control each require a separate choice. Direct mode remains the default for unattended hosts.
+- **Settings → Sign out** revokes the host session and stops hosting. The native installer migrates saved sessions to a machine-bound encrypted systemd credential. See [service privileges](docs/PRIVILEGES.md) and [upgrade instructions](docs/INSTALL.md).
+- The panel negotiates capabilities with the host. For all new features, update the Flatpak, then choose **Host → Update host**. Compatible older hosts can still use basic controls.
+
 ## Install
+
+For Ubuntu, Debian and Fedora, see the [native package guide](docs/DISTRIBUTION.md). Arch users can install the [pacman package](arch/README.md). Choose one host installation method.
 
 For a native source installation without Flatpak, follow these steps.
 
-Use an x86_64 Linux desktop with systemd, a Vulkan driver, a hardware H.264 or HEVC encoder and a recent stable Rust toolchain. Run these commands as the desktop user in a graphical session.
+Use an x86_64 Linux desktop with systemd, a recent stable Rust toolchain and a C++ compiler. Direct mode requires a compatible GPU and Vulkan or OpenGL for conversion. Run these commands as the desktop user in a graphical session.
 
 ```sh
 git clone https://github.com/DuncanTPerkins/Open-Parsec-for-Linux.git
@@ -36,11 +46,11 @@ The source installer uses sudo for packages and system files, installs under `/o
 The Flatpak and native installation use the same desktop panel. **Settings → Appearance → Follow the system** is the default. It tracks light and dark mode, desktop accents and high contrast through the desktop settings portal. Plasma can also supply custom palette colours. Light, Dark and Open Parsec purple are available as overrides. Existing profiles and language choices are preserved.
 
 - **Settings → System tray** lets you minimize to the tray and choose separately whether closing the window keeps the panel running. Hover over the icon for live stream and encoder information. Click to open the panel or right-click to restart the host, switch profiles or quit. With on-demand hosting, **Quit** stops the host.
-- **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen and GNOME uses Mutter.
-- **Audio** can stream selected applications through a private PulseAudio or PipeWire mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
-- **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to connect automatically. Set the limit from 1 to 16.
+- **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen, GNOME uses Mutter and compatible Wayland compositors can use wlr-randr.
+- **Audio** supports whole-output capture through native PipeWire with pw-cat and WirePlumber. Selected applications use a private PulseAudio or PipeWire Pulse mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
+- **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to request access. Set the limit from 1 to 16.
 - **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
-- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC or VA-API. Use **Test video hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
+- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC, VA-API or Software H.264. The OpenH264 fallback supports up to 60 FPS and 100 Mbit/s. Use **Test video hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
 
 **Leave HDR enabled on your monitor.** On detected HDR10/PQ displays the host automatically tone maps the stream to SDR. Highlights roll off gradually, leaving more detail in bright scenes. SDR displays pass through unchanged. To prioritize bright desktop whites, turn off **Settings → Video hardware → HDR tone mapping**. This switches the stream back to clipping highlights at SDR white. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
 
@@ -71,5 +81,7 @@ The Tanju42 and btquan branch tips were already in the upstream history at integ
 ## Licenses
 
 Host and Linux application code use the [MIT](LICENSE), with [upstream attribution and pinned commit](UPSTREAM.md). The unchanged iPadOS OpenParsec logo has a separate [GPL-3.0 notice](docs/LOGO-NOTICE.md) and [license](docs/LICENSE.GPL-3.0).
+
+The software encoder bundles [OpenH264](packaging/native/OpenH264-LICENSE.txt) and its [Rust bindings](packaging/native/openh264-rs-LICENSE.txt).
 
 This project is independent of Parsec/Unity, Lowlat and the iPadOS client maintainers. Compatibility with Parsec services is not guaranteed.

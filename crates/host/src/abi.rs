@@ -1406,7 +1406,7 @@ fn refused(error: crate::admission::Error) -> lowlat_status {
         Error::AtCapacity => LOWLAT_ERR_AT_CAPACITY,
         Error::AlreadyBegun => LOWLAT_ERR_ALREADY_BEGUN,
         Error::Withdrawn => LOWLAT_ERR_WITHDRAWN,
-        Error::Io => LOWLAT_ERR_IO,
+        Error::PortalUnavailable | Error::Io => LOWLAT_ERR_IO,
         Error::Crypto => LOWLAT_ERR_CRYPTO,
         Error::Fingerprint => LOWLAT_ERR_FINGERPRINT,
     }
@@ -2973,7 +2973,9 @@ fn described(received: &crate::events::Received) -> lowlat_event {
             // break this build rather than reach an application as a number it
             // has no name for.
             let (outcome, reason) = match outcome {
-                Outcome::ConnectivityFailed => (LOWLAT_OUTCOME_CONNECTIVITY_FAILED, 0),
+                Outcome::ConnectivityFailed | Outcome::NoCandidates => {
+                    (LOWLAT_OUTCOME_CONNECTIVITY_FAILED, 0)
+                }
                 Outcome::PeerGone => (LOWLAT_OUTCOME_PEER_GONE, 0),
                 Outcome::Undeliverable => (LOWLAT_OUTCOME_UNDELIVERABLE, 0),
                 Outcome::PeerLeft(reason) => (LOWLAT_OUTCOME_PEER_LEFT, *reason),

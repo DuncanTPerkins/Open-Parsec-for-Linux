@@ -1,27 +1,19 @@
 //! The host service: signaling on one side, the admission seam on the other.
 //!
-//! This is the only place the two meet, and deliberately so. The SDK does not
-//! link a signaling client, so something above both has to translate one into
-//! the other, and that translation is the whole of this program.
-//!
-//! Four inbound actions map onto the seam's four calls, and the seam's event
-//! queue maps back onto two outbound actions. Nothing else here is protocol.
+//! Signaling adapters translate service-specific envelopes into typed
+//! connection requests. Approval, telemetry and local control operate here
+//! and remain available when signaling reconnects.
 //!
 //!   KESSEL_WS_SERVER=... KESSEL_SESSION=... lowlatd [--name NAME] [--port N]
 //!   lowlatd session
 
 use std::net::SocketAddr;
 
-use lowlat::admission::{Admission, Config, Event, Peer, Transport};
-use lowlat_kessel::message::{
-    Answer, AnswerData, CancelRelay, Candex, CandexRelay, CandidateData, ConnUpdate, Credentials,
-    HostDataBase, OfferRelay, Relayed, no_credentials,
-};
-use lowlat_kessel::{Backoff, Client, Connect, Role};
-
-/// The generation this host implements, as the wire wants it: a string.
-const APP_V: &str = "150-104a";
-const SDK_V: u32 = 0x0006_0000;
+use lowlat::admission::{Admission, Config, Event};
+use protocol::{Connector, Signal, Signaling};
+mod approval;
+mod protocol;
+mod telemetry;
 
 /// Advertised capacity, and the only policy the seam applies. Read once and
 /// handed to both the seam and the advertisement, so the listing cannot promise
@@ -81,26 +73,30 @@ const IDLE_MS: u64 = 50;
 /// what is used.
 const ROSTER_MS: f64 = 2000.0;
 
-/// The address on a readiness marker is ignored by the receiver, so this is a
-/// placeholder rather than anywhere we can be reached. A widely deployed peer
-/// sends this exact value, which is what establishes that it is ignored.
-const READY_PLACEHOLDER: &str = "1.2.3.4";
-const READY_PORT: u16 = 1234;
-
-/// Stands in for the address on an inbound readiness marker.
-///
-/// The marker's address is ignored and must never reach the candidate table,
-/// so nothing is lost by not carrying it -- and passing a real-looking one
-/// would invite somebody to start probing it.
-const UNREAD_MARKER_ADDRESS: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0);
-
-#[tokio::main]
-async fn main() {
-    if let Err(error) = run().await {
+fn main() {
+    if let Err(error) = start() {
         lowlat_common::log_error!("lowlatd: {error}");
         std::process::exit(1);
     }
+}
+
+// Changing credentials on only the main thread of a running Tokio runtime
+// would leave privileged worker threads. Start both roles synchronously.
+fn start() -> Result<(), Box<dyn std::error::Error>> {
+    let role = std::env::args().nth(1);
+    if role.as_deref() == Some(privilege::BROKER) {
+        return Ok(privilege::serve()?);
+    }
+    let program = program_of(role.as_deref());
+    let launch = if program == Program::Service && !flag_set("--outputs") {
+        privilege::prepare()?
+    } else {
+        None
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(program, launch))
 }
 
 /// The `log` facade onto this program's own stream.
@@ -139,6 +135,7 @@ mod channel;
 mod dbus;
 mod gnome;
 mod policy;
+mod privilege;
 mod seat;
 mod sni;
 
@@ -271,52 +268,6 @@ fn read(path: &str) -> String {
 /// that stays true if the limit ever moves.
 fn occupancy(seam: &Admission) -> u32 {
     u32::try_from(seam.occupancy()).unwrap_or(u32::MAX)
-}
-
-fn advertisement(name: &str, capacity: u32, players: u32) -> ConnUpdate {
-    ConnUpdate {
-        loader_v: 0,
-        service_v: 0,
-        os: "linux".to_string(),
-        os_v: read("/proc/sys/kernel/osrelease"),
-        platform: "linux".to_string(),
-        app_v: APP_V.to_string(),
-        sdk_v: SDK_V,
-        device_id: read("/etc/machine-id"),
-        mode: "desktop".to_string(),
-        name: name.to_string(),
-        desc: String::new(),
-        game_id: String::new(),
-        secret: String::new(),
-        max_players: capacity,
-        players,
-        is_public: false,
-        guests: Vec::new(),
-    }
-}
-
-/// One outbound candidate, or a readiness marker.
-fn candex<'a>(
-    attempt: &'a str,
-    to: &'a str,
-    ip: String,
-    port: u16,
-    lan: bool,
-    from_stun: bool,
-    sync: bool,
-) -> Candex<'a> {
-    Candex {
-        attempt_id: attempt,
-        data: CandidateData {
-            base: HostDataBase::default(),
-            ip,
-            port,
-            lan,
-            from_stun,
-            sync,
-        },
-        to,
-    }
 }
 
 /// The session agent: connect outward, say what this is, and hold the
@@ -767,6 +718,8 @@ const LAYOUT_TICK_MS: u64 = 1_000;
 struct Introduced {
     /// The address an answer or a candidate goes to.
     from: String,
+    account: Option<std::num::NonZeroU64>,
+    local_id: u64,
     /// The account's name, or empty for a peer the service did not name.
     name: String,
 }
@@ -872,13 +825,10 @@ fn session_from_file(file: &str) -> &str {
         .trim()
 }
 
-async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // **Decided before any flag is read**, which is the whole of the rule: a
-    // role that depends on a line having been scanned is a role a line can be
-    // written to change. Everything after this belongs to whichever role it
-    // answered.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let program = program_of(args.iter().map(String::as_str));
+async fn run(
+    program: Program,
+    launch: Option<privilege::Launch>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // **Off by default and worth having at all only for input.** Nothing else
     // in this program says anything at this level, so the switch is in
     // practice "log every key as it is expanded", which is the one fault that
@@ -929,7 +879,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // privilege, and a host that finds that out from its first guest has
     // advertised a stream it could never produce. Nothing lit is not refused:
     // the session may not have started yet, and the stream waits for one.
-    if !flag_set("--synth") {
+    if !flag_set("--synth") && !lowlat_common::devices::portal() {
         match lowlat::display::Display::capturable() {
             lowlat::display::Capturable::Yes => {}
             lowlat::display::Capturable::NothingLit => {
@@ -952,8 +902,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // would be restarted into it every few seconds until somebody did; so
     // this says what is missing and where it goes, and exits cleanly.
     let configured = std::env::var("KESSEL_WS_SERVER").unwrap_or_default();
-    let directory = std::env::var_os("CREDENTIALS_DIRECTORY");
-    let session = session_token(directory.as_deref().map(std::path::Path::new))?;
+    let (session, listener) = if let Some(launch) = launch {
+        (launch.session, Some(launch.listener))
+    } else {
+        let directory = std::env::var_os("CREDENTIALS_DIRECTORY");
+        (
+            session_token(directory.as_deref().map(std::path::Path::new))?,
+            None,
+        )
+    };
     let configured = configured.trim();
     if configured.is_empty() || session.trim().is_empty() {
         lowlat_common::log_warn!(
@@ -975,8 +932,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         hostname
     });
-    // Declines every offer, which is the only way to exercise the refusal path
-    // against a real peer: approval is otherwise unconditional here.
+    // Apply the account policy before requesting any local approval.
     let admission_policy = policy::AdmissionPolicy {
         reject_all: flag_set("--reject"),
         allow_guests: flag_set("--allow-guests"),
@@ -1071,6 +1027,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // machine with more than one card: the encoder has to be on the device the
     // display is on, and which device that is can change while this runs.
     let backend = match flag("--encoder").as_deref() {
+        Some("software") => Some(lowlat::stream::Backend::Software),
         Some("vendor" | "nvenc") => Some(lowlat::stream::Backend::Vendor),
         Some("open" | "vaapi") => Some(lowlat::stream::Backend::Open),
         _ => None,
@@ -1133,7 +1090,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // program connects when its session starts, which is not when somebody
     // decides to stream, and nothing on the channel is load bearing either way
     // (docs/07-platforms.md section 5.1).
-    channel::listen();
+    channel::listen(listener);
     let mut seam = Admission::new(Config {
         microphone: Some(hear),
         exclusive_pointer,
@@ -1201,14 +1158,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }),
     });
 
-    let params = Connect {
-        server,
-        session_id: session,
-        role: Role::Host,
-        build: APP_V.to_string(),
-        sdk_version: SDK_V,
-        keepalive: lowlat_kessel::client::KEEPALIVE,
-    };
+    let params = protocol::Parsec::new(server, session);
 
     // Who each attempt is with, so an outbound message can be addressed. The
     // seam is addressed by attempt and knows nothing about peer identity. Both
@@ -1241,38 +1191,61 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // the bitrate forever is not a default worth having.
         full_fps: flag_set("--full-fps"),
     };
-    let mut peers: std::collections::HashMap<String, Introduced> = std::collections::HashMap::new();
-    let mut established: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut backoff = Backoff::new();
+    serve(
+        params,
+        &mut seam,
+        &name,
+        max_guests,
+        admission_policy,
+        &settings,
+    )
+    .await;
+    Ok(())
+}
+
+async fn serve<C: Connector>(
+    params: C,
+    seam: &mut Admission,
+    name: &str,
+    capacity: u32,
+    policy: policy::AdmissionPolicy,
+    settings: &app::Settings,
+) {
+    let mut peers = std::collections::HashMap::new();
+    let mut established = std::collections::HashSet::new();
+    let mut gate = approval::Gate::new(policy, policy::ApprovalPolicy::from_env());
+    let mut monitor = telemetry::Monitor::new(C::NAME);
+    let mut backoff = protocol::Backoff::new();
+    let mut delay = std::time::Duration::ZERO;
+    monitor.connecting();
+    monitor.publish(seam, &peers, &established, &gate, true);
 
     loop {
-        match Client::connect(&params).await {
-            Ok(client) => {
-                backoff.reset();
-                // **An error inside a session reconnects rather than exits.**
-                // A host that quits on one bad frame from the service takes
-                // every established guest down with it, and the guests are the
-                // thing this process exists to serve. The connection is the
-                // recoverable part; losing it is what the loop already handles.
-                match session_loop(
-                    client,
-                    &mut seam,
-                    &mut peers,
-                    &mut established,
-                    &name,
-                    max_guests,
-                    admission_policy,
-                    &settings,
-                )
-                .await
-                {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => lowlat_common::log_info!("lowlatd: signaling closed"),
-                    Err(error) => lowlat_common::log_info!("lowlatd: session failed: {error}"),
-                }
-            }
-            Err(error) => lowlat_common::log_info!("lowlatd: connect failed: {error}"),
+        // Keep existing sessions and local controls alive during DNS, the
+        // handshake and the reconnect delay. A new link cannot revive a
+        // pending approval from an earlier connection.
+        let connecting = async {
+            tokio::time::sleep(delay).await;
+            params.connect().await
+        };
+        let result = session_loop(
+            connecting,
+            seam,
+            &mut peers,
+            &mut established,
+            name,
+            capacity,
+            &mut gate,
+            settings,
+            &mut monitor,
+            &mut backoff,
+        )
+        .await;
+        if matches!(result, Ok(true)) {
+            return;
         }
+        monitor.offline(result.err());
+        gate.disconnect(&mut monitor);
 
         // Attempts that were still negotiating are gone: the peer abandoned
         // them when the connection carrying their candidates dropped. An
@@ -1284,20 +1257,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .cloned()
             .collect();
         for id in abandoned {
-            lowlat_common::log_info!("lowlatd: abandoning in-flight {id}");
             seam.end_connection(&id);
-            peers.remove(&id);
-        }
-
-        let delay = backoff.next_delay();
-        lowlat_common::log_info!("lowlatd: reconnecting in {:.1}s", delay.as_secs_f64());
-        tokio::select! {
-            _ = tokio::time::sleep(delay) => {}
-            _ = tokio::signal::ctrl_c() => {
-                lowlat_common::log_info!("lowlatd: stopping");
-                return Ok(());
+            if let Some(peer) = peers.remove(&id) {
+                monitor.note(
+                    Some(peer.local_id),
+                    "connectivity",
+                    "cancelled",
+                    "Signaling disconnected during negotiation.",
+                    None,
+                );
             }
         }
+        monitor.publish(seam, &peers, &established, &gate, true);
+        delay = backoff.next_delay();
+        lowlat_common::log_info!("lowlatd: reconnecting in {:.1}s", delay.as_secs_f64());
     }
 }
 
@@ -1307,33 +1280,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     clippy::too_many_arguments,
     reason = "one call site, and a struct here would only rename the arguments"
 )]
-async fn session_loop(
-    mut client: Client,
+async fn session_loop<S: Signaling>(
+    connecting: impl std::future::Future<Output = Result<S, protocol::Failure>>,
     seam: &mut Admission,
     peers: &mut std::collections::HashMap<String, Introduced>,
     established: &mut std::collections::HashSet<String>,
     name: &str,
     capacity: u32,
-    admission_policy: policy::AdmissionPolicy,
+    gate: &mut approval::Gate,
     settings: &app::Settings,
-) -> Result<bool, Box<dyn std::error::Error>> {
+    monitor: &mut telemetry::Monitor,
+    backoff: &mut protocol::Backoff,
+) -> Result<bool, protocol::Failure> {
+    tokio::pin!(connecting);
+    let mut client = None::<S>;
     // What was being captured the last time every guest was told. Zero until a
     // display has been opened, which is also what a host with no stream has.
     let mut captured: u32 = 0;
-    // Resent on every connection, not just the first: the service takes it as
-    // the frame that registers the session, so a reconnect without it is a
-    // connection the service has not associated with this host.
-    let _ = client.send_text("__ping__");
-    client.send(
-        "conn_update",
-        &advertisement(name, capacity, occupancy(seam)),
-    )?;
-    lowlat_common::log_info!(
-        "lowlatd: advertised as {name:?}, capacity {capacity}, {} guest(s) carried over",
-        seam.occupancy()
-    );
-
-    // When the room was last told what everyone's numbers are.
     // **Said out loud at startup.** One of its two directions ships whatever
     // the person at this machine copied, so which way it is set is not
     // something anybody should have to infer from behaviour.
@@ -1353,151 +1316,42 @@ async fn session_loop(
     let mut rostered = lowlat_common::clock::Time::now();
     // Whether the session was last told somebody is watching.
     let mut awake = false;
-    // What a tray is shown, and the part of it that is re-read on a change.
-    let mut shown = app::Shown::default();
-
     loop {
         tokio::select! {
-            message = client.recv() => {
-                let Some(message) = message else { return Ok(false) };
-                match message.action.as_str() {
-                    "offer_relay" => {
-                        let offer: OfferRelay = serde_json::from_value(message.payload)?;
-                        lowlat_common::log_info!("lowlatd: offer {} from {}", offer.attempt_id, offer.from);
-                        peers.insert(
-                            offer.attempt_id.clone(),
-                            Introduced {
-                                from: offer.from.clone(),
-                                name: offer.user.name.clone(),
-                            },
-                        );
-
-                        // Admission is the application's decision, and this
-                        // application's policy is capacity alone.
-                        // **Silence is not a refusal.** A declined answer is a
-                        // wire event the peer acts on at once; no answer at all
-                        // leaves it connecting indefinitely, because nothing in
-                        // the protocol reports a host that never replied. Every
-                        // offer gets an answer, including the ones we turn down.
-                        let refusal = if !admission_policy.allows(offer.is_owner) {
-                            Some("Open Parsec: owner-only admission policy".to_string())
-                        } else {
-                            if occupancy(seam) == 0 && !settings.output.is_empty() {
-                                seam.select_output(Some(settings.output.clone()));
-                            }
-                            let transport = if offer.data.wants_web() {
-                                Transport::Web
-                            } else {
-                                Transport::Bud
-                            };
-                            seam.new_attempt(&offer.attempt_id, Peer {
-                                ufrag: offer.data.creds.ice_ufrag,
-                                pwd: offer.data.creds.ice_pwd,
-                                aes256: offer.data.creds.aes256,
-                                transport,
-                                fingerprint: offer.data.creds.fingerprint,
-                                permissions: lowlat::inject::Permissions {
-                                    keyboard: offer.permissions.keyboard,
-                                    pointer: offer.permissions.mouse,
-                                    gamepad: offer.permissions.gamepad,
-                                },
-                                owner: offer.is_owner,
-                            })
-                            .err()
-                            .map(|error| error.to_string())
-                        };
-                        if let Some(why) = refusal {
-                            lowlat_common::log_info!("lowlatd: declining {}: {why}", offer.attempt_id);
-                            let empty = no_credentials();
-                            client.send("answer", &Answer {
-                                approved: false,
-                                attempt_id: &offer.attempt_id,
-                                data: AnswerData {
-                                    base: HostDataBase::default(),
-                                    creds: &empty,
-                                },
-                                to: &offer.from,
-                            })?;
-                            seam.end_connection(&offer.attempt_id);
-                            peers.remove(&offer.attempt_id);
-                            continue;
-                        }
-                        // **Zero: no opinion.** This service manages no
-                        // gateway mapping and no port pool, so the configured
-                        // base is the right start and the seam reports where it
-                        // landed.
-                        let host = seam.begin_p2p(&offer.attempt_id, 0)?;
-
-                        let creds = Credentials {
-                            // Empty means the attempt keys from the
-                            // fingerprint, and the answer omits the field a
-                            // peer of that generation cannot read.
-                            aes256: (!host.aes256.is_empty()).then_some(host.aes256),
-                            fingerprint: host.fingerprint,
-                            ice_ufrag: host.ufrag,
-                            ice_pwd: host.pwd,
-                        };
-                        client.send("answer", &Answer {
-                            approved: true,
-                            attempt_id: &offer.attempt_id,
-                            data: AnswerData { base: HostDataBase::default(), creds: &creds },
-                            to: &offer.from,
-                        })?;
-                        lowlat_common::log_info!("lowlatd: answered, guest bound to port {}", host.port);
-
-
+            result = &mut connecting, if client.is_none() => {
+                let connected = result?;
+                connected.advertise(name, capacity, occupancy(seam))?;
+                backoff.reset();
+                client = Some(connected);
+                monitor.online();
+                monitor.publish(seam, peers, established, gate, true);
+                lowlat_common::log_info!("lowlatd: advertised, capacity {capacity}, {} guest(s) carried over", seam.occupancy());
+            }
+            message = async {
+                match client.as_mut() {
+                    Some(connected) => connected.receive().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(client) = client.as_ref() else {continue};
+                match message {
+                    Signal::Offer(offer) => {
+                        gate.offer(&mut approval::Context {seam, client, peers, monitor, settings}, offer)?;
                     }
-                    "candex_relay" => {
-                        let relay: CandexRelay = serde_json::from_value(message.payload)?;
-                        match relay.data.read() {
-                            Relayed::Ready => {
-                                seam.add_candidate(
-                                    &relay.attempt_id,
-                                    UNREAD_MARKER_ADDRESS,
-                                    true,
-                                    lowlat::admission::Kind::Direct,
-                                );
+                    Signal::Candidate {attempt, route} => gate.candidate(seam, &attempt, route),
+                    Signal::Cancel(attempt) => {
+                        if !established.contains(&attempt) {
+                            let sequence = gate.cancel(&attempt).or_else(|| peers.remove(&attempt).map(|p| p.local_id));
+                            if sequence.is_some() {
+                                monitor.note(sequence,"signaling","cancelled","The client withdrew the connection request.",None);
                             }
-                            Relayed::Probe(addr) => {
-                                // Both of the peer's markings, classified in
-                                // one place for every caller of the seam.
-                                let kind = lowlat::admission::Kind::marked(
-                                    relay.data.lan,
-                                    relay.data.from_stun,
-                                );
-                                seam.add_candidate(&relay.attempt_id, addr, false, kind);
-                            }
-                            // Not every candidate is an address: a peer may
-                            // anonymise a host candidate behind a `.local` name
-                            // that only multicast resolution answers. Nothing
-                            // here can probe one, and saying so is the
-                            // difference between a candidate declined and a
-                            // candidate lost.
-                            Relayed::Unreadable => lowlat_common::log_info!(
-                                "lowlatd: candidate not an address, ignored: {}",
-                                relay.data.ip
-                            ),
+                            seam.end_connection(&attempt);
+                            client.advertise(name, capacity, occupancy(seam))?;
                         }
                     }
-                    "offer_cancel_relay" => {
-                        let cancel: CancelRelay = serde_json::from_value(message.payload)?;
-                        if established.contains(&cancel.attempt_id) {
-                            lowlat_common::log_info!("Open Parsec: ignoring offer withdrawal for established session {}", cancel.attempt_id);
-                            continue;
-                        }
-                        lowlat_common::log_info!("lowlatd: cancelled {}", cancel.attempt_id);
-                        seam.end_connection(&cancel.attempt_id);
-                        peers.remove(&cancel.attempt_id);
-                        client.send("conn_update", &advertisement(name, capacity, occupancy(seam)))?;
-                    }
-                    // The service closes with a reason, and the reason is the
-                    // only thing that distinguishes a bad session from a host
-                    // that is simply unknown.
-                    "close" => lowlat_common::log_info!("lowlatd: closed by the service: {}", message.payload),
-                    // An opaque passthrough channel the schema does not list.
-                    // Reported rather than dropped, so its arrival is visible.
-                    "sdk" => lowlat_common::log_info!("lowlatd: sdk message: {}", message.payload),
-                    other => lowlat_common::log_info!("lowlatd: ignoring {other}"),
+                    Signal::Closed => return Ok(false),
+                    Signal::Malformed => monitor.note(None,"signaling","malformed","Ignored an invalid signaling message.",None),
+                    Signal::Ignored => {}
                 }
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(IDLE_MS)) => {}
@@ -1570,8 +1424,31 @@ async fn session_loop(
         // **What a tray asked for, acted on here and attributed.** A tray's
         // frames wait in their own queue for the same reason a session's do:
         // only this loop may touch the guests.
+        if let Some(client) = client.as_ref() {
+            gate.expire(&mut approval::Context {
+                seam,
+                client,
+                peers,
+                monitor,
+                settings,
+            })?;
+        }
         for (who, asked) in channel::take_acted() {
-            if let Some(text) = channel::is_clipboard(&asked) {
+            if let Some((id, allow)) = approval::decision(&asked) {
+                if let Some(client) = client.as_ref() {
+                    gate.decide(
+                        &mut approval::Context {
+                            seam,
+                            client,
+                            peers,
+                            monitor,
+                            settings,
+                        },
+                        &id,
+                        allow,
+                    )?;
+                }
+            } else if let Some(text) = channel::is_clipboard(&asked) {
                 if channel::clipboard_sender(who) && !text.is_empty() && text.len() <= 524288 {
                     app::clipboard_to_guests(seam, settings, text.as_bytes());
                 }
@@ -1579,23 +1456,15 @@ async fn session_loop(
                 app::on_action(seam, settings, who, &asked);
             }
         }
-        // **Said on every pass while somebody is looking, and sent on
-        // change.** The room and the picture both move without an event this
-        // loop sees, so what a tray shows is worked out each time round and
-        // the channel decides whether it differs from what it last sent.
-        // Nothing is worked out for nobody.
-        if channel::trays() > 0 {
-            channel::state(&app::state(seam, &mut shown, peers, established));
-        }
 
         // **The display belongs to whichever session is in front of it, and
         // the login manager says which.** A user switch keeps the first
         // session alive with its helper connected, and puts a greeter with no
         // helper in front of the display; the layout in force has to be that
         // session's. Once a second: where the owning session has a helper,
-        // its last push stands; where it has none, its own sockets are asked,
-        // which root may do; where they say nothing, the picture is the
-        // desktop, which is right for a greeter on one screen.
+        // its last push stands. Only query the current owner's own session.
+        // At the greeter DRM still captures scanout. Absolute pointer input
+        // then uses the picture dimensions until a layout becomes available.
         if lowlat_common::clock::elapsed_ms(seated) >= SEAT_MS {
             seated = lowlat_common::clock::Time::now();
             // **No answer is no change.** Between one session and the next
@@ -1608,7 +1477,10 @@ async fn session_loop(
                     Some((uid, outputs)) if *uid == active && channel::helper_for(active) => {
                         Some(outputs.clone())
                     }
-                    _ => lowlat::capture::layout_of(active),
+                    _ if active == rustix::process::geteuid().as_raw() => {
+                        lowlat::capture::layout_of(active)
+                    }
+                    _ => None,
                 },
                 None => layout.clone(),
             };
@@ -1671,112 +1543,69 @@ async fn session_loop(
                     let Some(to) = peers.get(&attempt).map(|peer| &peer.from) else {
                         continue;
                     };
-                    let kind = if from_stun { "reflexive" } else { "host" };
-                    lowlat_common::log_info!("lowlatd: {kind} candidate {addr} for {attempt}");
-                    // Both flags copied from the event verbatim: the marking
-                    // is the boundary's decision, not this program's.
-                    client.send(
-                        "candex",
-                        &candex(
-                            &attempt,
-                            to,
-                            addr.ip().to_string(),
-                            addr.port(),
-                            lan,
-                            from_stun,
-                            false,
-                        ),
-                    )?;
+                    if let Some(client) = client.as_ref() {
+                        client.candidate(&attempt, to, addr, lan, from_stun)?;
+                    }
                 }
                 Event::Ready { attempt } => {
-                    let Some(to) = peers.get(&attempt).map(|peer| &peer.from) else {
+                    if let (Some(client), Some(peer)) = (client.as_ref(), peers.get(&attempt)) {
+                        client.ready(&attempt, &peer.from)?;
+                    }
+                }
+                Event::Established { attempt, .. } => {
+                    let Some(peer) = peers.get(&attempt) else {
                         continue;
                     };
-                    client.send(
-                        "candex",
-                        &candex(
-                            &attempt,
-                            to,
-                            READY_PLACEHOLDER.to_string(),
-                            READY_PORT,
-                            false,
-                            false,
-                            true,
-                        ),
-                    )?;
-                }
-                Event::Established { attempt, addr } => {
-                    lowlat_common::log_info!("lowlatd: established {attempt} over {addr}");
-                    established.insert(attempt.clone());
-                    // **Everyone is told, not just the arrival.** The room the
-                    // others are in changed too, and a guest that joined
-                    // earlier has no way to ask.
+                    monitor.note(
+                        Some(peer.local_id),
+                        "session",
+                        "established",
+                        "The client connected.",
+                        None,
+                    );
+                    established.insert(attempt);
                     app::announce_guests(seam);
-                    client.send(
-                        "conn_update",
-                        &advertisement(name, capacity, occupancy(seam)),
-                    )?;
-                }
-                // The enum is non-exhaustive, so a catch-all is required across
-                // the crate boundary even though it is the shape this project
-                // otherwise avoids. Logged rather than dropped silently, so a
-                // variant added later announces itself at runtime.
-                Event::Ended { attempt, outcome } => {
-                    lowlat_common::log_info!("lowlatd: ended {attempt}, {outcome:?}");
-                    if let lowlat::admission::Outcome::PeerLeft(code) = outcome {
-                        if let Some(hint) = policy::error_hint(code) {
-                            lowlat_common::log_warn!("Open Parsec: {hint}");
-                        }
+                    if let Some(client) = client.as_ref() {
+                        client.advertise(name, capacity, occupancy(seam))?;
                     }
-                    // Reaped whatever the reason: the loop has stopped, and
-                    // leaving the attempt registered holds its port for the
-                    // life of the host.
-                    seam.end_connection(&attempt);
-                    peers.remove(&attempt);
-                    established.remove(&attempt);
-                    // Told after the reaping, so the roster describes the room
-                    // as it is rather than as it was a moment ago.
-                    app::announce_guests(seam);
-                    client.send(
-                        "conn_update",
-                        &advertisement(name, capacity, occupancy(seam)),
-                    )?;
                 }
-                // **Answered here and nowhere below.** The identifier and the
-                // body are this application's protocol rather than the SDK's,
-                // so the choice of what they mean is made at this level and
-                // the layers under it stay ignorant of it.
-                Event::UserData { guest, id, text } => {
-                    // **The exact bytes for configuration, a length for a
-                    // person's own text.** Having the bytes beside the question
-                    // is what makes a wrong answer findable, and that reasoning
-                    // inverts for the identifiers that carry what somebody
-                    // typed or copied: the same line turns this log into a
-                    // transcript of a desktop.
-                    let printable: String = if app::carries_user_text(id) {
-                        String::new()
-                    } else {
-                        text.iter()
-                            .take(120)
-                            .map(|byte| {
-                                if byte.is_ascii_graphic() || *byte == b' ' {
-                                    char::from(*byte)
-                                } else {
-                                    '.'
-                                }
-                            })
-                            .collect()
+                Event::Ended { attempt, outcome } => {
+                    let Some(peer) = peers.remove(&attempt) else {
+                        continue;
                     };
-                    let spoken = app::on_message(seam, guest, id, &text, settings);
+                    monitor.ended(peer.local_id, outcome);
                     lowlat_common::log_info!(
-                        "lowlatd: guest {guest} sent id={id} len={} {}body={printable}",
-                        text.len(),
-                        if spoken { "" } else { "(not ours) " }
+                        "lowlatd: ended local attempt {}, {outcome:?}",
+                        peer.local_id
+                    );
+                    if let lowlat::admission::Outcome::PeerLeft(code) = outcome
+                        && let Some(hint) = policy::error_hint(code)
+                    {
+                        lowlat_common::log_warn!("Open Parsec: {hint}");
+                    }
+                    seam.end_connection(&attempt);
+                    established.remove(&attempt);
+                    app::announce_guests(seam);
+                    if let Some(client) = client.as_ref() {
+                        client.advertise(name, capacity, occupancy(seam))?;
+                    }
+                }
+                Event::Fatal { reason } => {
+                    monitor.note(
+                        None,
+                        "host",
+                        "fatal",
+                        "The host stopped the streaming session.",
+                        Some(reason),
                     );
                 }
-                other => lowlat_common::log_info!("lowlatd: unhandled seam event {other:?}"),
+                Event::UserData { guest, id, text } => {
+                    app::on_message(seam, guest, id, &text, settings);
+                }
+                _ => {}
             }
         }
+        monitor.publish(seam, peers, established, gate, false);
     }
 }
 

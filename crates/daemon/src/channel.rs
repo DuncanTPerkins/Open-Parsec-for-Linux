@@ -158,13 +158,16 @@ pub(crate) struct Greeting {
     pub(crate) can: Can,
 }
 
-/// Start listening, if the socket can be made.
-///
-/// **Failing to listen is not failing to host.** The stream never depends on
-/// anything on this channel, so a service that cannot open it says so and
-/// carries on.
-pub(crate) fn listen() {
-    match bind(SOCKET) {
+/// Linux captures the listener's peer credentials at listen time. Bind while
+/// root for the GUI and session helpers, then accept only after UID drop.
+pub(crate) fn prebind() -> std::io::Result<UnixListener> {
+    bind(SOCKET)
+}
+
+/// The system service requires a prebound listener. A standalone user
+/// process can still host without access to the system runtime directory.
+pub(crate) fn listen(bound: Option<UnixListener>) {
+    match bound.map_or_else(prebind, Ok) {
         Ok(listener) => {
             if let Err(error) = std::thread::Builder::new()
                 .name("lowlat-session".to_string())
@@ -181,10 +184,8 @@ pub(crate) fn listen() {
 
 /// Bind the socket, replacing whatever a previous run left there.
 ///
-/// **World-writable, deliberately.** Any local user may connect, which is a
-/// deferral with its cost written down rather than a position
-/// (docs/07-platforms.md section 5.1); a mode that said otherwise here would
-/// be an authorisation scheme hidden in a file permission.
+/// The root-owned runtime directory protects the endpoint. The service checks
+/// SO_PEERCRED against the configured owner before parsing a client's hello.
 fn bind(path: &str) -> std::io::Result<UnixListener> {
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent)?;
@@ -460,16 +461,16 @@ fn serve(stream: UnixStream) {
 }
 
 fn serve_for_owner(mut stream: UnixStream, owner: Option<u32>) {
-    let Some(greeting) = greet(&mut stream) else {
+    let Some(peer) = peer_of(&stream) else {
         return;
     };
-    if !crate::policy::local_allowed(greeting.peer.uid, owner) {
-        lowlat_common::log_warn!(
-            "Open Parsec: local channel refused uid={}",
-            greeting.peer.uid
-        );
+    if !crate::policy::local_allowed(peer.uid, owner) {
+        lowlat_common::log_warn!("Open Parsec: local channel refused uid={}", peer.uid);
         return;
     }
+    let Some(greeting) = greet_peer(&mut stream, peer) else {
+        return;
+    };
     lowlat_common::log_info!(
         "channel: {} connected, pid={} uid={} gid={} can={:?}",
         greeting.role.name(),
@@ -514,8 +515,12 @@ fn serve_for_owner(mut stream: UnixStream, owner: Option<u32>) {
 /// Answers `None` for every way there is not, all of which end the connection:
 /// no credentials, nothing said before the deadline, a version this build does
 /// not speak, or a role it does not know.
+#[cfg(test)]
 pub(crate) fn greet(stream: &mut UnixStream) -> Option<Greeting> {
-    let peer = peer_of(stream)?;
+    greet_peer(stream, peer_of(stream)?)
+}
+
+fn greet_peer(stream: &mut UnixStream, peer: Peer) -> Option<Greeting> {
     stream
         .set_read_timeout(Some(std::time::Duration::from_millis(HELLO_MS)))
         .ok()?;
@@ -949,6 +954,9 @@ pub(crate) fn is_bye(body: &[u8]) -> Option<String> {
 /// session, and a session reaching out arrives with an identity.
 pub(crate) fn connect(role: Role, can: Can) -> std::io::Result<UnixStream> {
     let mut stream = UnixStream::connect(SOCKET)?;
+    if !matches!(peer_of(&stream), Some(Peer { uid: 0, .. })) {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
     write_frame(&mut stream, &hello(role, can))?;
     Ok(stream)
 }

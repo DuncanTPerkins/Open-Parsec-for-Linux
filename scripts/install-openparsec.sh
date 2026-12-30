@@ -12,7 +12,16 @@ fi
 username=$(id -nu "$owner")
 case "$username" in ''|*[!a-zA-Z0-9_.-]*) echo "Unsupported local username" >&2; exit 2;; esac
 if [ -x /usr/lib/open-parsec/openparsec-apply ]; then
-    echo 'Use pacman to update the existing Arch package.' >&2
+    echo 'Use your system package manager to update the existing package.' >&2
+    exit 2
+fi
+if [ -e /etc/openparsec/settings.env ]; then
+    grep -qx "OPEN_PARSEC_OWNER_UID=$owner" /etc/openparsec/settings.env || {
+        echo 'The existing host belongs to another local account.' >&2
+        exit 2
+    }
+elif [ -s /etc/openparsec/session.cred ] || grep -qs '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+    echo 'Cannot confirm the owner of the saved session.' >&2
     exit 2
 fi
 # Ubuntu releases without a complete set of Qt Quick bindings use private, pinned wheels.
@@ -41,7 +50,7 @@ for binary in open-parsecd open-parsec-probe; do
     mv "/opt/open-parsec/bin/$binary.new" "/opt/open-parsec/bin/$binary"
 done
 install -m 755 open-parsec /opt/open-parsec/
-install -m 644 LICENSE UPSTREAM.md /opt/open-parsec/
+install -m 644 LICENSE UPSTREAM.md packaging/native/*-LICENSE.txt /opt/open-parsec/
 install -m 644 apps/control/*.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
 install -Dm644 -t /opt/open-parsec/apps/control/qml apps/control/qml/*.qml
 install -Dm644 -t /opt/open-parsec/apps/control/qml/icons apps/control/qml/icons/*.svg
@@ -70,6 +79,9 @@ fi
 if [ ! -e /etc/openparsec/session.env ]; then
     install -m 600 /dev/null /etc/openparsec/session.env
     printf 'KESSEL_SESSION=\n' > /etc/openparsec/session.env
+fi
+if [ -x /usr/bin/systemd-creds ]; then
+    /usr/bin/python3 -I /usr/local/bin/open-parsec-login --migrate
 fi
 systemctl daemon-reload
 sed -n "s/^VERSION = '\\(.*\\)'$/\\1/p" apps/control/host_setup.py > /opt/open-parsec/VERSION

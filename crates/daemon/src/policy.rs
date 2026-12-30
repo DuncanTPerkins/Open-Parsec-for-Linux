@@ -83,3 +83,55 @@ mod tests {
         assert!(error_hint(-6101).unwrap().contains("before NVENC"));
     }
 }
+
+#[derive(Default)]
+pub(crate) struct ApprovalPolicy {
+    pub(crate) required: bool,
+    trusted: std::collections::HashSet<std::num::NonZeroU64>,
+}
+
+impl ApprovalPolicy {
+    pub(crate) fn from_env() -> Self {
+        let required = std::env::var_os("OPEN_PARSEC_REQUIRE_APPROVAL");
+        let trusted = std::env::var("OPEN_PARSEC_TRUSTED_USERS").unwrap_or_default();
+        Self::parse(required.is_some_and(|value| value != "0"), &trusted)
+    }
+
+    pub(crate) fn parse(required: bool, trusted: &str) -> Self {
+        Self {
+            required,
+            trusted: trusted
+                .split(',')
+                .filter_map(|value| {
+                    let id = value.parse::<std::num::NonZeroU64>().ok()?;
+                    (id.to_string() == value).then_some(id)
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn must_ask(&self, account: Option<std::num::NonZeroU64>) -> bool {
+        self.required && !account.is_some_and(|id| self.trusted.contains(&id))
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::ApprovalPolicy;
+    use std::num::NonZeroU64;
+
+    #[test]
+    fn trust_only_canonical_positive_account_ids() {
+        let policy = ApprovalPolicy::parse(
+            true,
+            "0,0001,+2, 3,4,5 ,18446744073709551616,18446744073709551615",
+        );
+        assert!(policy.must_ask(None));
+        for id in [1, 2, 3, 5] {
+            assert!(policy.must_ask(NonZeroU64::new(id)));
+        }
+        assert!(!policy.must_ask(NonZeroU64::new(4)));
+        assert!(!policy.must_ask(NonZeroU64::new(u64::MAX)));
+        assert!(!ApprovalPolicy::default().must_ask(None));
+    }
+}

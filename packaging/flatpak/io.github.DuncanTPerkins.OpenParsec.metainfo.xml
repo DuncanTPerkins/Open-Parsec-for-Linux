@@ -4,7 +4,7 @@
   <name>Open Parsec Panel</name>
   <summary>Manage the Open Parsec Linux host</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT AND GPL-3.0-only</project_license>
+  <project_license>MIT AND GPL-3.0-only AND BSD-2-Clause</project_license>
   <developer id="io.github.duncantperkins"><name>Open Parsec contributors</name></developer>
   <description>
     <p>Choose displays, adjust video quality, route application audio and manage connected guests on your Wayland desktop.</p>
@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0-1" date="2026-12-30">
+      <description><p>Approve incoming connections, review connection history and performance, and use an encrypted saved session. Adds desktop sharing through the system dialog, software H.264 and PipeWire audio.</p></description>
+    </release>
     <release version="0.2.0-15" date="2026-12-30">
       <description><p>Monitor connections and encoder performance from the system tray, restart the host, and choose whether to minimize or close to the tray.</p></description>
     </release>

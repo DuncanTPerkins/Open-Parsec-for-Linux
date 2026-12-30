@@ -15,6 +15,7 @@ pub mod floor;
 pub mod frames;
 pub mod gate;
 pub mod microphone;
+pub(crate) mod portal;
 pub mod rate;
 pub mod session;
 pub mod stock;

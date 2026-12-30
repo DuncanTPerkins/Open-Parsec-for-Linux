@@ -8,10 +8,13 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+
+import telemetry
 
 HERE = Path(__file__).resolve().parent
 # Ubuntu installations without distribution PySide6 use the pinned private runtime.
-if HERE == Path('/opt/open-parsec/apps/control') and (HERE.parents[1] / 'qt').is_dir():
+if HERE in (Path('/opt/open-parsec/apps/control'), Path('/usr/lib/open-parsec/apps/control')) and (HERE.parents[1] / 'qt').is_dir():
     sys.path.insert(0, str(HERE.parents[1] / 'qt'))
 
 from PySide6.QtCore import QObject, Property, QTimer, Qt, Signal, Slot
@@ -28,10 +31,10 @@ from i18n import _
 from qt_theme import Appearance
 from tray import Tray
 
-if SANDBOX:
+if bridge.USE_AGENT:
     def host(action, *args):
         return bridge.call(action, *args, timeout=610 if action in (
-            'apply', 'service', 'setup-login', 'login', 'hardware') else 20)
+            'apply', 'service', 'setup-login', 'login', 'logout', 'hardware', 'portal-start') else 20)
 else:
     from companion import request as host
 
@@ -64,15 +67,15 @@ def mode_text(mode):
 
 
 class Stats:
-    """Live figures read every two seconds from the service journal and the GPU."""
+    """GPU counters and the legacy journal fallback for pre-0.3 hosts."""
     GUEST = re.compile(r'guest: attempt=\S+ .*?\bcodec=(\w+) mbps=([\d.]+).*?\bencode_ms=([\d.]+).*?\bsrtt=([\d.]+)')
     SECOND = re.compile(r'dual: video 1 .*?\bmbps=([\d.]+)')
 
     @classmethod
-    def sample(cls):
+    def sample(cls, legacy=True):
         result = {}
         try:
-            lines = host('stats').splitlines()
+            lines = host('stats').splitlines() if legacy else []
         except (OSError, ValueError, subprocess.TimeoutExpired):
             lines = []
         for line in lines:
@@ -100,6 +103,8 @@ class Stats:
 class Panel(QObject):
     """Separate change signals keep live telemetry from resetting editable controls."""
     liveChanged = Signal()
+    sessionsChanged = Signal()
+    historyChanged = Signal()
     configChanged = Signal()
     outputsChanged = Signal()
     profilesChanged = Signal()
@@ -120,7 +125,7 @@ class Panel(QObject):
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
                        closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
                        sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
-                       busy='', message='', step=i18n.saved('host_step') if SANDBOX else '',
+                       features=[], backends={}, sharing=False, remoteInput=False, sharedAudio=False, api='', hostVersion='', busy='', message='', step=i18n.saved('host_step') if SANDBOX else '',
                        available=False, loaded=False, upgrade=False, health={}, checks=[],
                        hardware='', clipboard=False, plasma=displays.PLASMA, onDemand=False,
                        wifi=None, update='', installed='', systemHelper=system.HELPER.exists(),
@@ -135,6 +140,8 @@ class Panel(QObject):
         self.channel = None
         self.state = {}
         self.metrics = {}
+        self.history = telemetry.History(self.directory / 'connections.json')
+        self.gpu = {}
         self.names = {}
         self.seen_state = False
         self.apps = []
@@ -232,10 +239,60 @@ class Panel(QObject):
 
     @Property('QVariantMap', notify=liveChanged)
     def live(self):
-        return dict(online=self.online, guests=self.state.get('guests', []),
+        direct = not self.applied.get('portal_capture')
+        backend = self.state.get('capture_backend', '')
+        mismatch = self.online and (
+            (not direct and backend != 'portal') or (direct and backend == 'portal')
+            or bool(self.applied.get('require_approval')) != bool(self.state.get('approval_required')))
+        return dict(online=self.online, signaling=self.state.get('signaling', ''),
+                    portal=backend == 'portal', policyMismatch=mismatch,
+                    structured=self.state.get('telemetry', {}).get('version') == 1, guests=self.state.get('guests', []),
                     clipboard=self.state.get('clipboard_ready', False), stats=self.metrics,
                     hostname=self.applied['name'] if self.applied['name'] != 'Open Parsec' else socket.gethostname(),
                     feeds=[self.state, self.state.get('secondary') or {}])
+
+    @Property('QVariantList', notify=historyChanged)
+    def events(self):
+        return list(reversed(self.history.items))
+
+    @Property('QVariantList', notify=sessionsChanged)
+    def guests(self):
+        return self.state.get('guests', [])
+
+    @Property('QVariantList', notify=sessionsChanged)
+    def pending(self):
+        return self.state.get('pending', [])
+
+    @Slot()
+    def clearHistory(self):
+        try:
+            self.history.clear()
+        except OSError as error:
+            self.tell(error)
+        self.historyChanged.emit()
+
+    @Slot(str, bool)
+    def decide(self, ident, allow):
+        if any(r['id'] == ident and r['expires_ms'] > time.time() * 1000 for r in self.pending):
+            self.request({'approval': {'id': ident, 'allow': allow}})
+
+    @Slot(str, bool)
+    def trustAccount(self, account, enable):
+        if 'approval' not in self.ui['features'] or 'trusted_users' not in self.config:
+            return
+        trusted = self.config['trusted_users']
+        if enable:
+            if account in trusted or not any(g.get('connected') and g.get('account') == account for g in self.guests):
+                return
+            trusted = [*trusted, account]
+        else:
+            trusted = [a for a in trusted if a != account]
+        try:
+            control.checked({'trusted_users': trusted})
+        except ValueError as error:
+            self.tell(error)
+            return
+        self.change('trusted_users', trusted)
 
     @Slot(str, result=str)
     def trText(self, text):
@@ -243,21 +300,24 @@ class Panel(QObject):
 
     def initialize(self):
         def ready(result):
-            config, on_demand, plasma, version = result
+            config, on_demand, plasma, api = result
             self.applied = dict(config)
             self.config = dict(config)
             displays.PLASMA = plasma
+            displays.WLR = api['backends'].get('display') == 'wlr-randr'
             self.update(available=True, loaded=True, onDemand=on_demand, plasma=plasma,
-                        upgrade=version != host_setup.VERSION)
+                        hostVersion=api['version'], features=api['features'], backends=api['backends'],
+                        api=f"{api['major']}.{api['minor']}")
             self.configChanged.emit()
             self.liveChanged.emit()
             self.refresh_screens()
             self.channel = Channel(self.received.emit)
+            self.refresh_portal()
             if self.applied['audio_device'] == audio.MONITOR and not on_demand:
                 self.job('mix', lambda: host('audio-start'), lambda _: self.refresh_audio())
             elif self.applied['audio_device'] == audio.MONITOR:
                 self.refresh_audio()
-            if self.ui['upgrade'] or self.ui['step']:
+            if self.ui['step']:
                 self.pageRequested.emit('host')
             if not plasma:
                 self.job('clip', lambda: host('clipboard'), lambda value: self.update(clipboard=value))
@@ -266,12 +326,11 @@ class Panel(QObject):
             self.sample()
 
         def setup():
-            config, demand, plasma = host('setup')
-            try:
-                version = host('version')
-            except (ValueError, OSError):
-                version = ''
-            return config, demand, plasma, version
+            api = host('describe')
+            if api['major'] != bridge.API_MAJOR:
+                raise ValueError(_('The host uses an incompatible API. Update the panel or host.'))
+            config, demand, plasma = host('setup', 1) if api['minor'] >= 1 else host('setup')
+            return config, demand, plasma, api
 
         def failed(error):
             self.update(loaded=True, available=False, message='' if error == bridge.MISSING else error)
@@ -307,28 +366,64 @@ class Panel(QObject):
         if self.ui['available'] and ((self.visible and self.page == 'home') or background):
             clients = set(self.names)
 
+            legacy = telemetry.aggregate(self.state, clients) is None
+
             def done(value):
-                if clients == self.names.keys():
-                    self.metrics = value
+                current = telemetry.aggregate(self.state, clients)
+                if clients == self.names.keys() and (current is None) == legacy:
+                    self.gpu = {} if legacy else value
+                    self.metrics = value if legacy else value | current
                     self.liveChanged.emit()
-            self.job('metrics', Stats.sample, done)
+            self.job('metrics', lambda: Stats.sample(legacy), done)
 
     @Slot(bool, dict)
     def render(self, online, state):
         changed = self.online != online
         previous = self.names
-        self.online, self.state = online, state
+        previous_guests, previous_pending = self.guests, self.pending
+        self.online, self.state = online, state if online else {}
+        if self.pending != previous_pending:
+            self.notify_pending(previous_pending)
+        if self.guests != previous_guests or self.pending != previous_pending:
+            self.sessionsChanged.emit()
+        try:
+            if self.history.add(self.state.get('diagnostics')):
+                self.historyChanged.emit()
+        except OSError as error:
+            self.tell(error)
+            self.historyChanged.emit()
         if online:
             self.notify_guests(state.get('guests', []))
         else:
             self.names, self.seen_state = {}, False
         if changed or previous.keys() != self.names.keys():
             self.metrics = {}
+            self.gpu = {}
             if self.names:
                 self.sample()
+        current = telemetry.aggregate(self.state, self.names)
+        if current is not None:
+            self.metrics = self.gpu | current
         self.liveChanged.emit()
         if changed and self.page == 'host':
             self.check_host()
+
+    def notify_pending(self, previous):
+        old = {r['id'] for r in previous}
+        current = {r['id'] for r in self.pending}
+        if self.notifier:
+            for ident in old - current:
+                self.notifier.withdraw_notification('request-' + ident)
+            for request in self.pending:
+                if request['id'] in old:
+                    continue
+                note = Gio.Notification.new(_('Connection request'))
+                note.set_body(request.get('name') or _('Remote client'))
+                note.set_default_action('app.show')
+                self.notifier.send_notification('request-' + request['id'], note)
+        if current - old:
+            self.pageRequested.emit('sessions')
+            self.focusRequested.emit()
 
     def notify_guests(self, guests):
         names = {g['id']: str(g.get('name') or _('Remote client')) for g in guests if g.get('connected')}
@@ -380,13 +475,17 @@ class Panel(QObject):
     def apply(self):
         try:
             submitted = control.checked(dict(self.config, output2=self.connectors()[1] or ''))
-            if 'hdr_tonemap' not in self.applied:
-                submitted.pop('hdr_tonemap')
+            # Skip fields that a legacy host does not accept.
+            for key in ('hdr_tonemap', 'require_approval', 'trusted_users', 'audio_backend', 'portal_capture'):
+                if key not in self.applied:
+                    submitted.pop(key, None)
         except ValueError as error:
             self.tell(error)
             return
 
         def work():
+            if self.ui['sharing'] and not submitted.get('portal_capture'):
+                host('portal-stop')
             if submitted['audio_device'] == audio.MONITOR:
                 host('audio-start')
             host('apply', submitted)
@@ -400,6 +499,7 @@ class Panel(QObject):
             self.liveChanged.emit()
             self.rebuild()
             self.refresh_audio()
+            self.refresh_portal()
             self.tell(_('Settings applied.'))
         self.job('apply', work, done, _('Applying settings and restarting the service…'),
                  lambda err: self.tell(_('Could not apply: {}').format(err)))
@@ -465,9 +565,34 @@ class Panel(QObject):
         primary = displays.main_screen([m for m in self.outputs if m['enabled']])
         return displays.choose(self.config, lit, primary)
 
+    def portal_result(self, result):
+        self.update(sharing=bool(result['active']), remoteInput=bool(result['input']), sharedAudio=bool(result.get('audio')))
+
+    def refresh_portal(self):
+        if 'portal-capture' in self.ui['features'] and 'share' not in self.active_jobs:
+            self.job('share', lambda: host('portal-status'), self.portal_result,
+                     failed=lambda _: self.update(sharing=False, remoteInput=False, sharedAudio=False))
+
+    @Slot(bool, bool, bool)
+    def share(self, start, remote_input, share_audio):
+        if 'portal-capture' not in self.ui['features']:
+            return
+        if start:
+            if not self.applied.get('portal_capture') or not self.live['portal'] or self.live['policyMismatch'] or self.dirty:
+                self.tell(_('Apply portal capture and start hosting before sharing.'))
+                return
+            if remote_input and 'portal-input' not in self.ui['features']:
+                return
+            self.job('share', lambda: host('portal-start', remote_input, share_audio), self.portal_result,
+                     _('Choose a screen in the system dialog…'))
+        else:
+            self.job('share', lambda: host('portal-stop'), self.portal_result, _('Stopping screen sharing…'))
+
     def watch(self):
         if not self.ui['available'] or self.mode_trial or self.ui['busy']:
             return
+        if self.ui['sharing'] or (self.visible and self.applied.get('portal_capture')):
+            self.refresh_portal()
         if self.visible and self.page == 'screens':
             self.refresh_screens()
         elif self.visible:
@@ -819,14 +944,17 @@ class Panel(QObject):
         def check():
             info = bridge.manage('check')
             try:
-                companion = host('version') == host_setup.VERSION
+                companion = host('describe')['major'] == bridge.API_MAJOR
             except (OSError, ValueError):
                 companion = False
             return info, companion
         def done(result):
             info, companion = result
-            info['current'] = info['files'] and info['version'] == host_setup.VERSION
+            info['current'] = info['files'] and companion
             info['companion'] = companion
+            info['newer'] = host_setup.newer(info['version'], host_setup.VERSION)
+            info['update'] = (info['kind'] == 'native' and info['current']
+                              and host_setup.newer(host_setup.VERSION, info['version']))
             checks = [dict(title=label, state='idle' if ok is None else 'ok' if ok else 'warn', value=detail)
                       for label, ok, detail in host_page.checks(info, self.online, companion)]
             self.update(health=info, checks=checks, checking=False)
@@ -842,6 +970,16 @@ class Panel(QObject):
     def finishSetup(self):
         self.save_step('')
         self.pageRequested.emit('home')
+
+    @Slot()
+    def logout(self):
+        if 'logout' not in self.ui['features']:
+            return
+        def done(_result):
+            self.tell(_('Signed out. Hosting stopped.'))
+            self.check_host()
+        self.job('logout', lambda: host('logout'), done, _('Revoking the saved session…'),
+                 lambda _: self.tell(_('Sign-out could not be confirmed. Check the host and your Parsec account.')))
 
     @Slot(bool)
     def login(self, setup):

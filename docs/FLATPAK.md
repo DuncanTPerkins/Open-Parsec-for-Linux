@@ -2,7 +2,7 @@
 
 ## Install from the desktop
 
-1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-15). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
+1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
 2. Review the setup screen. Leave **Start hosting at boot** off for manual hosting that stops when you quit the panel. Turn it on to keep hosting after closing the panel and to start at boot. Select **Install host** and confirm in your desktop’s administrator prompt. Setup installs missing dependencies from your distribution and the matching host from the bundle.
 3. Choose **Sign in**. The separate native helper uses Parsec’s unofficial password API and sends credentials directly to Parsec. Approve saving the session on this PC. The panel can reuse a saved sign-in for the same Linux user.
 4. Choose **Start host**. Wait for **Host connected**, review the local checks and open the dashboard. Try a connection from a second device to verify remote access.
@@ -29,18 +29,28 @@ Open **Settings → System tray** to enable **Minimize to the system tray**. Thi
 
 The installer runs from the installed Flatpak deployment. It asks for [Polkit approval](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) for installation, replacement or removal. The payload contains the binaries, files and helpers for this version. It is checked against a SHA-256 digest embedded in the installer. This detects mismatched files. It does not establish publisher identity. The installer adds the same local rule as the source installer. This allows the active local installer account to control the Open Parsec service and apply validated settings without another password.
 
-The host runs outside Flatpak. It needs privileged DRM capture, encoding, virtual input and networking. The session helper provides desktop integration. The D-Bus companion handles the panel’s normal service and desktop requests. The Flatpak receives no login password or session token through the setup interface.
+The host runs outside Flatpak. The network worker drops to the configured desktop account. Direct mode keeps a privileged device broker. Attended mode uses [the desktop portal](PRIVILEGES.md) and starts without the broker. The session helper provides desktop integration. The D-Bus companion handles the panel’s normal service and desktop requests. The Flatpak receives no login password or session token through the setup interface.
 
 ## Verify, update or remove
 
 Open **Host → Check again** to check the installed host, companion version, system and user services, local connection, active displays, Wayland, audio socket and input device. An idle on-demand host can be healthy. **Test video hardware** runs synthetic H.264 and HEVC tests with host FFmpeg if installed. Check **Log** for service errors. These checks cannot establish whether a remote client can reach this PC.
 
-* **Upgrade** by opening the newer Flatpak in your software manager. Quit any old panel, including the native tray icon, before updating. If the native host needs replacing, the panel offers **Update host**. The existing startup mode is preselected.
+* **Upgrade** by opening the newer Flatpak in your software manager. Quit any old panel, including the native tray icon, before updating. The panel supports multiple host versions. Open **Host → Update host** to install the bundled release and enable its new features. The existing startup mode is preselected.
 * **Reinstall host** restores the bundled files, helpers, permissions and services. It preserves your settings and saved session. Replacing a running host disconnects clients.
 * **Uninstall host** stops hosting and removes the native installation, user service integration and local permissions. Settings, the saved session, distribution dependencies and the Flatpak remain. To also remove the panel, uninstall it from the software manager afterward. Removing the Flatpak alone leaves the native host installed. Removing host files does not revoke the Parsec session.
 * **Pacman installations** stay under pacman’s control. Update or reinstall the package through the package manager. To switch to the bundled host, uninstall the native package from **Host** first. Setup refuses to mix the package and an installation under `/opt`.
 
-For HDR displays, the host automatically tone maps HDR10/PQ to SDR while leaving the desktop in HDR. See **Settings → Video hardware → HDR tone mapping**.
+* **DEB and RPM installations** are managed by the system package manager. Use the [native package guide](DISTRIBUTION.md) for upgrade or removal.
+
+## Choose an access policy
+
+**Direct capture** remains the default. To approve each request, turn on **Settings → Connection approval** and apply it. This includes connections from your own account. An unattended request times out after 20 seconds. Keep the panel open or in the tray. **Sessions → Trust account** skips approval for all devices on that account. Remove trusted accounts in Settings and apply the change.
+
+On desktops with ScreenCast and GStreamer PipeWire support, select **Screens → Use the desktop sharing dialog**. Apply the change and start hosting. Choose whether to share audio or request keyboard and mouse access, then select **Choose screen**. Approve one monitor in the system dialog. Connect within two minutes. This shares one 1280 × 720 SDR H.264 stream at up to 30 FPS with one client. The picture may stretch to match pointer coordinates with input enabled. **Stop sharing**, disconnecting, or revoking the desktop grant ends the share. There is no fallback to direct capture. Start another share for a new client.
+
+Audio is off by default for each attended share. Enabling audio includes every application routed to the source configured in **Audio**. Default-output PipeWire capture uses pw-cat and WirePlumber. Per-application capture needs pactl with PipeWire Pulse or PulseAudio. Input needs a compatible RemoteDesktop portal and libei. The compositor must support the requested operations.
+
+For HDR displays in direct mode, the host automatically tone maps HDR10/PQ to SDR while leaving the desktop in HDR. See **Settings → Video hardware → HDR tone mapping**.
 
 ## Build and test
 

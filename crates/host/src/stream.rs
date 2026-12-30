@@ -415,6 +415,8 @@ struct Seat {
     /// A send the transport refuses is a broken reference chain exactly as a
     /// full window is, and the guest has no other way to say so.
     missed: AtomicU32,
+    /// Frames refused after admission, kept across gate resets.
+    dropped_frames: AtomicU32,
     /// What this guest declared it can decode, as the video flag bits.
     ///
     /// Written by the guest's thread whenever the declaration changes, read by
@@ -460,6 +462,7 @@ impl Seat {
             cg_events: AtomicU32::new(0),
             measured_bits: AtomicU32::new(0),
             missed: AtomicU32::new(0),
+            dropped_frames: AtomicU32::new(0),
             refresh: AtomicU32::new(0),
             flags: AtomicU32::new(0),
             reconfigure: AtomicU32::new(0),
@@ -499,6 +502,7 @@ pub(crate) struct Shared {
     /// outer one is never given back. That is not hypothetical -- it held a
     /// capture and somebody's muted speakers across three sessions.
     held_sound: std::sync::Mutex<Option<crate::audio::Sound>>,
+    portal: crate::portal::Slot,
     /// Whether the room wants sound now, and a counter of how often that
     /// answer has changed.
     ///
@@ -525,6 +529,9 @@ pub(crate) struct Shared {
     /// its own smoothed figure, because the cadence that reports it is per
     /// guest.
     encode_us: AtomicU32,
+    /// Acquisition and encoder stage durations, separate from end-to-end time.
+    capture_us: AtomicU32,
+    encoder_us: AtomicU32,
     /// What one guest is allowed to send, in the decimal megabits the
     /// boundary reports, as `f32` bits.
     ///
@@ -843,6 +850,9 @@ impl Shared {
     /// permission withdrawn while a guest is connected reaches all three at
     /// once rather than in whatever order they happen to be called.
     pub(crate) fn seat_raw(&self, index: usize) -> Option<bool> {
+        if !self.portal.allows_audio() {
+            return None;
+        }
         let seat = self.seats.get(index)?;
         if seat.state.load(Ordering::Acquire) != seat_state::STREAMING {
             return None;
@@ -858,7 +868,7 @@ impl Shared {
 
     /// Whether sound is being captured at all.
     pub(crate) fn sound_on(&self) -> bool {
-        self.sound.on.load(Ordering::Relaxed) != 0
+        self.sound.on.load(Ordering::Relaxed) != 0 && self.portal.allows_audio()
     }
 
     /// Whether a guest that asked for the uncompressed form may have it.
@@ -1165,11 +1175,12 @@ pub enum Codec {
 
 /// Which encoder produces it.
 ///
-/// Both implement the same trait and one loop drives either. The choice is a
-/// deployment one: what the machine has, and which vendor's driver is less
-/// unhappy on it.
+/// One loop drives NVENC, VA-API and CPU H.264. An unset preference
+/// follows the selected output and allows a fallback to software.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
+    /// OpenH264 on a bounded worker, with 8-bit NV12 input.
+    Software,
     /// The open stack, through the render node.
     Open,
     /// The vendor's encoder, through its own runtime.
@@ -1370,11 +1381,27 @@ impl Stream {
     /// The same, raising what only this loop can know: what it is capturing
     /// now, and that it cannot continue.
     pub fn announcing(config: Config, raise: Option<crate::events::Sender>) -> Self {
+        let mut config = config;
+        if crate::portal::enabled() {
+            // A portal denial must never fall through to direct screen capture.
+            config.backend = Some(Backend::Software);
+            config.display = false;
+            config.width = 1280;
+            config.height = 720;
+            config.fps = 30;
+            config.accept_microphone = false;
+        }
+        if config.backend == Some(Backend::Software) {
+            config.codec = Codec::H264;
+            config.ten_bit = false;
+            config.chroma_444 = false;
+        }
         let shared = Arc::new(Shared {
             seats: core::array::from_fn(|_| Seat::new()),
             pool: Pool::new(POOL_SLOTS, max_frame_bytes()),
             audio: crate::audio::pool(),
             held_sound: std::sync::Mutex::new(None),
+            portal: crate::portal::Slot::default(),
             sound_demand: AtomicU32::new(0),
             sound_epoch: AtomicU32::new(0),
             sound_live: config.audio.as_ref().map_or_else(
@@ -1383,6 +1410,8 @@ impl Stream {
             ),
             sound: SoundCells::new(&config),
             encode_us: AtomicU32::new(0),
+            capture_us: AtomicU32::new(0),
+            encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
             applied_bits: AtomicU32::new(0),
@@ -1476,6 +1505,10 @@ impl Stream {
             })
     }
 
+    pub(crate) fn reserve_portal(&self) -> std::io::Result<Arc<crate::portal::Grant>> {
+        self.shared.portal.reserve()
+    }
+
     /// Capture a different output, without ending anybody's session.
     ///
     /// **It costs one coded refresh and nothing else.** The encoder and the
@@ -1485,6 +1518,9 @@ impl Stream {
     /// Nothing is special-cased for two outputs of equal size, because the
     /// content is entirely different and the refresh is owed either way.
     pub fn select_output(&self, id: Option<String>) {
+        if crate::portal::enabled() {
+            return;
+        }
         let Some(outputs) = self.outputs.as_ref() else {
             return;
         };
@@ -1632,6 +1668,7 @@ impl Seats {
                 seat.stale.store(0, Ordering::Relaxed);
                 seat.measured_bits.store(0, Ordering::Relaxed);
                 seat.missed.store(0, Ordering::Relaxed);
+                seat.dropped_frames.store(0, Ordering::Relaxed);
                 seat.refresh.store(0, Ordering::Relaxed);
                 // **The declaration belongs to the guest, not to the seat.**
                 // Left standing, an arriving guest would be counted in the
@@ -1832,6 +1869,21 @@ impl SeatHold {
         Some(held.state)
     }
 
+    pub(crate) fn dropped_frames(&self) -> u32 {
+        self.shared
+            .seats
+            .get(self.index)
+            .map_or(0, |seat| seat.dropped_frames.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn capture_ms(&self) -> f64 {
+        f64::from(self.shared.capture_us.load(Ordering::Relaxed)) / 1000.0
+    }
+
+    pub(crate) fn encoder_ms(&self) -> f64 {
+        f64::from(self.shared.encoder_us.load(Ordering::Relaxed)) / 1000.0
+    }
+
     /// Capture to bitstream collected for the last picture, in milliseconds.
     ///
     /// What the encode-latency message carries, once a guest has smoothed it.
@@ -1909,6 +1961,7 @@ impl SeatHold {
     pub fn missed_frame(&self) {
         if let Some(seat) = self.shared.seats.get(self.index) {
             seat.missed.fetch_add(1, Ordering::Relaxed);
+            seat.dropped_frames.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -2141,9 +2194,18 @@ fn run(
         let exit = match vulkan_exit {
             Some(exit) => exit,
             None => match backend {
+                Backend::Software => run_software(shared, arrivals, config.clone(), &mut roster),
                 Backend::Open => run_open(shared, arrivals, config.clone(), &mut roster),
                 Backend::Vendor => run_vendor(shared, arrivals, config.clone(), &mut roster),
             },
+        };
+        // Retry only encoder setup and only after the ordinary preference
+        // downgrade reaches the 8-bit H.264 baseline.
+        let exit = if automatic_software(&config, &exit) {
+            lowlat_common::log_warn!("stream: hardware encoding unavailable, trying CPU H.264");
+            run_software(shared, arrivals, config.clone(), &mut roster)
+        } else {
+            exit
         };
         match exit {
             Exit::Stopped => return,
@@ -2569,6 +2631,7 @@ fn chroma_census(config: &Config) -> Result<(), &'static str> {
         return Ok(());
     }
     match config.backend {
+        Some(Backend::Software) => Err("software encoding supports H.264 4:2:0"),
         Some(Backend::Vendor) => vendor_census(ten_bit),
         Some(Backend::Open) => open_census(ten_bit),
         None => {
@@ -2894,6 +2957,79 @@ fn render_nodes(
         nodes[..=index].rotate_right(1);
     }
     nodes
+}
+
+fn automatic_software(config: &Config, exit: &Exit) -> bool {
+    config.backend.is_none()
+        && config.codec == Codec::H264
+        && !config.ten_bit
+        && !config.chroma_444
+        && matches!(
+            exit,
+            Exit::Failed(status::ENCODER_UNAVAILABLE | status::ENCODER_CAPABILITIES)
+        )
+}
+
+fn run_software(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    mut config: Config,
+    roster: &mut Roster,
+) -> Exit {
+    use lowlat_encode::software::{Encoder, MAX_FPS};
+    config.backend = Some(Backend::Software);
+    let refresh = if config.display {
+        let Some((width, height, hz)) = await_display(config.output.as_deref()) else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        config.width = width;
+        config.height = height;
+        hz
+    } else {
+        0
+    };
+    shared.publish_picture(config.width, config.height);
+    config.fps = settle_pace(shared, paced(config.fps, refresh).min(MAX_FPS), refresh);
+    let mut encoder =
+        match Encoder::new(config.width, config.height, config.fps, start_bps(&config)) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                lowlat_common::log_error!("stream: software H.264 unavailable: {error}");
+                return Exit::Failed(status::ENCODER_CAPABILITIES);
+            }
+        };
+    let mut desktop = if config.display {
+        match crate::display::Display::open(
+            2,
+            colour_of(&config),
+            false,
+            config.output.as_deref(),
+            config.convert,
+            crate::display::Register::Software,
+        ) {
+            Ok(desktop) => Some(desktop),
+            Err(error) => {
+                lowlat_common::log_error!("stream: CPU capture could not be opened: {error}");
+                return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+            }
+        }
+    } else {
+        None
+    };
+    lowlat_common::log_info!(
+        "stream: OpenH264 {}x{} at {} fps",
+        config.width,
+        config.height,
+        config.fps
+    );
+    encode_loop(
+        shared,
+        arrivals,
+        config,
+        roster,
+        &mut encoder,
+        desktop.as_mut(),
+    )
 }
 
 fn run_open(
@@ -3634,14 +3770,19 @@ mod pace_tests {
     }
 }
 
-/// Handing over a picture that is already on the device.
-///
-/// **Host-local and deliberately narrow.** One backend can take a frame this
-/// way today and the other cannot, so putting it on the encoder interface would
-/// be an abstraction over a single implementation. When the second exists it
-/// moves there and this goes away, which is the point at which a type parameter
-/// would have earned its place.
+/// Hardware encoders accept an existing registration. Software reads back
+/// the converted image only when it has room for a new picture.
 trait FromDevice {
+    fn submit_display(
+        &mut self,
+        desktop: &crate::display::Display,
+        force_keyframe: bool,
+    ) -> Result<bool, crate::display::Error> {
+        Ok(desktop
+            .presented()
+            .is_some_and(|input| self.submit_from_device(input, force_keyframe)))
+    }
+
     /// True when the picture was queued. False is back pressure or a backend
     /// that does not take frames this way, and the caller treats both the same:
     /// it goes round and tries again.
@@ -3650,6 +3791,26 @@ trait FromDevice {
         registration: &crate::display::Registration,
         force_keyframe: bool,
     ) -> bool;
+}
+
+impl FromDevice for lowlat_encode::software::Encoder {
+    fn submit_display(
+        &mut self,
+        desktop: &crate::display::Display,
+        force_keyframe: bool,
+    ) -> Result<bool, crate::display::Error> {
+        if !self.can_submit() {
+            return Ok(false);
+        }
+        let (y, uv) = desktop.read_nv12()?;
+        self.submit_nv12(y, uv, force_keyframe)
+            .map(|()| true)
+            .map_err(|_| crate::display::Error::Register)
+    }
+
+    fn submit_from_device(&mut self, _: &crate::display::Registration, _: bool) -> bool {
+        false
+    }
 }
 
 impl FromDevice for lowlat_encode::nvenc::Encoder<'_> {
@@ -3725,6 +3886,16 @@ fn encode_loop<E: Encoder + FromDevice>(
     display: Option<&mut crate::display::Display>,
 ) -> Exit {
     let mut display = display;
+    // A portal stream has exactly one source. Failure to obtain it must
+    // never expose a physical output or send synthetic test pictures.
+    let mut portal = if crate::portal::enabled() {
+        let Ok(source) = shared.portal.source() else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        Some(source)
+    } else {
+        None
+    };
     // Read once, on the way in: the loop only has to notice that it moved.
     let asked_at = shared.output_asked.load(Ordering::Acquire);
     // **Said once, here, where both backends meet.** The picture's size is
@@ -3890,6 +4061,9 @@ fn encode_loop<E: Encoder + FromDevice>(
         // else.** Switching sound off while a host runs arrives the same way.
         reconcile_sound(shared, active.len(), &config);
         if active.is_empty() {
+            if portal.is_some() {
+                return Exit::Rediscover("portal guest left");
+            }
             std::thread::sleep(IDLE_WAIT);
             next_frame_ms = lowlat_common::clock::elapsed_ms(started);
             continue;
@@ -3913,7 +4087,9 @@ fn encode_loop<E: Encoder + FromDevice>(
         // stream spends itself rebuilding. Cleared when the output moves,
         // because the refusal belonged to a device rather than to the guests.
         let asked = consensus(shared, active) & !shared.refused.load(Ordering::Relaxed);
-        let wanted = if asked & lowlat_core::init::FLAG_HEVC != 0 {
+        let wanted = if config.backend != Some(Backend::Software)
+            && asked & lowlat_core::init::FLAG_HEVC != 0
+        {
             Codec::H265
         } else {
             Codec::H264
@@ -4205,6 +4381,9 @@ fn encode_loop<E: Encoder + FromDevice>(
             // only when the counter moved, so an unchanged stream pays one
             // load a pass.
             if take_live_video(shared, &mut video_seen, &mut live) {
+                if config.backend == Some(Backend::Software) {
+                    live.fps = live.fps.min(config.fps);
+                }
                 interval_ms = 1000.0 / f64::from(live.fps.max(1));
                 budget.reconfigure(
                     crate::rate::from_decimal_mbps(live.bitrate_mbps),
@@ -4225,18 +4404,20 @@ fn encode_loop<E: Encoder + FromDevice>(
                 lowlat_common::clock::Time::now(),
             ));
 
-            let synthetic = if display.is_none() {
-                Some(source.acquire())
+            let (cpu_frame, changed) = if let Some(source) = portal.as_mut() {
+                match source.acquire() {
+                    Ok((frame, changed)) => (Some(frame), changed),
+                    Err(_) => return Exit::Failed(status::CAPTURE_UNAVAILABLE),
+                }
+            } else if display.is_none() {
+                (Some(source.acquire()), true)
             } else {
-                None
+                (None, ready.is_none_or(|got| got.changed))
             };
             let captured_at = ready
                 .map(|got| got.at)
-                .or_else(|| synthetic.as_ref().map(|frame| frame.captured_at))
+                .or_else(|| cpu_frame.as_ref().map(|frame| frame.captured_at))
                 .unwrap_or(began);
-            // **The generator has no summary and its frames all differ**, so a
-            // stream without a display is untouched by any of this.
-            let changed = ready.is_none_or(|got| got.changed);
             // **What the acquire cost, not when the picture is stamped.** A
             // display reports the moment it began, because that is when the
             // picture on screen was the one being taken and it is what the
@@ -4246,10 +4427,14 @@ fn encode_loop<E: Encoder + FromDevice>(
             // import and the conversion submit. The conversion's own wait is
             // the convert stage, recorded above, which is the figure that
             // used to hide in here.
-            stages.acquire.record(lowlat_common::clock::diff_ms(
+            let capture_ms = lowlat_common::clock::diff_ms(
                 began,
                 acquired_at.unwrap_or_else(lowlat_common::clock::Time::now),
-            ));
+            );
+            stages.acquire.record(capture_ms);
+            shared
+                .capture_us
+                .store(micros(capture_ms), Ordering::Relaxed);
 
             // **The tick is the frame.** The controller counts its periods in
             // ticks, so this belongs here and not on the poll pass.
@@ -4321,13 +4506,18 @@ fn encode_loop<E: Encoder + FromDevice>(
             // **Not an early return.** The wait at the foot of the loop is what
             // keeps this thread off the processor, and skipping it to skip a
             // frame would turn a suppressed stream into a spinning one.
-            let queued = match (send, &synthetic, display.as_deref_mut()) {
+            let queued = match (send, &cpu_frame, display.as_deref_mut()) {
                 (false, _, _) => false,
                 (true, Some(frame), _) => encoder.submit(frame, force_keyframe).is_ok(),
-                (true, None, Some(desktop)) => match desktop.presented() {
-                    Some(input) => encoder.submit_from_device(input, force_keyframe),
-                    None => false,
-                },
+                (true, None, Some(desktop)) => {
+                    match encoder.submit_display(desktop, force_keyframe) {
+                        Ok(queued) => queued,
+                        Err(error) => {
+                            lowlat_common::log_error!("stream: CPU readback failed: {error}");
+                            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+                        }
+                    }
+                }
                 (true, None, None) => false,
             };
             if queued {
@@ -4879,7 +5069,10 @@ fn stream_dump(bitstream: &[u8], keyframe: bool) {
         };
         let data = open(&path)?;
         let index = open(&index_path)?;
-        lowlat_common::log_info!("stream: dumping coded pictures to {}", path.to_string_lossy());
+        lowlat_common::log_info!(
+            "stream: dumping coded pictures to {}",
+            path.to_string_lossy()
+        );
         Some(std::sync::Mutex::new(Dump {
             data,
             index,
@@ -4940,29 +5133,36 @@ fn collect<E: Encoder>(
                 keyframe,
             }) => {
                 let len = bitstream.len();
+                if len == 0 {
+                    // OpenH264 can skip a picture under rate pressure. It
+                    // did not become a reference, so no refresh is needed.
+                    in_flight.pop_front();
+                    for guest in active {
+                        if let Some(seat) = shared.seats.get(guest.seat) {
+                            seat.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    continue;
+                }
                 stream_dump(bitstream, keyframe);
                 let collected_at = lowlat_common::clock::Time::now();
                 // The oldest picture in the encoder is the one that came back.
                 let (captured_at, submitted_at) = in_flight
                     .pop_front()
                     .unwrap_or((collected_at, collected_at));
-                stages
-                    .encode
-                    .record(lowlat_common::clock::diff_ms(submitted_at, collected_at));
+                let encoder_ms = lowlat_common::clock::diff_ms(submitted_at, collected_at);
+                stages.encode.record(encoder_ms);
+                shared
+                    .encoder_us
+                    .store(micros(encoder_ms), Ordering::Relaxed);
                 // Stamped against the capture, which is what every latency
                 // figure in docs/05-host.md section 10 is measured from. A
                 // stage that restamps it destroys the measurement rather than
                 // merely losing it.
-                let elapsed_us = lowlat_common::clock::diff_ms(captured_at, collected_at) * 1000.0;
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "clamped to the range before the conversion"
-                )]
-                shared.encode_us.store(
-                    elapsed_us.clamp(0.0, f64::from(u32::MAX)) as u32,
-                    Ordering::Relaxed,
-                );
+                let elapsed_ms = lowlat_common::clock::diff_ms(captured_at, collected_at);
+                shared
+                    .encode_us
+                    .store(micros(elapsed_ms), Ordering::Relaxed);
 
                 let now_ms = lowlat_common::clock::elapsed_ms(started);
                 let Some(mut writer) = shared.pool.acquire() else {
@@ -5073,6 +5273,12 @@ fn deliver(
             && let Some(guest) = guests.get_mut(*index)
         {
             guest.mark_skipping();
+            if let Some(seat) = active
+                .get(*index)
+                .and_then(|entry| shared.seats.get(entry.seat))
+            {
+                seat.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -5081,6 +5287,15 @@ fn deliver(
             let _ = entry.wake.notify();
         }
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped before conversion"
+)]
+fn micros(ms: f64) -> u32 {
+    (ms * 1000.0).clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 /// Fragments one coded frame occupies, header and prefix included.
@@ -5107,7 +5322,13 @@ mod tests {
     fn render_nodes_prefer_the_display_then_try_other_gpus() {
         let dir = std::env::temp_dir().join(format!("open-parsec-nodes-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        for name in ["card0", "renderD132", "renderD", "renderD129", "renderD128.old"] {
+        for name in [
+            "card0",
+            "renderD132",
+            "renderD",
+            "renderD129",
+            "renderD128.old",
+        ] {
             std::fs::File::create(dir.join(name)).unwrap();
         }
         let first = dir.join("renderD129");
@@ -5295,6 +5516,7 @@ mod tests {
             let shared = Arc::new(Shared {
                 audio: crate::audio::pool(),
                 held_sound: std::sync::Mutex::new(None),
+                portal: crate::portal::Slot::default(),
                 sound_demand: AtomicU32::new(0),
                 sound_epoch: AtomicU32::new(0),
                 sound: SoundCells::new(&test_config(Codec::H264)),
@@ -5302,6 +5524,8 @@ mod tests {
                 seats: core::array::from_fn(|_| Seat::new()),
                 pool: Pool::new(slots, max_frame_bytes()),
                 encode_us: AtomicU32::new(0),
+                capture_us: AtomicU32::new(0),
+                encoder_us: AtomicU32::new(0),
                 audio_encode_us: AtomicU32::new(0),
                 allowed_bits: AtomicU32::new(0),
                 applied_bits: AtomicU32::new(0),
@@ -5373,12 +5597,15 @@ mod tests {
             audio: crate::audio::pool(),
             sound: SoundCells::new(&test_config(Codec::H264)),
             held_sound: std::sync::Mutex::new(None),
+            portal: crate::portal::Slot::default(),
             sound_demand: AtomicU32::new(0),
             sound_epoch: AtomicU32::new(0),
             sound_live: Arc::new(lowlat_audio::Wanted::default()),
             seats: core::array::from_fn(|_| Seat::new()),
             pool: Pool::new(POOL_SLOTS, max_frame_bytes()),
             encode_us: AtomicU32::new(0),
+            capture_us: AtomicU32::new(0),
+            encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
             applied_bits: AtomicU32::new(0),
@@ -5482,6 +5709,78 @@ mod tests {
             full_fps: false,
             cg_level: 1,
         }
+    }
+
+    #[test]
+    fn software_fallback_only_for_auto_baseline_encoder_setup() {
+        let mut config = test_config(Codec::H264);
+        let unavailable = Exit::Failed(status::ENCODER_UNAVAILABLE);
+        assert!(!automatic_software(&config, &unavailable));
+        config.backend = None;
+        assert!(automatic_software(&config, &unavailable));
+        assert!(!automatic_software(
+            &config,
+            &Exit::Failed(status::CAPTURE_UNAVAILABLE)
+        ));
+        config.codec = Codec::H265;
+        assert!(!automatic_software(&config, &unavailable));
+    }
+
+    #[test]
+    fn software_guest_receives_only_h264_when_requesting_hevc() {
+        let mut config = test_config(Codec::H265);
+        config.backend = Some(Backend::Software);
+        let stream = Stream::start(config);
+        let wake = lowlat_net::Wake::new().unwrap();
+        let seat = stream
+            .seats()
+            .take(wake.handle().unwrap(), wake.handle().unwrap())
+            .unwrap();
+        seat.declare(lowlat_core::init::FLAG_BASE | lowlat_core::init::FLAG_HEVC);
+        let mut frames = 0;
+        until("software frames", || {
+            while let Some(frame) = seat.next_frame() {
+                assert!(frame.bytes().starts_with(&[0, 0, 0, 1]));
+                frames += 1;
+            }
+            frames >= 4
+        });
+        assert_eq!(seat.colour(), Some((Codec::H264, false, false)));
+    }
+
+    #[test]
+    fn software_skip_retires_one_timestamp_and_publishes_no_frame() {
+        let (shared, stream, _joins) = parked();
+        let wake = lowlat_net::Wake::new().unwrap();
+        let seat = stream
+            .seats()
+            .take(wake.handle().unwrap(), wake.handle().unwrap())
+            .unwrap();
+        let active = [Active {
+            seat: seat.index,
+            wake: wake.handle().unwrap(),
+        }];
+        let mut encoder = fake_encoder();
+        encoder.unit.clear();
+        encoder.queued.push_back(false);
+        let now = lowlat_common::clock::Time::now();
+        let mut pending = std::collections::VecDeque::from([(now, now)]);
+        let mut roster = Roster::default();
+        let outcome = collect(
+            &shared,
+            &mut encoder,
+            &mut roster.gate,
+            &active,
+            &mut [],
+            &mut pending,
+            &mut Stages::default(),
+            now,
+            &mut Refreshes::default(),
+        );
+        assert!(!outcome.failed && !outcome.keyframe);
+        assert!(pending.is_empty());
+        assert!(seat.next_frame().is_none());
+        assert_eq!(seat.dropped_frames(), 1);
     }
 
     fn fake_encoder() -> Fake {
@@ -5710,12 +6009,15 @@ mod tests {
             audio: crate::audio::pool(),
             sound: SoundCells::new(&test_config(Codec::H264)),
             held_sound: std::sync::Mutex::new(None),
+            portal: crate::portal::Slot::default(),
             sound_demand: AtomicU32::new(0),
             sound_epoch: AtomicU32::new(0),
             sound_live: Arc::new(lowlat_audio::Wanted::default()),
             seats: core::array::from_fn(|_| Seat::new()),
             pool: Pool::new(2, 64),
             encode_us: AtomicU32::new(0),
+            capture_us: AtomicU32::new(0),
+            encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
             applied_bits: AtomicU32::new(0),

@@ -1,16 +1,22 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
-pkgver=0.2.0
-pkgrel=15
+pkgver=0.3.0
+pkgrel=1
 pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
-license=('MIT' 'GPL-3.0-only')
+license=('MIT' 'GPL-3.0-only' 'BSD-2-Clause')
 depends=('libgcc' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'pyside6' 'qt6-declarative' 'qt6-svg' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
-makedepends=('cargo' 'glslang' 'spirv-tools')
+makedepends=('cargo' 'glslang' 'spirv-tools' 'nasm')
 optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
             'libkscreen: display modes on Plasma'
+            'wlr-randr: display modes with wlr-output-management'
+            'wireplumber: native PipeWire desktop audio capture'
+            'gst-plugin-pipewire: desktop portal video'
+            'gst-plugins-base: desktop portal video conversion'
+            'gst-python: Python bindings for portal video'
+            'libei: keyboard and mouse through the desktop portal'
             'networkmanager: turn off Wi-Fi power saving in the panel'
             'vulkan-radeon: AMD capture conversion'
             'vulkan-intel: Intel capture conversion'
@@ -22,7 +28,7 @@ install=open-parsec.install
 # makepkg's LTO flags break the C and assembly in ring; Cargo does its own.
 options=('!lto' '!debug')
 source=('open-parsec-setup')
-sha256sums=('b191c54f336764ff143e0bbe208c20ff13f3eff3204a3572c5623c125826eb37')
+sha256sums=('bd8517d1639a67ae9b8355ceacb6a601c11bbe08708e4aa135aada3ce6f44286')
 
 prepare() {
   local tree="$srcdir/$pkgname-$pkgver"
@@ -86,6 +92,6 @@ package() {
   # Remote keyboard, mouse and gamepads go through uinput.
   echo uinput | install -Dm644 /dev/stdin "$pkgdir/etc/modules-load.d/open-parsec.conf"
 
-  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE UPSTREAM.md \
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE UPSTREAM.md packaging/native/*-LICENSE.txt \
     apps/control/assets/LICENSE.GPL-3.0 apps/control/assets/NOTICE.md
 }

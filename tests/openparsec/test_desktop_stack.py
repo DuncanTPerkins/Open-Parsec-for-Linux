@@ -44,11 +44,28 @@ class AccountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(login.subprocess, 'run') as run:
             path = Path(tmp) / 'session.env'
             path.write_text('OTHER=ok\nKESSEL_SESSION=old\nKESSEL_SESSION=older\n')
-            with mock.patch.object(login, 'ENV_FILE', path):
+            drop = Path(tmp) / 'test.d/credential.conf'
+            seal = path.with_suffix('.cred')
+            with mock.patch.object(login, 'ENV_FILE', path), mock.patch.object(login, 'DROP_IN', drop), \
+                    mock.patch.object(login, 'credential') as creds:
+                creds.side_effect = [b'sealed', b'broken']
+                with self.assertRaises(ValueError):
+                    login.install('mock==', False)
+                self.assertEqual(login.read_session(), 'older')
+                self.assertFalse(seal.exists())
+                creds.side_effect = [b'sealed', b'KESSEL_SESSION=mock==\n', b'KESSEL_SESSION=mock==\n']
                 login.install('mock==', False)
-                self.assertEqual(path.read_text(), 'OTHER=ok\nKESSEL_SESSION=mock==\n')
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                run.assert_not_called()
+                self.assertEqual(login.read_session(), 'mock==')
+                self.assertIn(f'LoadCredentialEncrypted=session.env:{seal}', drop.read_text())
+                self.assertEqual(path.read_text(), 'OTHER=ok\nKESSEL_SESSION=\n')
+                self.assertEqual(seal.read_bytes(), b'sealed')
+                for item in (path, seal, drop):
+                    self.assertEqual(stat.S_IMODE(item.stat().st_mode), 0o600)
+                run.assert_called_once_with(['/usr/bin/systemctl', 'daemon-reload'], check=True)
+                login.install('', False)
+                self.assertFalse(drop.exists())
+                self.assertFalse(seal.exists())
+                self.assertFalse(login.read_session())
 
     def test_service_uses_systemd_credential(self):
         unit = (ROOT / 'packaging/openparsec/open-parsecd.service').read_text()

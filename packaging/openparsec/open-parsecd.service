@@ -27,15 +27,10 @@ ExecStartPre=-+/usr/bin/nvidia-modprobe -u -c=0
 Restart=on-failure
 RestartSec=2
 
-# **Root, and it is a product decision rather than a packaging detail**
-# (docs/07-platforms.md section 6.1). Reading the buffer handles of what a
-# display is scanning out needs CAP_SYS_ADMIN, which is already the whole
-# machine; and a session's sockets -- the sound server's, the compositor's, the
-# greeter's -- live in runtime directories that admit their owner and root and
-# nobody else. A dedicated account carrying the capability was measured to be
-# refused at each of those doors. The bounding set keeps root to what capture,
-# the device nodes and those directories need.
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+# The launcher binds the control socket and starts its private device child
+# before dropping groups, UID and all capabilities. Only the isolated child
+# keeps CAP_SYS_ADMIN for DRM GETFB2. See docs/PRIVILEGES.md.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SYS_ADMIN
 NoNewPrivileges=yes
 
 # Where the session side connects, created and torn down with the service.
@@ -64,6 +59,8 @@ DeviceAllow=char-drm rw
 DeviceAllow=char-nvidia rwm
 DeviceAllow=char-nvidia-uvm rwm
 DeviceAllow=/dev/uinput rw
+# Read the VT keyboard mode before sending the secure attention chord.
+DeviceAllow=/dev/tty0 r
 
 # **Not `strict`, deliberately.** The session's own sockets live under /run,
 # and a read-only /run refuses a connection to one, which would take the

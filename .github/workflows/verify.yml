@@ -19,9 +19,11 @@ jobs:
       - run: sudo apt-get update
       - name: Install desktop bindings and software graphics drivers
         run: |
-          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 libpulse0 libopus0 \
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 libpulse0 libopus0 nasm dbus-x11 libglib2.0-bin \
+            python3-gst-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base libei1 \
             libvulkan1 mesa-vulkan-drivers libegl1 libegl-mesa0 libgl1-mesa-dri libgbm1 libgles2
       - run: /usr/bin/python3 -m unittest discover -s tests/openparsec
+      - run: PATH=/usr/bin:/bin sh tests/desktop-agent.sh
       - run: cargo test --locked --release --workspace --lib --bins
   flatpak:
     runs-on: ubuntu-24.04
@@ -30,7 +32,7 @@ jobs:
       - name: Check desktop metadata
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak appstream desktop-file-utils
+          sudo apt-get install -y flatpak appstream desktop-file-utils nasm
           desktop-file-validate packaging/flatpak/*.desktop
           appstreamcli validate --no-net packaging/flatpak/*.xml
       - run: sh scripts/build-openparsec.sh release

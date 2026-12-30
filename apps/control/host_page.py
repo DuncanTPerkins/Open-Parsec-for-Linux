@@ -1,5 +1,4 @@
 """Read-only host checks for the setup and maintenance page."""
-import host_setup
 from i18n import _
 
 
@@ -8,7 +7,9 @@ def checks(info, connected, companion):
     installed = info['kind'] != 'missing'
     idle = not info['boot'] and info['service'] == 'inactive'
     version = info['version'] or (_('Older installation') if installed else _('Not installed'))
-    yield _('Host files'), info['files'] and info['version'] == host_setup.VERSION, version
+    yield _('Host files'), info['files'], version
+    if info.get('sealed') is not None:
+        yield _('Saved session'), info['sealed'], _('Encrypted') if info['sealed'] else _('Sign in to save a session')
     yield _('Desktop companion'), companion, _('Connected') if companion else _('Unavailable')
     for key, title in [('service', _('Hosting service')), ('session', _('Session helper'))]:
         state = info[key]

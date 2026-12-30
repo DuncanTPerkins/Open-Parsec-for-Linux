@@ -44,6 +44,76 @@ def _(text):
 
 
 FRENCH = {
+    'The running host has different capture or approval settings. Stop hosting and apply your settings before connecting.':
+        'Les paramètres de capture ou de confirmation de l’hôte actif sont différents. Arrêtez l’hébergement et appliquez les réglages avant de vous connecter.',
+    'Account #{}': 'Compte n° {}',
+    'All devices signed into account #{} will skip approval after you apply settings. Guest limits still apply.':
+        'Après application, tous les appareils connectés au compte n° {} seront dispensés de confirmation. Les limites d’invités restent en vigueur.',
+    'Allow once': 'Autoriser une fois',
+    'Application audio needs a running PulseAudio or PipeWire Pulse server and pactl.':
+        'Le son par application nécessite un serveur PulseAudio ou PipeWire Pulse actif ainsi que pactl.',
+    'Apply portal capture and start hosting before sharing.': 'Appliquez la capture par portail et démarrez l’hébergement avant de partager.',
+    'Apply, start hosting, then choose a screen. Each share accepts one client and uses one 720p SDR screen at up to 30 FPS with software H.264. It ends on disconnect or after two minutes without a client.':
+        'Appliquez les réglages, démarrez l’hébergement puis choisissez un écran. Le partage accepte un seul client, en SDR 720p à 30 images/s maximum avec H.264 logiciel. Il prend fin à la déconnexion ou après deux minutes sans client.',
+    'Ask before accepting connections': 'Demander confirmation avant chaque connexion',
+    'Audio drops': 'Pertes audio', 'Audio encoding': 'Encodage audio', 'Audio sent': 'Son envoyé',
+    'Capture': 'Capture', 'Capture to encode': 'Capture et encodage',
+    'Choose a screen before connecting.': 'Choisissez un écran avant de vous connecter.',
+    'Choose a screen in the system dialog…': 'Choisissez un écran dans la fenêtre du système…',
+    'Choose screen': 'Choisir un écran', 'Clear history': 'Effacer l’historique',
+    'Client decoding': 'Décodage client', 'Colour': 'Couleur', 'Congestion events': 'Saturations',
+    'Connect from another device to test remote access.': 'Connectez-vous depuis un autre appareil pour tester l’accès distant.',
+    'Connecting to Parsec…': 'Connexion à Parsec…', 'Connection approval': 'Autorisation de connexion',
+    'Connection request': 'Demande de connexion', 'Delivered': 'Débit reçu', 'Deny': 'Refuser',
+    'Desktop agent': 'Agent de bureau',
+    'Direct capture supports unattended access. The desktop dialog lets you consent to each share.':
+        'La capture directe permet l’accès sans surveillance. La boîte de dialogue du bureau vous permet d’autoriser chaque partage.',
+    'Displays': 'Écrans', 'Dropped frames': 'Images perdues', 'Encrypted': 'Chiffrée',
+    'Expires in {} s': 'Expire dans {} s', 'Host running · Parsec offline': 'Hôte actif · Parsec hors ligne',
+    'Install FFmpeg on the host to run the video tests.': 'Installez FFmpeg sur l’hôte pour effectuer les tests vidéo.',
+    'Keep this panel running to approve requests, including your own. Unanswered requests expire after 20 seconds. Trust a connected account in Sessions to skip approval on all its devices.':
+        'Gardez ce panneau ouvert pour autoriser les demandes, y compris les vôtres. Sans réponse, elles expirent au bout de 20 secondes. Dans Sessions, faites confiance à un compte connecté pour autoriser tous ses appareils.',
+    'Managed by your distribution': 'Géré par votre distribution',
+    'Native PipeWire capture requires pw-cat and WirePlumber’s wpctl on the host.':
+        'La capture PipeWire native nécessite pw-cat et wpctl de WirePlumber sur l’hôte.',
+    'Include audio': 'Inclure le son',
+    'Includes all applications routed to the configured audio source.':
+        'Inclut toutes les applications dirigées vers la source audio configurée.',
+    'With input enabled, the picture fills 16∶9 to match the pointer position.':
+        'Avec les commandes à distance, l’image remplit le cadre 16∶9 pour suivre la position du pointeur.',
+    'Packets sent': 'Paquets envoyés', 'Parsec connection': 'Connexion à Parsec',
+    'PipeWire records the default output. Automatic prefers the PulseAudio mixer when available.':
+        'PipeWire capture la sortie par défaut. Le mode automatique privilégie le mixeur PulseAudio s’il est disponible.',
+    'Protocol': 'Protocole', 'Recent connection events': 'Historique des connexions',
+    'Request keyboard and mouse': 'Demander le clavier et la souris', 'Retransmits': 'Retransmissions',
+    'Revoke this host’s saved session and stop hosting. Connected clients will be disconnected.':
+        'Révoquer la session enregistrée et arrêter l’hébergement. Les clients connectés seront déconnectés.',
+    'Revoking the saved session…': 'Révocation de la session enregistrée…', 'Saved session': 'Session enregistrée',
+    'Screen capture': 'Capture d’écran',
+    'Selected applications use the PulseAudio mixer.': 'Les applications sélectionnées utilisent le mixeur PulseAudio.',
+    'Sent FPS': 'Images/s envoyées', 'Shared screen': 'Écran partagé', 'Sharing with input': 'Partage avec contrôle',
+    'Sharing · view only': 'Partage · affichage seul', 'Sign in to save a session': 'Connectez-vous pour enregistrer une session',
+    'Sign out': 'Se déconnecter', 'Sign out of Parsec?': 'Se déconnecter de Parsec ?',
+    'Sign-out could not be confirmed. Check the host and your Parsec account.':
+        'Déconnexion non confirmée. Vérifiez l’hôte et votre compte Parsec.',
+    'Signed out. Hosting stopped.': 'Compte déconnecté. Hébergement arrêté.',
+    'Software H.264': 'H.264 logiciel',
+    'Software encoding uses H.264 up to 60 FPS and can increase CPU load.':
+        'L’encodage logiciel utilise H.264 à 60 images/s maximum et peut solliciter davantage le processeur.',
+    'Stop sharing': 'Arrêter le partage', 'Stopping screen sharing…': 'Arrêt du partage d’écran…',
+    'The host needs the ScreenCast portal and GStreamer PipeWire support.':
+        'L’hôte nécessite le portail ScreenCast et la prise en charge de PipeWire par GStreamer.',
+    'The host uses an incompatible API. Update the panel or host.':
+        'L’hôte utilise une API incompatible. Mettez le panneau ou l’hôte à jour.',
+    'This host supports basic controls. Update the host to enable approval and detailed connection diagnostics.':
+        'Cet hôte gère les commandes de base. Mettez-le à jour pour activer la confirmation et le diagnostic détaillé des connexions.',
+    'Totals across clients, with the slowest frame rate and highest latency.':
+        'Totaux de tous les clients, avec la fréquence d’images la plus basse et la latence la plus élevée.',
+    'Trust account': 'Faire confiance', 'Trust this account?': 'Faire confiance à ce compte ?',
+    'Trusted account #{}': 'Compte de confiance n° {}', 'Use the desktop sharing dialog': 'Utiliser le portail du bureau',
+    'Use your software manager for host updates and removal.':
+        'Utilisez votre gestionnaire de logiciels pour mettre à jour ou désinstaller l’hôte.',
+    'View only': 'Affichage seul',
     'Administrator approval was cancelled.': 'L’autorisation de l’administrateur a été annulée.',
     'Appearance': 'Apparence', 'Light': 'Clair', 'Dark': 'Sombre', 'Online': 'En ligne',
     'Applications': 'Applications', 'Please wait…': 'Patientez…', 'Delete profile?': 'Supprimer le profil ?',
