@@ -1300,7 +1300,7 @@ impl Device {
         vui.max_dec_frame_buffering = 1;
         vui.flags.set_video_signal_type_present_flag(1);
         vui.video_format = VIDEO_FORMAT_UNSPECIFIED;
-        vui.flags.set_video_full_range_flag(0);
+        vui.flags.set_video_full_range_flag(u32::from(lowlat_common::full_range()));
         vui.flags.set_color_description_present_flag(1);
         vui.colour_primaries = BT709;
         vui.transfer_characteristics = BT709;

@@ -799,9 +799,12 @@ fn deliver_clipboard(body: &[u8], active: Option<u32>) -> bool {
 }
 
 pub(crate) fn clipboard_ready() -> bool {
-    TRAYS
-        .lock()
-        .is_ok_and(|live| live.iter().any(|h| h.can.clipboard))
+    // Plasma's clipboard comes through the session helper, not a tray.
+    [&TRAYS, &HELPERS].iter().any(|group| {
+        group
+            .lock()
+            .is_ok_and(|live| live.iter().any(|h| h.can.clipboard))
+    })
 }
 
 pub(crate) fn clipboard_sender(peer: Peer) -> bool {
@@ -850,6 +853,13 @@ pub(crate) fn is_layout(body: &[u8]) -> Option<Vec<lowlat::capture::Output>> {
                 transform: read(output, "transform")
                     .and_then(|value| value.as_u64())
                     .and_then(|value| u32::try_from(value).ok()),
+                primary: read(output, "primary").and_then(|value| value.as_bool()) == Some(true),
+                white: read(output, "white")
+                    .and_then(|value| value.as_u64())
+                    .and_then(|value| u32::try_from(value).ok()),
+                black: read(output, "black")
+                    .and_then(|value| value.as_u64())
+                    .and_then(|value| u32::try_from(value).ok()),
             })
             .collect(),
     )
@@ -867,6 +877,9 @@ pub(crate) fn layout(outputs: &[lowlat::capture::Output]) -> String {
                 "width": output.width,
                 "height": output.height,
                 "transform": output.transform,
+                "primary": output.primary,
+                "white": output.white,
+                "black": output.black,
             })
         })
         .collect();
@@ -1381,6 +1394,9 @@ mod tests {
                 width: Some(2560),
                 height: Some(1440),
                 transform: Some(0),
+                primary: false,
+                white: None,
+                black: None,
             },
             lowlat::capture::Output {
                 name: Some("HDMI-A-1".to_string()),
@@ -1389,6 +1405,9 @@ mod tests {
                 width: Some(1080),
                 height: Some(1920),
                 transform: Some(1),
+                primary: true,
+                white: Some(250),
+                black: Some(50),
             },
             // Half described, which is an ordinary intermediate state.
             lowlat::capture::Output {

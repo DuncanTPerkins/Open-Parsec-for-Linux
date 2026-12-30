@@ -1,4 +1,5 @@
 let pin = '';
+let loaded = {};
 const message = document.querySelector('#message');
 async function api(path,body) {
   const response = await fetch(path,{method:body?'POST':'GET',headers:{'X-OpenParsec-PIN':pin,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
@@ -9,10 +10,11 @@ async function api(path,body) {
 document.querySelector('#unlock').onclick=async()=>{
   pin=document.querySelector('#pin').value;
   try {
-    const config=await api('/api/settings');
+    const config=loaded=await api('/api/settings');
     const form=document.querySelector('#settings');
     for(const [key,value] of Object.entries(config)) {
       const field=form.elements.namedItem(key);
+      if(!field) continue;
       if(field.type==='checkbox') field.checked=value; else field.value=value;
     }
     document.querySelector('#login').hidden=true; document.querySelector('#panel').hidden=false;
@@ -20,7 +22,7 @@ document.querySelector('#unlock').onclick=async()=>{
   } catch(e) {message.textContent=e.message;}
 };
 document.querySelector('#settings').onsubmit=async e=>{
-  e.preventDefault(); const form=e.target; const config={};
+  e.preventDefault(); const form=e.target; const config={...loaded};
   for(const key of ['name','codec','encoder','output']) config[key]=form.elements.namedItem(key).value;
   for(const key of ['fps','bitrate','owner_uid']) config[key]=Number(form.elements.namedItem(key).value);
   config.allow_guests=form.elements.namedItem('allow_guests').checked;

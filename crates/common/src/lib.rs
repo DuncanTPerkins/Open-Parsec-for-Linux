@@ -17,3 +17,13 @@ pub mod wait;
 pub mod alloc_counter;
 
 pub mod sync;
+
+/// Whether the owner asked for full-range video: black at zero and white at
+/// the top, for a client that shows limited-range black as grey.
+///
+/// Read once, and by the conversion and every encoder alike: pixels in one
+/// range labelled as the other are wrong on every client.
+pub fn full_range() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("LOWLAT_FULL_RANGE").is_ok_and(|value| value == "1"))
+}

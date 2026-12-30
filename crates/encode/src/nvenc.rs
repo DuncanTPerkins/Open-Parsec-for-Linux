@@ -208,8 +208,10 @@ mod tests {
         // A zero frame rate divides by one rather than panicking.
         assert_eq!(
             super::vbv_bits(1_000_000, 0),
-            super::VBV_MAX_BITS.min(3_100_000)
+            1_000_000
         );
+        // A high rate is not held under itself.
+        assert_eq!(super::vbv_bits(300_000_000, 60), 5_000_000);
         // And it is strictly more than the one frame this used to be.
         for (bps, fps) in [(4_900_000u32, 120u32), (10_000_000, 60), (2_000_000, 30)] {
             assert!(
@@ -919,8 +921,6 @@ mod colour {
     pub(super) const VIDEO_FORMAT_UNSPECIFIED: u32 = 5;
     /// BT.709 for all three of primaries, transfer and matrix.
     pub(super) const BT709: u32 = 1;
-    /// Limited range, measured from a recorded session rather than chosen.
-    pub(super) const FULL_RANGE: u32 = 0;
 }
 
 /// One eight-bit plane as ten-bit samples, packed tightly.
@@ -1083,7 +1083,12 @@ const VBV_MAX_BITS: u32 = 768_000;
 fn vbv_bits(bitrate_bps: u32, fps: u32) -> u32 {
     let per_frame = bitrate_bps / fps.max(1);
     let scaled = u64::from(per_frame) * u64::from(VBV_FRAME_TENTHS) / 10;
-    u32::try_from(scaled).unwrap_or(u32::MAX).min(VBV_MAX_BITS)
+    // **Never under one frame's budget**, or the buffer and not the rate is
+    // what the picture gets: 46 Mbit/s at sixty frames, whatever was asked.
+    u32::try_from(scaled)
+        .unwrap_or(u32::MAX)
+        .min(VBV_MAX_BITS)
+        .max(per_frame)
 }
 
 impl<'a> Session<'a> {
@@ -1186,6 +1191,12 @@ impl<'a> Session<'a> {
             match config.codec {
                 Codec::H264 => {
                     let h264 = &mut encode_config.encodeCodecConfig.h264Config;
+                    // **One reference, as every other backend here codes.**
+                    // Left to the preset the encoder may predict from
+                    // several earlier pictures, and a decoder that keeps
+                    // fewer goes on decoding from the wrong one without
+                    // reporting anything.
+                    h264.maxNumRefFrames = 1;
                     h264.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
                     // Parameter sets on every keyframe. A guest that joins
                     // mid-stream is then decodable from the next keyframe
@@ -1202,7 +1213,7 @@ impl<'a> Session<'a> {
                     vui.bitstreamRestrictionFlag = 1;
                     vui.videoSignalTypePresentFlag = 1;
                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
+                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
                     vui.colourDescriptionPresentFlag = 1;
                     vui.colourPrimaries = colour::BT709;
                     vui.transferCharacteristics = colour::BT709;
@@ -1210,12 +1221,17 @@ impl<'a> Session<'a> {
                 }
                 Codec::H265 => {
                     let hevc = &mut encode_config.encodeCodecConfig.hevcConfig;
+                    // One reference, as above. The buffer alone is not
+                    // enough: the list the slices default to is the preset's
+                    // still, and the sequence set says so.
+                    hevc.maxNumRefFramesInDPB = 1;
+                    hevc.numRefL0 = f::NV_ENC_NUM_REF_FRAMES_1;
                     hevc.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
                     hevc.set_repeatSPSPPS(1);
                     let vui = &mut hevc.hevcVUIParameters;
                     vui.videoSignalTypePresentFlag = 1;
                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
+                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
                     vui.colourDescriptionPresentFlag = 1;
                     vui.colourPrimaries = colour::BT709;
                     vui.transferCharacteristics = colour::BT709;

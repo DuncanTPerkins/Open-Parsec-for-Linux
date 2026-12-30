@@ -9,10 +9,9 @@ import glob, json, math, os, pwd, re, shlex, stat, subprocess, sys, tempfile, ti
 
 UNIT = "open-parsecd.service"
 TARGET = "/etc/openparsec/settings.env"
-SECOND_OUTPUT = "HDMI-A-1"
 LIMIT = 64 * 1024
 EDID_DIR = "/etc/openparsec"
-CONNECTORS = ("DP-1", "HDMI-A-1")
+CONNECTOR = re.compile(r"[A-Za-z0-9-]{1,32}")
 MODE = re.compile(r"(\d{3,4})x(\d{3,4})@(\d{2,3})")
 
 # ---- custom modes (same code as setup/edid_modes.py) ----
@@ -113,7 +112,7 @@ def read_settings(uid):
 def checked(data, uid):
     default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
                "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
-               "owner_uid": uid, "dual": True, "codec2": "h264"}
+               "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
     if not isinstance(data, dict) or set(data) - set(default):
         fail("unknown fields")
     config = default | data
@@ -121,18 +120,20 @@ def checked(data, uid):
         if type(config[key]) is not int or not (config[key] == 0 or 15 <= config[key] <= 240):
             fail(f"{key} out of range")
     for key in ("bitrate", "bitrate2"):
-        if type(config[key]) is not int or not 2 <= config[key] <= 100:
+        if type(config[key]) is not int or not 1 <= config[key] <= 2000:
             fail(f"{key} out of range")
     if config["owner_uid"] != uid:
         fail("owner differs from caller")
     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
         fail("invalid codec or encoder")
-    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool:
+    if type(config["allow_guests"]) is not bool or type(config["dual"]) is not bool or type(config["full_range"]) is not bool:
         fail("boolean expected")
     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
         fail("invalid name")
     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
         fail("invalid output")
+    if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
+        fail("invalid second output")
     return config
 
 
@@ -152,10 +153,11 @@ def environment(config):
             f"OPEN_PARSEC_OWNER_UID={uid}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
-            f"LOWLAT_SECOND_OUTPUT={SECOND_OUTPUT if config['dual'] else ''}\n"
+            f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
+            f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
             f"PULSE_SERVER=unix:/run/user/{uid}/pulse/native\n"
             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
 
@@ -178,7 +180,8 @@ def connector_paths(name):
     found = sorted(glob.glob(f"/sys/class/drm/card[0-9]*-{name}"))
     if not found:
         fail(f"{name}: connector not found")
-    sysfs = found[0]
+    # Two cards can each have a DP-1: the one with a screen on it is meant.
+    sysfs = next((p for p in found if open(p + "/status").read().strip() == "connected"), found[0])
     card = os.path.basename(sysfs).split("-", 1)[0][4:]
     debug = f"/sys/kernel/debug/dri/{card}/{name}"
     if not os.path.exists(debug + "/edid_override"):
@@ -186,13 +189,14 @@ def connector_paths(name):
     return sysfs, debug
 
 
-def base_edid(name, sysfs):
+def base_edid(name, sysfs, debug):
     """The EDID custom modes are added to: the boot override for DP-1, else
-    a copy of what the screen reported the first time this ran."""
+    what the screen itself reports. An active override hides that, so a copy
+    is kept, and taken again whenever there is none: screens get swapped."""
     if name == "DP-1" and os.path.isfile(f"{EDID_DIR}/dp1-2560x1080.bin"):
         return open(f"{EDID_DIR}/dp1-2560x1080.bin", "rb").read(), True
     path = f"{EDID_DIR}/edid-{name}.bin"
-    if not os.path.exists(path):
+    if not os.path.exists(path) or not open(debug + "/edid_override", "rb").read():
         data = open(sysfs + "/edid", "rb").read()
         if len(data) < 128:
             fail(f"{name}: no EDID to start from")
@@ -223,7 +227,7 @@ def hotplug(sysfs, debug):
 
 
 def custom_modes(name, specs):
-    if name not in CONNECTORS:
+    if not CONNECTOR.fullmatch(name):
         fail("screen not allowed: " + name)
     modes = []
     for spec in specs:
@@ -232,7 +236,7 @@ def custom_modes(name, specs):
             fail("mode must look like 2560x1080@120")
         modes.append(tuple(int(v) for v in match.groups()))
     sysfs, debug = connector_paths(name)
-    base, overridden = base_edid(name, sysfs)
+    base, overridden = base_edid(name, sysfs, debug)
     try:
         edid = with_modes(base, modes)
     except ValueError as error:

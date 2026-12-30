@@ -14,7 +14,8 @@ use std::os::fd::RawFd;
 use std::path::Path;
 
 use ash::vk;
-use drm::buffer::DrmFourcc;
+
+use crate::scanout::Fourcc;
 
 /// What went wrong.
 ///
@@ -37,7 +38,7 @@ pub enum Error {
     /// The device exposes no queue that can run the conversion.
     NoQueue,
     /// The captured framebuffer is in a layout this interface has no name for.
-    UnknownFormat,
+    UnknownFormat(Fourcc),
     /// No memory type satisfies both the image and the imported descriptor.
     NoMemoryType,
     /// The device will export a picture in neither of the two ways a frame is
@@ -73,7 +74,9 @@ impl core::fmt::Display for Error {
             Self::NoDeviceForNode => f.write_str("no device reports driving that display node"),
             Self::Unsupported(what) => write!(f, "the display's device does not support {what}"),
             Self::NoQueue => f.write_str("the display's device exposes no usable queue"),
-            Self::UnknownFormat => f.write_str("captured pixel layout has no equivalent here"),
+            Self::UnknownFormat(fourcc) => {
+                write!(f, "captured pixel layout {fourcc} has no equivalent here")
+            }
             Self::NoMemoryType => f.write_str("no memory type suits both image and descriptor"),
             Self::NoExport => f.write_str("the device exports a picture in neither way"),
             Self::BadShader => f.write_str("the committed conversion shader is unusable"),
@@ -611,19 +614,38 @@ impl Drop for DeviceInner {
 /// name reads one way round is often stored the other way, and getting it wrong
 /// produces a picture with red and blue exchanged that looks close enough to be
 /// missed on a desktop and obvious on a face.
-fn pixel_format(fourcc: DrmFourcc) -> Option<vk::Format> {
+fn pixel_format(fourcc: Fourcc) -> Option<vk::Format> {
     Some(match fourcc {
         // Bytes in memory are R, G, B, A.
-        DrmFourcc::Abgr8888 => vk::Format::R8G8B8A8_UNORM,
-        DrmFourcc::Xbgr8888 => vk::Format::R8G8B8A8_UNORM,
+        Fourcc::ABGR8888 | Fourcc::XBGR8888 => vk::Format::R8G8B8A8_UNORM,
         // Bytes in memory are B, G, R, A. This is the pointer's format.
-        DrmFourcc::Argb8888 => vk::Format::B8G8R8A8_UNORM,
-        DrmFourcc::Xrgb8888 => vk::Format::B8G8R8A8_UNORM,
+        Fourcc::ARGB8888 | Fourcc::XRGB8888 => vk::Format::B8G8R8A8_UNORM,
         // One packed word, alpha in the top two bits then blue, green, red.
-        DrmFourcc::Abgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
-        DrmFourcc::Xbgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
+        Fourcc::ABGR2101010 | Fourcc::XBGR2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
+        // The same word with red and blue exchanged: blue lowest. This is what
+        // GNOME scans out on a ten-bit-capable panel.
+        Fourcc::ARGB2101010 | Fourcc::XRGB2101010 => vk::Format::A2R10G10B10_UNORM_PACK32,
+        // Sixteen-bit words in memory as R, G, B, A. This is what KWin scans out
+        // with "Prefer color accuracy" set (measured on Plasma 6.8.3, RADV). The
+        // shader samples it as normalised values like every other layout here,
+        // so nothing past the import knows the difference. The order with red
+        // and blue exchanged has no layout of its own in this interface and is
+        // left unnamed until a desktop is seen scanning it out.
+        Fourcc::ABGR16161616 | Fourcc::XBGR16161616 => vk::Format::R16G16B16A16_UNORM,
+        // The same order as half floats, the other sixteen-bit layout a
+        // compositor can draw into. Zero to one is the same range; anything
+        // brighter is clamped where the planes are stored.
+        Fourcc::ABGR16161616F | Fourcc::XBGR16161616F => vk::Format::R16G16B16A16_SFLOAT,
         _ => return None,
     })
+}
+
+/// How many bytes one pixel of an imported layout takes.
+pub fn bytes_per_pixel(format: vk::Format) -> u32 {
+    match format {
+        vk::Format::R16G16B16A16_UNORM | vk::Format::R16G16B16A16_SFLOAT => 8,
+        _ => 4,
+    }
 }
 
 /// A captured framebuffer, imported without a copy.
@@ -667,7 +689,7 @@ impl Device {
     /// both drivers here scan out of something tiled or compressed, and a
     /// buffer read as though it were plain rows is garbage.
     pub fn import(&self, source: &Imports<'_>) -> Result<Imported, Error> {
-        let format = pixel_format(source.format).ok_or(Error::UnknownFormat)?;
+        let format = pixel_format(source.format).ok_or(Error::UnknownFormat(source.format))?;
 
         let layouts: Vec<vk::SubresourceLayout> = source
             .planes
@@ -802,10 +824,12 @@ impl Device {
     /// reversed -- still succeeds at every call, and the only thing that says
     /// so is the picture.
     ///
-    /// Returns tightly packed rows, four bytes per pixel, in the imported
-    /// format's own channel order.
+    /// Returns tightly packed rows in the imported format's own channel
+    /// order: eight bytes per pixel for a sixteen-bit layout, four otherwise.
     pub fn read_back(&self, imported: &Imported) -> Result<Vec<u8>, Error> {
-        let bytes = u64::from(imported.width) * u64::from(imported.height) * 4;
+        let bytes = u64::from(imported.width)
+            * u64::from(imported.height)
+            * u64::from(bytes_per_pixel(imported.format));
 
         let buffer_info = vk::BufferCreateInfo::default()
             .size(bytes)
@@ -916,11 +940,12 @@ impl Device {
         // **The image was last written by the display, which is not this
         // interface at all.** Naming that as the previous owner is what makes
         // the contents legible; claiming it was ours lets a driver assume a
-        // layout it never had.
+        // layout it never had. The old layout is named for the same reason:
+        // an undefined one lets a driver discard a compressed picture.
         let acquire = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::empty())
             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-            .old_layout(vk::ImageLayout::UNDEFINED)
+            .old_layout(vk::ImageLayout::GENERAL)
             .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
             .dst_queue_family_index(self.queue_family)
@@ -1004,7 +1029,7 @@ impl Device {
 pub struct Imports<'a> {
     pub width: u32,
     pub height: u32,
-    pub format: DrmFourcc,
+    pub format: Fourcc,
     pub modifier: u64,
     pub fd: RawFd,
     pub planes: &'a [PlaneLayout],
@@ -1260,22 +1285,35 @@ mod tests {
     /// rather than four bytes, so both names describe the same bit positions.
     #[test]
     fn channel_order_is_by_byte_not_by_name() {
-        use drm::buffer::DrmFourcc;
+        use crate::scanout::Fourcc;
 
         assert_eq!(
-            super::pixel_format(DrmFourcc::Abgr8888),
+            super::pixel_format(Fourcc::ABGR8888),
             Some(vk::Format::R8G8B8A8_UNORM)
         );
         assert_eq!(
-            super::pixel_format(DrmFourcc::Argb8888),
+            super::pixel_format(Fourcc::ARGB8888),
             Some(vk::Format::B8G8R8A8_UNORM)
         );
         assert_eq!(
-            super::pixel_format(DrmFourcc::Abgr2101010),
+            super::pixel_format(Fourcc::ABGR2101010),
             Some(vk::Format::A2B10G10R10_UNORM_PACK32)
         );
+        assert_eq!(
+            super::pixel_format(Fourcc::XRGB2101010),
+            Some(vk::Format::A2R10G10B10_UNORM_PACK32)
+        );
+        assert_eq!(
+            super::pixel_format(Fourcc::ABGR16161616),
+            Some(vk::Format::R16G16B16A16_UNORM)
+        );
+        assert_eq!(
+            super::pixel_format(Fourcc::XBGR16161616F),
+            Some(vk::Format::R16G16B16A16_SFLOAT)
+        );
         // Something nothing here scans out has no import rather than a guess.
-        assert_eq!(super::pixel_format(DrmFourcc::Yuyv), None);
+        assert_eq!(super::pixel_format(Fourcc::of(*b"YUYV")), None);
+        assert_eq!(super::pixel_format(Fourcc::of(*b"AR48")), None);
     }
 
     /// The node numbers have to come out of the encoding the kernel uses, which

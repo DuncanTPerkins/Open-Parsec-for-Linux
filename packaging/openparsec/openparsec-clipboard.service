@@ -1,0 +1,13 @@
+# GNOME only: Plasma's clipboard is handled by open-parsec-session.service.
+[Unit]
+Description=Open Parsec clipboard bridge
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/open-parsec/apps/control/clipboard_gnome.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -62,10 +62,16 @@ layout(binding = 5) uniform writeonly uimage2D packed_plane;
 layout(set = 0, binding = 4) buffer Digest {
     uint accumulated[2];
 } digest;
+layout(set = 0, binding = 6) readonly buffer Colour {
+    uint words[];
+} colour_steps;
 #else
 layout(binding = 4) buffer Digest {
     uint accumulated[2];
 } digest;
+layout(binding = 6) readonly buffer Colour {
+    uint words[];
+} colour_steps;
 #endif
 
 // The source size in pixels, and a nonzero flag to spread the quantisation
@@ -79,15 +85,18 @@ layout(push_constant) uniform Params {
 } params;
 #define EXTENT params.extent
 #define DITHER params.dither
-#define TEN_BIT (params.ten_bit != 0u)
+#define FORM params.ten_bit
 #else
 layout(location = 0) uniform ivec2 given_extent;
 layout(location = 1) uniform uint given_dither;
 layout(location = 2) uniform uint given_ten_bit;
 #define EXTENT given_extent
 #define DITHER given_dither
-#define TEN_BIT (given_ten_bit != 0u)
+#define FORM given_ten_bit
 #endif
+// One bit for the depth and one for the range.
+#define TEN_BIT ((FORM & 1u) != 0u)
+#define FULL_RANGE ((FORM & 2u) != 0u)
 
 // BT.709, and not selectable. A receiver applies the inverse unconditionally
 // with nothing on the wire saying which matrix was used, so emitting anything
@@ -116,9 +125,11 @@ const float Y_OFFSET_10 = 64.0 / 1023.0;
 const float C_SCALE_10 = 896.0 / 1023.0;
 const float C_OFFSET_10 = 512.0 / 1023.0;
 
-float y_scale() { return TEN_BIT ? Y_SCALE_10 : Y_SCALE_8; }
-float y_offset() { return TEN_BIT ? Y_OFFSET_10 : Y_OFFSET_8; }
-float c_scale() { return TEN_BIT ? C_SCALE_10 : C_SCALE_8; }
+// Full range, where the owner asked for it, uses every value and moves only the
+// centre of the colour planes.
+float y_scale() { return FULL_RANGE ? 1.0 : TEN_BIT ? Y_SCALE_10 : Y_SCALE_8; }
+float y_offset() { return FULL_RANGE ? 0.0 : TEN_BIT ? Y_OFFSET_10 : Y_OFFSET_8; }
+float c_scale() { return FULL_RANGE ? 1.0 : TEN_BIT ? C_SCALE_10 : C_SCALE_8; }
 float c_offset() { return TEN_BIT ? C_OFFSET_10 : C_OFFSET_8; }
 
 // The largest sample value the target holds, which is what a normalised
@@ -185,11 +196,88 @@ float spread(ivec2 at) {
     return (BAYER[(at.y & 3) * 4 + (at.x & 3)] / 16.0 - 0.5) / top();
 }
 
+// **What the pixel goes through before it is an SDR picture**, for a desktop
+// that is not one. The steps, and why they are replayed, are in colour.rs,
+// which writes this buffer and has the same curves for its tests. An SDR
+// desktop has a count of zero and its pixels are not touched.
+float step_value(uint at) {
+    return uintBitsToFloat(colour_steps.words[at]);
+}
+
+vec3 pq_decode(vec3 v) {
+    vec3 p = pow(min(v, vec3(1.0)), vec3(1.0 / 78.84375));
+    return pow(max(p - 0.8359375, vec3(0.0)) / (18.8515625 - 18.6875 * p),
+               vec3(1.0 / 0.1593017578125));
+}
+
+vec3 pq_encode(vec3 v) {
+    vec3 p = pow(min(v, vec3(1.0)), vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+}
+
+vec3 look_up(uint table, uint size, vec3 v) {
+    vec3 at = clamp(v, 0.0, 1.0) * float(size - 1u);
+    uvec3 below = min(uvec3(at), uvec3(size - 1u));
+    uvec3 above = min(below + 1u, uvec3(size - 1u));
+    vec3 a = vec3(step_value(table + below.r * 3u),
+                  step_value(table + below.g * 3u + 1u),
+                  step_value(table + below.b * 3u + 2u));
+    vec3 b = vec3(step_value(table + above.r * 3u),
+                  step_value(table + above.g * 3u + 1u),
+                  step_value(table + above.b * 3u + 2u));
+    return mix(a, b, at - vec3(below));
+}
+
+vec3 to_sdr(vec3 c) {
+    uint count = colour_steps.words[0];
+    for (uint i = 0u; i < count; i++) {
+        uint base = 1u + i * 16u;
+        uint kind = colour_steps.words[base];
+        float scale = step_value(base + 3u);
+        vec3 v = max(c, vec3(0.0));
+        if (kind == 1u) {
+            vec4 from = vec4(c, 1.0);
+            uint m = base + 4u;
+            c = vec3(
+                dot(from, vec4(step_value(m), step_value(m + 1u), step_value(m + 2u), step_value(m + 3u))),
+                dot(from, vec4(step_value(m + 4u), step_value(m + 5u), step_value(m + 6u), step_value(m + 7u))),
+                dot(from, vec4(step_value(m + 8u), step_value(m + 9u), step_value(m + 10u), step_value(m + 11u))));
+        } else if (kind == 2u) {
+            c = look_up(colour_steps.words[base + 1u], colour_steps.words[base + 2u], c);
+        } else if (kind == 3u) {
+            c = pq_decode(v) * scale;
+        } else if (kind == 4u) {
+            c = pq_encode(v * scale);
+        } else if (kind == 5u) {
+            c = mix(pow((v + 0.055) / 1.055, vec3(2.4)), v / 12.92,
+                    lessThanEqual(v, vec3(0.04045))) * scale;
+        } else if (kind == 6u) {
+            v *= scale;
+            c = mix(1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, v * 12.92,
+                    lessThanEqual(v, vec3(0.0031308)));
+        } else if (kind == 7u) {
+            c = pow(v, vec3(2.2)) * scale;
+        } else if (kind == 8u) {
+            c = pow(v * scale, vec3(1.0 / 2.2));
+        } else if (kind == 9u) {
+            c = mix(pow((v + 0.09929683) / 1.0992968, vec3(1.0 / 0.45)), v / 4.5,
+                    lessThan(v, vec3(0.08124286))) * scale;
+        } else if (kind == 10u) {
+            v *= scale;
+            c = mix(1.0992968 * pow(v, vec3(0.45)) - 0.09929683, v * 4.5,
+                    lessThan(v, vec3(0.01805397)));
+        } else if (kind == 11u) {
+            c = v / max(max(v.r, v.g), max(v.b, 1.0));
+        }
+    }
+    return c;
+}
+
 vec3 fetch(ivec2 at) {
     // Clamped rather than wrapped. An odd width or height leaves one column or
     // row whose partner is off the edge, and repeating the last pixel is the
     // only choice that does not invent colour at the border.
-    return texelFetch(source, min(at, EXTENT - 1), 0).rgb;
+    return to_sdr(texelFetch(source, min(at, EXTENT - 1), 0).rgb);
 }
 
 float luma_of(vec3 colour) {

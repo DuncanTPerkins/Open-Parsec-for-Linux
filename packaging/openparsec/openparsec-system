@@ -1,0 +1,136 @@
+#!/usr/bin/python3 -I
+"""Open Parsec: update the package and set Wi-Fi power saving, as root.
+
+Run through pkexec only, and apart from openparsec-apply on purpose: that one
+may be used without a password, and nothing here ever may. It takes a version
+or on/off from the caller and nothing else.
+"""
+import hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
+from pathlib import Path
+
+REPO = "DuncanTPerkins/Open-Parsec-for-Linux"
+PACKAGE = "open-parsec"
+UNIT = "open-parsecd.service"
+VERSION = re.compile(r"\d{1,4}(?:\.\d{1,4}){2}-\d{1,4}")
+LIMIT = 200 * 1024 * 1024
+LOG = "/var/log/open-parsec-update.log"
+NM_FILE = Path("/etc/NetworkManager/conf.d/wifi-powersave-off.conf")
+NM_TEXT = "[connection]\nwifi.powersave=2\n"
+NET = Path("/sys/class/net")
+
+
+def fail(message):
+    print("openparsec-system: " + message, file=sys.stderr)
+    sys.exit(2)
+
+
+def output(*argv):
+    done = subprocess.run(argv, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+# ---- Wi-Fi power saving ----
+
+def interfaces():
+    return sorted(p.name for p in NET.glob("*")
+                  if (p / "wireless").is_dir() and (p / "operstate").read_text().strip() == "up")
+
+
+def wifi(saving):
+    """Set the default for every Wi-Fi network, and the live link with it, so
+    nothing has to reconnect."""
+    if subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "NetworkManager.service"]).returncode != 0:
+        fail("NetworkManager is not running")
+    ours = NM_FILE.is_file() and NM_FILE.read_text().split() == NM_TEXT.split()
+    if NM_FILE.exists() and not ours:
+        fail(f"{NM_FILE} has other settings in it; change it by hand")
+    if saving:
+        NM_FILE.unlink(missing_ok=True)
+    else:
+        NM_FILE.parent.mkdir(parents=True, exist_ok=True)
+        NM_FILE.write_text(NM_TEXT)
+        NM_FILE.chmod(0o644)
+    if subprocess.run(["/usr/bin/nmcli", "general", "reload", "conf"]).returncode != 0:
+        fail("saved, but NetworkManager did not reload; it applies after a restart")
+    for name in interfaces():
+        if subprocess.run(["/usr/bin/iw", "dev", name, "set", "power_save", "on" if saving else "off"]).returncode != 0:
+            fail(f"saved, but {name} did not take it now; reconnect the Wi-Fi")
+
+
+# ---- updates ----
+
+def get(url, limit):
+    request = urllib.request.Request(url, headers={"User-Agent": PACKAGE})
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        if not reply.geturl().startswith("https://"):
+            fail("the download left HTTPS")
+        data = reply.read(limit + 1)
+    if len(data) > limit:
+        fail("the download is too large")
+    return data
+
+
+def newer(version, installed):
+    return int(output("/usr/bin/vercmp", version, installed) or 0) > 0
+
+
+def digest_of(release, name):
+    """The SHA-256 GitHub states for the package in this release."""
+    for asset in release.get("assets", []):
+        match = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
+        if asset.get("name") == name and match:
+            return match[1]
+    fail("the release has no package with a checksum")
+
+
+def update(version):
+    if not VERSION.fullmatch(version):
+        fail("version refused")
+    installed = (output("/usr/bin/pacman", "-Q", PACKAGE) or " ").split()[-1:]
+    if not installed:
+        fail("Open Parsec was not installed with pacman")
+    if not newer(version, installed[0]):
+        fail(f"{version} is not newer than {installed[0]}")
+    name = f"{PACKAGE}-{version}-x86_64.pkg.tar.zst"
+    try:
+        release = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/tags/v{version}", 4 * 1024 * 1024))
+        wanted = digest_of(release, name)
+        data = get(f"https://github.com/{REPO}/releases/download/v{version}/{name}", LIMIT)
+    except (OSError, ValueError) as error:
+        fail(f"download failed ({error})")
+    if hashlib.sha256(data).hexdigest() != wanted:
+        fail("the package does not match its checksum; nothing was installed")
+    with tempfile.TemporaryDirectory(prefix="open-parsec-") as folder:
+        path = os.path.join(folder, name)
+        Path(path).write_bytes(data)
+        # pacman drops to its own user to read it.
+        os.chmod(folder, 0o755)
+        if output("/usr/bin/pacman", "-Qp", path) != f"{PACKAGE} {version}":
+            fail("the package is not what the release says; nothing was installed")
+        # Not to the caller's pipe, and not in its group: closing the panel
+        # must not stop pacman half way.
+        with open(LOG, "w") as log:
+            code = subprocess.run(["/usr/bin/pacman", "-U", "--noconfirm", path], stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True).returncode
+    if code != 0:
+        errors = [line for line in Path(LOG).read_text().splitlines() if line.startswith("error:")]
+        fail(f"pacman: {errors[-1][7:] if errors else 'failed'} (see {LOG})")
+    if subprocess.run(["/usr/bin/systemctl", "try-restart", UNIT]).returncode != 0:
+        fail("updated, but the service did not restart")
+
+
+def main():
+    os.environ["PATH"], os.environ["LC_ALL"] = "/usr/bin", "C.UTF-8"
+    if not os.environ.get("PKEXEC_UID", "0").isdecimal() or os.environ.get("PKEXEC_UID", "0") == "0":
+        fail("must run through pkexec")
+    match sys.argv[1:]:
+        case ["wifi-power-save", ("on" | "off") as wanted]:
+            wifi(wanted == "on")
+        case ["update", version]:
+            update(version)
+        case _:
+            fail("usage: openparsec-system update VERSION | wifi-power-save on|off")
+
+
+if __name__ == "__main__":
+    main()

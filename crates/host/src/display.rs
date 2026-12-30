@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use lowlat_capture::colour::{Colour, Reader};
 use lowlat_capture::convert::{Converter, Nv12};
 use lowlat_capture::cursor::{Pointer, Watcher};
 use lowlat_capture::desktop::Placement;
@@ -113,6 +114,15 @@ fn identity(node: &std::path::Path, connector: &str) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("card");
     format!("{device}:{connector}")
+}
+
+/// The last reason a lit display could not be read, so `walk` says it once
+/// rather than at the rate it is asked.
+fn reported() -> std::sync::MutexGuard<'static, Option<scanout::Error>> {
+    static REPORTED: std::sync::Mutex<Option<scanout::Error>> = std::sync::Mutex::new(None);
+    REPORTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Split an identity back into the device and the connector.
@@ -486,6 +496,15 @@ impl Pipeline {
         }
     }
 
+    /// Convert from here on with these colour steps.
+    fn set_colour(&mut self, colour: &Colour) {
+        match self {
+            Self::Vulkan(vk) => vk.converter.set_colour(colour),
+            Self::VulkanRing(ring) => ring.converter.set_colour(colour),
+            Self::Gl(gl) => gl.converter.set_colour(&gl.device, colour),
+        }
+    }
+
     /// Collect the conversion [`Pipeline::submit`] started.
     ///
     /// **Waits rather than asks**, unlike the encoder's poll: the loop needs
@@ -613,7 +632,7 @@ impl Pipeline {
 struct Shape {
     width: u32,
     height: u32,
-    format: drm::buffer::DrmFourcc,
+    format: scanout::Fourcc,
     modifier: u64,
 }
 
@@ -677,6 +696,14 @@ pub struct Display {
     /// for an answer that does not change.
     cursor_plane: Option<CursorPlane>,
     cursor: Watcher,
+    /// What the picture's and the pointer's numbers mean. Absent where the
+    /// device will not say, and then both are taken as plain SDR.
+    colour: Option<Reader>,
+    cursor_colour: Option<Reader>,
+    /// The connector alone, and how bright its session draws SDR white and
+    /// black.
+    connector: Option<String>,
+    levels: Option<(u32, u32)>,
     /// Latched when the display changed size, and taken by the loop.
     resized: bool,
     /// What is being captured, by the name one is asked for by.
@@ -838,9 +865,28 @@ impl Display {
             pipeline.depth()
         );
 
+        let colour = Reader::new(&card, layout.primary_plane, layout.primary_plane);
+        if colour.is_none() {
+            lowlat_common::log_warn!(
+                "display: the display's colour settings cannot be read; HDR would look washed out"
+            );
+        }
+        let cursor_colour = layout
+            .cursor_plane
+            .as_ref()
+            .and_then(|at| Reader::new(&card, at.plane, layout.primary_plane));
+        let levels = layout
+            .connector
+            .as_deref()
+            .and_then(lowlat_capture::desktop::levels_of);
+
         Ok(Self {
             card,
             pipeline,
+            colour,
+            cursor_colour,
+            connector: layout.connector.clone(),
+            levels,
             plane: layout.primary_plane,
             crtc_index: layout.crtc_index,
             shape,
@@ -1179,14 +1225,13 @@ impl Display {
         // **Asked for nothing means the main screen, not the first one found.**
         // Walking the devices in order answers with whichever card the kernel
         // enumerated first, which on a machine with two is a coin flip and on
-        // this one picks the secondary screen. The desktop's own corner is the
-        // signal that is really there, and a session that cannot say leaves the
-        // walk to decide as before.
+        // this one picks the secondary screen. The session knows which one is
+        // main, and one that cannot say leaves the walk to decide as before.
         if wanted.is_none()
-            && let Some(primary) = lowlat_capture::desktop::at_origin()
+            && let Some(primary) = lowlat_capture::desktop::main_screen()
             && let Ok(found) = Self::walk(Some(&primary))
         {
-            lowlat_common::log_info!("display: {primary} is at the desktop's corner, taking it");
+            lowlat_common::log_info!("display: {primary} is the main screen, taking it");
             return Ok(found);
         }
         Self::walk(wanted)
@@ -1195,6 +1240,7 @@ impl Display {
     /// Open the first device that is lighting the output asked for.
     fn walk(wanted: Option<&str>) -> Result<(std::path::PathBuf, Card, scanout::Layout), Error> {
         let mut last = scanout::Error::NoScanout;
+        let mut failed_on = None;
         for index in 0..NODES {
             let node = std::path::PathBuf::from(format!("/dev/dri/card{index}"));
             if !node.exists() {
@@ -1221,15 +1267,39 @@ impl Display {
                         layout.connector.as_deref().unwrap_or("an unnamed output"),
                         node.display()
                     );
+                    *reported() = None;
                     return Ok((node, card, layout));
                 }
-                Err(error) => last = error,
+                // **A reason beats "nothing is lit".** A later card driving
+                // nothing used to overwrite the error of the one that is lit,
+                // and the caller was told only that there was no display.
+                Err(scanout::Error::NoScanout) => {}
+                Err(error) => {
+                    last = error;
+                    failed_on = Some(node);
+                }
             }
         }
-        // **Refused rather than fallen back on.** Capturing a different screen
-        // from the one asked for looks like the selection working, and the
-        // person who asked is the one least able to see that it did not.
-        if let Some(wanted) = wanted {
+        // **Said, and said once.** A display that is lit and cannot be read
+        // looked exactly like no display at all: the walk swallowed the reason
+        // and the host waited for one forever (measured: KWin scanning out a
+        // format nothing here had a name for). This runs at the wait's rate,
+        // so the reason is logged when it changes rather than every time.
+        if let Some(node) = failed_on {
+            let mut reported = reported();
+            if *reported != Some(last) {
+                *reported = Some(last);
+                lowlat_common::log_warn!(
+                    "display: {} is lit and cannot be read, {last}",
+                    node.display()
+                );
+            }
+        } else if let Some(wanted) = wanted {
+            // **Refused rather than fallen back on.** Capturing a different
+            // screen from the one asked for looks like the selection working,
+            // and the person who asked is the one least able to see that it
+            // did not. Only where nothing failed: an output that is lit and
+            // unreadable was named above, and is not dark.
             lowlat_common::log_warn!("display: no output named {wanted} is lit");
         }
         Err(Error::Capture(last))
@@ -1345,6 +1415,16 @@ impl Display {
 
         let key = self.ensure_import(&fb)?;
 
+        let connector = self.connector.as_deref();
+        self.levels = connector
+            .and_then(lowlat_capture::desktop::told_levels)
+            .or(self.levels);
+        if let Some(colour) = self.colour.as_mut()
+            && colour.refresh(&self.card, self.levels)
+        {
+            self.pipeline.set_colour(colour.colour());
+        }
+
         // The slot is chosen and the cursor advanced before anything is
         // borrowed out of the targets, because the registration handed back
         // borrows them until the caller is done with it.
@@ -1446,6 +1526,11 @@ impl Display {
     /// the same thing to a peer: do not draw one.
     pub fn pointer(&mut self) -> Option<Pointer> {
         let at = self.cursor_plane.as_ref()?;
+        if let Some(colour) = self.cursor_colour.as_mut()
+            && colour.refresh(&self.card, self.levels)
+        {
+            self.cursor.set_colour(colour.colour());
+        }
         match self.cursor.read(&self.card, at) {
             Ok(pointer) => pointer,
             Err(error) => {

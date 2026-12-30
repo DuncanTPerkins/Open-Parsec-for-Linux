@@ -1,48 +1,34 @@
 #!/usr/bin/env python3
 """Open Parsec native management UI, using the authenticated local host channel."""
-import ctypes, json, os, re, socket, subprocess, threading, sys
+import ctypes, json, os, re, signal, socket, subprocess, threading, time, sys
 from pathlib import Path
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
-import control, displays, i18n
+import control, displays, i18n, system, theme
 from i18n import _
 from host_channel import Channel
 
 LOGO = Path(__file__).with_name('assets') / 'openparsec.png'
-HELPER = '/usr/local/libexec/openparsec-apply'
+HELPER = next((p for p in ('/usr/lib/open-parsec/openparsec-apply', '/usr/local/libexec/openparsec-apply')
+               if Path(p).exists()), '/usr/local/libexec/openparsec-apply')
 
 UNIT = 'open-parsecd.service'
-# Config keys of each screen: FPS, bitrate, codec, Mutter connector, DRM connector, role.
-SCREENS = (('fps', 'bitrate', 'codec', 'DP-1', 'DP-1', 'Main screen'),
-           ('fps2', 'bitrate2', 'codec2', 'HDMI-1', 'HDMI-A-1', 'Second screen'))
+APP_ID = 'org.openparsec.Desktop'
+SUGGESTED = (10, 20, 50, 100)  # Mbit/s; more than the last comes with a warning.
+PASSWORD_WAIT = 300  # Seconds to type a password into the system's prompt.
+# Config keys of each screen: FPS, bitrate, codec, role.
+SCREENS = (('fps', 'bitrate', 'codec', 'Main screen'), ('fps2', 'bitrate2', 'codec2', 'Second screen'))
+# Terminals that run a command, and what goes before it.
+TERMINALS = (('xdg-terminal-exec',), ('x-terminal-emulator', '-e'), ('konsole', '-e'), ('gnome-terminal', '--'),
+             ('kgx', '--'), ('ptyxis', '--'), ('alacritty', '-e'), ('kitty', '-e'), ('foot', '-e'), ('xterm', '-e'))
 PROFILE_KEYS = ('fps', 'fps2', 'bitrate', 'bitrate2', 'codec', 'codec2', 'dual')
 BUILTIN = {
-    'Gaming': {'fps': 0, 'fps2': 0, 'bitrate': 50, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': True},
-    'Desktop': {'fps': 60, 'fps2': 60, 'bitrate': 20, 'bitrate2': 10, 'codec': 'h264', 'codec2': 'h264', 'dual': True},
-    'Weak connection': {'fps': 60, 'fps2': 30, 'bitrate': 8, 'bitrate2': 4, 'codec': 'hevc', 'codec2': 'h264', 'dual': True},
+    'Gaming': {'fps': 0, 'fps2': 0, 'bitrate': 50, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': False},
+    'Desktop': {'fps': 60, 'fps2': 60, 'bitrate': 20, 'bitrate2': 10, 'codec': 'h264', 'codec2': 'h264', 'dual': False},
+    'Weak connection': {'fps': 60, 'fps2': 30, 'bitrate': 8, 'bitrate2': 4, 'codec': 'hevc', 'codec2': 'h264', 'dual': False},
     'Single screen': {'fps': 0, 'fps2': 60, 'bitrate': 30, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': False},
 }
-CSS = b'''
-window, .main { background: #17171a; color: #f2f2f5; }
-headerbar { background: #1f1f23; border: none; box-shadow: none; }
-stacksidebar, stacksidebar list { background: #1f1f23; border: none; }
-stacksidebar row { padding: 12px 18px; color: #b9b9c2; border-radius: 8px; margin: 2px 8px; }
-stacksidebar row:selected { background: #a040ff; color: #ffffff; }
-.card { background: #26262b; border-radius: 12px; padding: 18px; }
-.inset { background: #1f1f24; border-radius: 8px; padding: 12px; }
-.title { font-size: 20px; font-weight: 600; }
-.heading { font-size: 15px; font-weight: 600; }
-.dim { color: #9a9aa3; }
-.value { font-size: 22px; font-weight: 600; color: #c99bff; }
-.ok { color: #6fdc8c; } .warn { color: #ffb454; } .off { color: #ff6b6b; }
-button { background: #30303a; color: #e6d4ff; border: none; box-shadow: none; padding: 7px 14px; border-radius: 8px; }
-button:hover { background: #3b3b47; }
-button.primary { background: #a040ff; color: #ffffff; }
-button.danger { color: #ff8a8a; }
-textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
-infobar revealer > box { background: #3a2a55; color: #ffffff; }
-'''
 
 
 def run(argv, timeout=8):
@@ -56,6 +42,49 @@ def run(argv, timeout=8):
 def background(argv, done, timeout=60):
     """Run a command off the UI thread and hand (code, output) back to it."""
     threading.Thread(target=lambda: GLib.idle_add(done, *run(argv, timeout)), daemon=True).start()
+
+
+def later(work, done):
+    """Run a function off the UI thread and hand (result, error) back to it."""
+    def body():
+        try: result = (work(), None)
+        except (OSError, ValueError) as error: result = (None, error)
+        GLib.idle_add(lambda: done(*result) and False)
+    threading.Thread(target=body, daemon=True).start()
+
+
+def panel_mark(pid):
+    """Which panel runs, and from which install: a package update changes the file's ctime."""
+    return f'{pid} {os.stat(__file__).st_ctime_ns}'
+
+
+def mark_file(): return Path(GLib.get_user_runtime_dir()) / 'open-parsec-panel'
+
+
+def replace_old():
+    """Close a panel left over from before an update, or one that hangs.
+
+    Opening the panel only wakes the one already running, so without this an
+    old one keeps the new one from ever appearing."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        ask = lambda name, path, face, method, args, wait: bus.call_sync(name, path, face, method, args, None, 0, wait, None).unpack()
+        daemon = ('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
+        name = GLib.Variant('(s)', (APP_ID,))
+        pid = ask(*daemon, 'GetConnectionUnixProcessID', name, 3000)[0]
+        if b'desktop_app.py' not in Path(f'/proc/{pid}/cmdline').read_bytes(): return
+    except (GLib.Error, OSError): return  # Nothing runs.
+    try:
+        if mark_file().read_text() == panel_mark(pid):
+            ask(APP_ID, '/org/openparsec/Desktop', 'org.gtk.Actions', 'List', None, 3000); return
+    except (GLib.Error, OSError): pass
+    for how, tries in ((signal.SIGTERM, 30), (signal.SIGKILL, 30)):
+        try:
+            os.kill(pid, how)
+            for _try in range(tries):
+                if not ask(*daemon, 'NameHasOwner', name, 3000)[0]: return
+                time.sleep(0.1)
+        except (GLib.Error, OSError): return
 
 
 def fps_text(value):
@@ -111,19 +140,22 @@ class Stats:
 
 class App(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id='org.openparsec.Desktop', flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         self.state = {}; self.online = False; self.stats = {}
         self.config = control.load(self.directory); self.applied = dict(self.config)
-        self.loading = False; self.seen_state = False; self.connected = set(); self.guest_names = {}; self.guest_signature = None
+        self.loading = False; self.wifi_saving = None; self.wifi_loading = self.wifi_busy = self.update_busy = False; self.update_found = self.update_text = None
+        self.seen_state = False; self.connected = set(); self.guest_names = {}; self.guest_signature = None
         self.background = '--background' in sys.argv
         self.connect('activate', self.activate_ui)
 
     # ---------- window ----------
     def activate_ui(self, *_args):
         if hasattr(self, 'window'):
-            self.window.show_all(); self.window.present(); self.refresh_dirty(); return
+            self.window.show_all(); self.window.present(); self.reload_screens(); return
         self.hold()
+        try: mark_file().write_text(panel_mark(os.getpid()))
+        except OSError: pass
         kick = Gio.SimpleAction.new('kick', GLib.VariantType.new('i'))
         kick.connect('activate', lambda _a, ident: self.request({'kick': ident.get_int32()}))
         self.add_action(kick)
@@ -132,8 +164,7 @@ class App(Gtk.Application):
         self.window.set_icon_from_file(str(LOGO)); self.window.set_default_size(1060, 760)
         self.window.connect('delete-event', lambda w, e: (w.hide() or True))
         self.window.connect('notify::visible', lambda *_a: self.watch_stats())
-        css = Gtk.CssProvider(); css.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.theme = theme.Theme(self.window.get_screen(), displays.PLASMA)
 
         header = Gtk.HeaderBar(show_close_button=True, title='Open Parsec', subtitle=_('Connecting to the service…'))
         self.header = header; self.window.set_titlebar(header)
@@ -165,7 +196,7 @@ class App(Gtk.Application):
         if not self.background:
             self.window.show_all()
         self.background = False
-        self.refresh_dirty()
+        self.adopt_second(); self.refresh_dirty()
 
     def page(self, title, key):
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -195,7 +226,7 @@ class App(Gtk.Application):
         label = Gtk.Label(label=title, xalign=0); label.set_size_request(190, -1); grid.attach(label, 0, line, 1, 1)
         widget.set_hexpand(True); grid.attach(widget, 1, line, 1, 1)
         if hint:
-            note = Gtk.Label(label=hint, xalign=0, wrap=True); note.get_style_context().add_class('dim'); grid.attach(note, 1, line + 1, 1, 1)
+            note = Gtk.Label(label=hint, xalign=0, wrap=True); note.get_style_context().add_class('dim'); grid.attach(note, 1, line + 1, 1, 1); return note
 
     def clear(self, box):
         for child in box.get_children(): box.remove(child)
@@ -219,7 +250,9 @@ class App(Gtk.Application):
         self.tell(_('Changes discarded.'))
 
     def apply(self, config=None):
-        config = config or self.config
+        config = dict(config or self.config)
+        # The host is told a connector, so "the other screen" is settled here.
+        config['output2'] = self.connectors()[1] or ''
         try:
             config = control.save(self.directory, config)
         except (ValueError, OSError) as error:
@@ -227,7 +260,7 @@ class App(Gtk.Application):
         self.config = dict(config)
         if Path(HELPER).exists():
             self.tell(_('Applying settings and restarting the service…'))
-            background(['pkexec', HELPER, 'apply'], self.applied_done)
+            background(['pkexec', HELPER, 'apply'], self.applied_done, PASSWORD_WAIT)
         else:
             source = self.directory / 'settings.env'
             self.terminal(['/bin/sh', '-c', f"sudo install -m 600 '{source}' /etc/openparsec/settings.env && sudo systemctl restart {UNIT}"])
@@ -243,18 +276,21 @@ class App(Gtk.Application):
 
     def service(self, verb):
         def done(code, output):
+            if code != 0 and helper:
+                self.tell(_('Service not changed: {}').format(last_line(output))); return
             if code != 0:
                 self.terminal(['sudo', 'systemctl', verb, UNIT]); return
             self.tell({'start': _('Service started.'), 'stop': _('Service stopped.'), 'restart': _('Service restarted.')}[verb])
-        argv = ['pkexec', HELPER, verb] if Path(HELPER).exists() else ['systemctl', '--no-ask-password', verb, UNIT]
-        background(argv, done)
+        helper = Path(HELPER).exists()
+        argv = ['pkexec', HELPER, verb] if helper else ['systemctl', '--no-ask-password', verb, UNIT]
+        background(argv, done, PASSWORD_WAIT)
 
     def toggle_service(self): self.service('stop' if self.online else 'start')
 
     def terminal(self, argv):
-        terminal = GLib.find_program_in_path('x-terminal-emulator') or GLib.find_program_in_path('gnome-terminal')
+        terminal = next((t for t in TERMINALS if GLib.find_program_in_path(t[0])), None)
         if not terminal: self.tell(_('No terminal available for sudo.')); return
-        subprocess.Popen([terminal, '--', *argv] if terminal.endswith('gnome-terminal') else [terminal, '-e', *argv])
+        subprocess.Popen([*terminal, *argv])
         self.tell(_('Opened in a terminal: enter your password there.'))
 
     def request(self, message):
@@ -294,16 +330,30 @@ class App(Gtk.Application):
             value = Gtk.Label(label='—', xalign=0); value.get_style_context().add_class('value')
             caption = Gtk.Label(label=_(title), xalign=0); caption.get_style_context().add_class('dim')
             grid.attach(value, i, 0, 1, 1); grid.attach(caption, i, 1, 1, 1); self.stat_values[key] = value
+        # Last on the page: it is filled in late and must not move anything.
+        self.wifi_notice = self.card(box, _('Wi-Fi power saving detected'))
+        self.text(self.wifi_notice, _('It can freeze the stream for a moment, again and again.'), 'warn')
+        self.button(self.wifi_notice, _('Turn off Wi-Fi power saving'), lambda: self.set_wifi_saving(False), 'primary').set_halign(Gtk.Align.START)
+        self.wifi_notice.show_all(); self.wifi_notice.set_no_show_all(True); self.wifi_notice.hide()
         self.update_dashboard_screens()
 
     def read_monitors(self):
         try: return {m['connector']: m for m in displays.monitors()}
-        except GLib.Error as error:
-            self.tell(_('Screens unreadable: {}').format(error.message)); return {}
+        except displays.ERRORS as error:
+            self.tell(_('Screens unreadable: {}').format(getattr(error, 'message', error))); return {}
+
+    def connectors(self, found=None):
+        """Main and second connector for the current settings, as the kernel names them."""
+        found = self.read_monitors() if found is None else found
+        return displays.choose(self.config, displays.connected(), displays.main_screen(found.values()))
+
+    def screens(self, found):
+        for keys, drm in zip(SCREENS, self.connectors(found)):
+            yield (*keys[:3], displays.session_name(drm) if drm else '—', drm, keys[3])
 
     def update_dashboard_screens(self):
         found = self.read_monitors()
-        for labels, (fps_key, rate_key, codec_key, connector, _drm, role) in zip(self.screen_cards, SCREENS):
+        for labels, (fps_key, rate_key, codec_key, connector, _drm, role) in zip(self.screen_cards, self.screens(found)):
             monitor = found.get(connector)
             labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
             labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
@@ -323,6 +373,7 @@ class App(Gtk.Application):
     def watch_stats(self):
         if hasattr(self, 'stats_reader'):
             (self.stats_reader.active.set if self.window.get_visible() else self.stats_reader.active.clear)()
+        if self.window.get_visible(): self.read_wifi()
 
     # ---------- screens ----------
     def screens_page(self):
@@ -330,7 +381,7 @@ class App(Gtk.Application):
         intro = Gtk.Box(spacing=12); box.pack_start(intro, False, False, 0)
         label = self.text(intro, _('Mode of each screen, and the FPS, bitrate and codec of each stream. A stream never goes above its screen’s refresh rate.'), 'dim')
         label.set_hexpand(True); label.set_halign(Gtk.Align.START)
-        self.button(intro, _('Reload screens'), self.fill_screens).set_valign(Gtk.Align.CENTER)
+        self.button(intro, _('Reload screens'), self.reload_screens).set_valign(Gtk.Align.CENTER)
         self.screens_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16); box.pack_start(self.screens_box, False, False, 0)
         self.fill_screens()
 
@@ -338,7 +389,7 @@ class App(Gtk.Application):
         self.loading = True; self.clear(self.screens_box)
         found = self.read_monitors()
         customs = self.custom_modes()
-        for fps_key, rate_key, codec_key, connector, drm, role in SCREENS:
+        for fps_key, rate_key, codec_key, connector, drm, role in self.screens(found):
             monitor = found.get(connector)
             card = self.card(self.screens_box)
             head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
@@ -350,6 +401,7 @@ class App(Gtk.Application):
                 head.pack_end(switch, False, False, 0); head.pack_end(Gtk.Label(label=_('Stream this screen')), False, False, 0)
             grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
             line = 0
+            self.row(grid, line, _('Screen'), self.output_choice(fps_key == 'fps2', drm)); line += 1
             if monitor:
                 modes = Gtk.Box(spacing=8)
                 combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
@@ -373,18 +425,61 @@ class App(Gtk.Application):
             natif.connect('toggled', fps_changed); spin.connect('value-changed', fps_changed)
             fps_box.pack_start(natif, False, False, 0); fps_box.pack_start(spin, True, True, 0)
             self.row(grid, line, _('Stream FPS'), fps_box, _('Above {} Hz the stream stays capped at {} FPS.').format(native, native) if native else None); line += 2
-            rate = Gtk.SpinButton.new_with_range(2, 100, 1); rate.set_value(self.config[rate_key])
-            rate.connect('value-changed', lambda s, key=rate_key: self.change(key, s.get_value_as_int()))
-            self.row(grid, line, _('Max bitrate (Mbit/s)'), rate); line += 1
+            line = self.bitrate_row(grid, line, rate_key)
             codec = Gtk.ComboBoxText()
             codec.append('h264', _('H.264  (most compatible)')); codec.append('hevc', _('HEVC / H.265  (better picture at the same bitrate)'))
             codec.set_active_id(self.config[codec_key]); codec.connect('changed', lambda c, key=codec_key: self.change(key, c.get_active_id()))
             hint = _('Falls back to H.264 if the Parsec client cannot decode HEVC.') if codec_key == 'codec' else \
                 _('Falls back to H.264 if the Parsec client does not offer HEVC for this screen. Experimental.')
             self.row(grid, line, _('Codec'), codec, hint); line += 2
-            self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
+            if drm: self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
         self.screens_box.show_all(); self.loading = False
         if hasattr(self, 'screen_cards'): self.update_dashboard_screens()
+
+    def bitrate_row(self, grid, line, key):
+        box = Gtk.Box(spacing=8)
+        rate = Gtk.SpinButton.new_with_range(*control.BITRATE, 1); rate.set_numeric(True); rate.set_value(self.config[key]); box.pack_start(rate, True, True, 0)
+        for value in SUGGESTED: self.button(box, str(value), lambda v=value: rate.set_value(v))
+        note = self.row(grid, line, _('Max bitrate (Mbit/s)'), box, ' ')
+        def show():
+            high = rate.get_value_as_int() > SUGGESTED[-1]
+            note.set_text(_('Very high: the stream can stutter, freeze or become unusable, even on a fast network. Lower it if that happens.') if high else
+                          _('Suggested: 10 over the internet, 20 for desktop work, 50 for games, 100 on a cable. Any value works.'))
+            style = note.get_style_context(); style.remove_class('dim' if high else 'warn'); style.add_class('warn' if high else 'dim')
+        rate.connect('value-changed', lambda s: (self.change(key, s.get_value_as_int()), show())); show()
+        return line + 2
+
+    def output_choice(self, second, drm):
+        """Which connector a stream takes. The host knows the main one by card and name."""
+        combo = Gtk.ComboBoxText(); lit = displays.connected()
+        main = self.connectors()[0]
+        if second:
+            names = [name for _card, name in lit if name != main]
+            if drm and drm not in names: names.append(drm)
+            for name in names: combo.append(name, name)
+            combo.set_active_id(drm or ''); combo.set_sensitive(bool(names))
+        else:
+            combo.append('', _('Automatic'))
+            idents = [f'{card}:{name}' for card, name in lit]
+            if self.config['output'] and self.config['output'] not in idents: idents.append(self.config['output'])
+            for ident in idents: combo.append(ident, ident)
+            combo.set_active_id(self.config['output'])
+        combo.connect('changed', lambda c: self.choose_output('output2' if second else 'output', c.get_active_id()))
+        return combo
+
+    def adopt_second(self):
+        """Name a second screen the host was not told about, so Apply is offered."""
+        if self.config['dual']:
+            self.config['output2'] = self.connectors()[1] or ''
+
+    def reload_screens(self):
+        self.adopt_second(); self.fill_screens(); self.refresh_dirty()
+
+    def choose_output(self, key, value):
+        if self.loading or value is None: return
+        self.change(key, value)
+        # Not from inside the signal: filling destroys the list that sent it.
+        GLib.idle_add(lambda: self.reload_screens() or False)
 
     # ---------- custom resolutions ----------
     def custom_file(self): return self.directory / 'custom-modes.json'
@@ -455,7 +550,7 @@ class App(Gtk.Application):
                 self.tell(_('The screen refused: {}').format(last_line(output))); return
             data = self.custom_modes(); data[connector] = saved; self.save_custom_modes(data)
             GLib.timeout_add(2000, lambda: self.after_custom(connector, trying) or False)
-        background(['pkexec', HELPER, 'modes', drm, *saved], done, 30)
+        background(['pkexec', HELPER, 'modes', drm, *saved], done, PASSWORD_WAIT)
 
     def after_custom(self, connector, trying):
         self.fill_screens()
@@ -465,7 +560,7 @@ class App(Gtk.Application):
         match = monitor and next((m for m in monitor['modes'] if m['width'] == width and m['height'] == height
                                   and abs(m['refresh'] - hz) < 0.6 and not m['vrr']), None)
         if not match:
-            self.tell(_('Mode {} was added but GNOME does not list it: the screen or the link refused it.').format(trying)); return
+            self.tell(_('Mode {} was added but the desktop does not list it: the screen or the link refused it.').format(trying)); return
         self.tell(_('Mode {} added.').format(trying))
         self.change_mode(connector, match['id'])
 
@@ -474,7 +569,7 @@ class App(Gtk.Application):
         try:
             before = displays.snapshot()
             displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
-        except (GLib.Error, ValueError, StopIteration) as error:
+        except displays.ERRORS as error:
             self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
         self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
 
@@ -497,7 +592,7 @@ class App(Gtk.Application):
                 displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
             else:
                 displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
-        except (GLib.Error, ValueError) as error:
+        except displays.ERRORS as error:
             self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
         GLib.timeout_add(800, lambda: self.fill_screens() or False)
 
@@ -553,7 +648,7 @@ class App(Gtk.Application):
         profile = {k: self.config[k] for k in PROFILE_KEYS}
         if self.profile_modes.get_active():
             try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
-            except GLib.Error: pass
+            except displays.ERRORS: pass
         data = self.custom_profiles(); data[name] = profile
         control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         self.profile_name.set_text(''); self.fill_profiles(); self.tell(_('Profile “{}” saved.').format(name))
@@ -574,7 +669,7 @@ class App(Gtk.Application):
                 for connector, mode_id in modes.items():
                     displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
                 self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
-            except (GLib.Error, ValueError, StopIteration) as error:
+            except displays.ERRORS as error:
                 self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
         self.config = config; self.fill_screens(); self.apply()
         self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
@@ -660,6 +755,12 @@ class App(Gtk.Application):
         choice.set_active_id(i18n.LANGUAGE); choice.connect('changed', lambda c: self.switch_language(c.get_active_id()))
         language.pack_start(choice, False, False, 0)
 
+        colours = self.card(self.settings_box, _('Colours'))
+        look = Gtk.ComboBoxText(halign=Gtk.Align.START)
+        look.append('system', _('Follow the system')); look.append('purple', _('Open Parsec purple'))
+        look.set_active_id(theme.choice()); look.connect('changed', lambda c: self.theme.choose(c.get_active_id()))
+        colours.pack_start(look, False, False, 0)
+
         host = self.card(self.settings_box, _('Host'))
         grid = Gtk.Grid(column_spacing=16, row_spacing=10); host.pack_start(grid, False, False, 0)
         name = Gtk.Entry(text=self.config['name']); name.connect('changed', lambda e: self.change('name', e.get_text()))
@@ -667,12 +768,32 @@ class App(Gtk.Application):
         guests = Gtk.Switch(active=self.config['allow_guests'], halign=Gtk.Align.START)
         guests.connect('notify::active', lambda s, _p: self.change('allow_guests', s.get_active()))
         self.row(grid, 1, _('Allow Parsec guests'), guests)
+        full = Gtk.Switch(active=self.config['full_range'], halign=Gtk.Align.START)
+        full.connect('notify::active', lambda s, _p: self.change('full_range', s.get_active()))
+        self.row(grid, 2, _('Full colour range'), full, _('Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.'))
 
         clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
-        switch = Gtk.Switch(active=self.state.get('clipboard_ready', False) or self.clipboard_enabled(), halign=Gtk.Align.START)
-        switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
-        line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
-        clip.pack_start(line, False, False, 0)
+        if displays.PLASMA:
+            self.text(clip, _('Always on: the session service uses Plasma’s clipboard.'), 'ok')
+        else:
+            switch = Gtk.Switch(active=self.state.get('clipboard_ready', False) or self.clipboard_enabled(), halign=Gtk.Align.START)
+            switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
+            line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
+            clip.pack_start(line, False, False, 0)
+
+        self.wifi_card = self.card(self.settings_box, _('Wi-Fi power saving'), _('Power saving can freeze the stream for a moment, again and again. Turning it off covers every Wi-Fi network on this PC and lasts after a restart. A laptop uses a little more battery.'))
+        line = Gtk.Box(spacing=12); self.wifi_card.pack_start(line, False, False, 0)
+        line.pack_start(Gtk.Label(label=_('Keep Wi-Fi power saving off')), False, False, 0)
+        self.wifi_switch = Gtk.Switch(); line.pack_start(self.wifi_switch, False, False, 0)
+        self.wifi_state = Gtk.Label(xalign=0); line.pack_start(self.wifi_state, False, False, 0)
+        self.wifi_switch.connect('notify::active', lambda s, _p: self.wifi_loading or self.set_wifi_saving(not s.get_active()))
+        self.show_wifi(self.wifi_saving, None)
+
+        update = self.card(self.settings_box, _('Updates'), _('From this project’s GitHub releases, test versions included. Installing one asks for your password and disconnects the current session.'))
+        line = Gtk.Box(spacing=12); update.pack_start(line, False, False, 0)
+        self.update_button = Gtk.Button(); self.update_button.connect('clicked', lambda *_a: self.update_clicked()); line.pack_start(self.update_button, False, False, 0)
+        self.update_state = Gtk.Label(xalign=0); line.pack_start(self.update_state, False, False, 0)
+        self.show_update(self.update_text, self.update_busy)
 
         account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
         line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
@@ -680,7 +801,9 @@ class App(Gtk.Application):
         self.button(line, _('Open the Parsec client'), self.open_parsec)
 
         rights = self.card(self.settings_box, _('Password-free actions'))
-        if Path(HELPER).exists():
+        if Path(HELPER).exists() and run(['pkcheck', '--action-id', 'org.openparsec.apply', '--process', str(os.getpid())], 4)[0] != 0:
+            self.text(rights, _('Off: you are asked for your password when you change settings or the service.'), 'dim')
+        elif Path(HELPER).exists():
             self.text(rights, _('Active: settings, service and custom resolutions work without a password.'), 'ok')
         else:
             self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
@@ -688,8 +811,67 @@ class App(Gtk.Application):
 
     def switch_language(self, code):
         if self.loading or not code or code == i18n.LANGUAGE: return
-        i18n.save_language(code)
+        i18n.save('language', code); self.reopen()
+
+    def reopen(self):
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+
+    # ---------- Wi-Fi power saving ----------
+    def read_wifi(self): later(system.wifi_power_saving, self.show_wifi)
+
+    def show_wifi(self, saving, _error):
+        self.wifi_saving = saving; self.wifi_loading = True
+        self.wifi_switch.set_active(saving is False); self.wifi_loading = False
+        self.wifi_switch.set_sensitive(saving is not None and system.HELPER.exists() and not self.wifi_busy)
+        self.wifi_state.set_text({True: _('Power saving is on'), False: _('Power saving is off'), None: _('Not on Wi-Fi')}[saving])
+        style = self.wifi_state.get_style_context()
+        for name, wanted in (('warn', saving is True), ('ok', saving is False), ('dim', saving is None)):
+            (style.add_class if wanted else style.remove_class)(name)
+        self.wifi_notice.set_visible(saving is True and system.HELPER.exists())
+
+    def set_wifi_saving(self, saving):
+        if self.wifi_busy: return
+        def done(code, output):
+            self.wifi_busy = False; self.read_wifi()
+            if code != 0: self.tell(_('Wi-Fi power saving not changed: {}').format(last_line(output)))
+            else: self.tell(_('Wi-Fi power saving is on again.') if saving else _('Wi-Fi power saving is off, now and after a restart.'))
+        self.wifi_busy = True; self.wifi_switch.set_sensitive(False)
+        background(['pkexec', str(system.HELPER), 'wifi-power-save', 'on' if saving else 'off'], done, PASSWORD_WAIT)
+
+    # ---------- updates ----------
+    def show_update(self, text=None, busy=False):
+        """One button in one place: it checks, then installs what was found."""
+        self.update_text = text; self.update_busy = busy; version = system.installed()
+        self.update_button.set_label(_('Install {}').format(self.update_found) if self.update_found else _('Check for updates'))
+        self.update_button.set_sensitive(bool(version) and system.HELPER.exists() and not busy)
+        self.update_state.set_text(text or (_('Installed: {}').format(version) if version else _('Only for the Arch package.')))
+
+    def update_clicked(self):
+        if self.update_busy: return
+        if self.update_found: self.install_update(self.update_found); return
+        def done(found, error):
+            self.update_found = found
+            self.show_update(_('Could not check: {}').format(error) if error else
+                             _('Installed: {}').format(system.installed()) + ('' if found else '  ·  ' + _('up to date')))
+        self.show_update(_('Checking…'), True); later(system.latest, done)
+
+    def install_update(self, version):
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                   buttons=Gtk.ButtonsType.NONE, text=_('Install Open Parsec {}?').format(version))
+        dialog.format_secondary_text(_('The service restarts and anyone connected is disconnected. If you are connected through Parsec yourself, reconnect after a moment.'))
+        dialog.add_buttons(_('Cancel'), Gtk.ResponseType.CANCEL, _('Install'), Gtk.ResponseType.OK)
+        answer = dialog.run(); dialog.destroy()
+        if answer != Gtk.ResponseType.OK: return
+        def done(code, output):
+            # Failed after installing, too, leaves new files under this window.
+            if system.installed() != version:
+                self.show_update(); self.tell(_('Not updated: {}').format(last_line(output))); return
+            run(['systemctl', '--user', 'daemon-reload'], 20)
+            run(['systemctl', '--user', 'try-restart', 'open-parsec-session.service', 'openparsec-clipboard.service'], 30)
+            if code == 0: self.reopen()
+            self.update_found = None; self.show_update(); self.tell(last_line(output))
+        self.show_update(_('Downloading and installing…'), True)
+        background(['pkexec', str(system.HELPER), 'update', version], done, None)
 
     def clipboard_enabled(self):
         return run(['systemctl', '--user', 'is-enabled', '--quiet', 'openparsec-clipboard.service'], 4)[0] == 0
@@ -760,7 +942,8 @@ class App(Gtk.Application):
 
 
 if __name__ == '__main__':
-    GLib.set_prgname('org.openparsec.Desktop')
+    GLib.set_prgname(APP_ID)
     GLib.set_application_name('Open Parsec')
-    Gtk.Window.set_default_icon_name('org.openparsec.Desktop')
+    Gtk.Window.set_default_icon_name(APP_ID)
+    replace_old()
     App().run([arg for arg in sys.argv if arg != '--background'])
