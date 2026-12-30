@@ -7,14 +7,16 @@ Parsec clients connect to it on every platform they already run on, with no plug
 client, and no patched binary on the other end.
 
 It targets **Linux first**. Unattended operation, headless operation, and running as a system
-service are design inputs rather than afterthoughts.
+service are design inputs rather than afterthoughts. The same library carries **a client** as
+its other half, on Linux and Windows, which streams from established hosts and from its own.
 
 ## Status
 
-**Pre-release. A Linux machine hosts, and stock clients stream from it.** Everything below has
-been run against unmodified clients rather than argued for; the phase plan with each gate's
-result is [docs/impl-plan.md](docs/impl-plan.md), and the working log is
-[docs/changelog.md](docs/changelog.md).
+**Pre-release. A Linux machine hosts, and stock clients stream from it; the same library's
+other half is a client, and it streams from established hosts.** Everything below has been
+run against unmodified peers rather than argued for; the phase plans with each gate's result
+are [docs/impl-plan.md](docs/impl-plan.md) and [docs/impl-plan-client.md](docs/impl-plan-client.md),
+and the working log is [docs/changelog.md](docs/changelog.md).
 
 What works today, measured on one desktop (KDE Plasma on Wayland, Debian 13):
 
@@ -26,16 +28,41 @@ What works today, measured on one desktop (KDE Plasma on Wayland, Debian 13):
 - **Input** through the kernel: keyboard, pointer, and an emulated controller.
 - **The session side**: the desktop's layout and orientation followed live, a guest's request
   for a display size or a turn, the screen kept awake while somebody is watching, the
-  clipboard in either direction behind a setting, a tray with a kick per guest and the rate,
+  clipboard in either direction behind a setting, a tray with a kick per guest, the rate, the
+  frame rate, the quality and the congestion level,
   and a desktop notification when a guest arrives or leaves.
 - **Browsers** as guests over a second pipe on the same signaling, including a page of our own
   ([examples/web-client](examples/web-client)).
 - **Packaged**: a system service that starts at boot, a helper and a tray that start with each
-  login, a login tool, and a Debian package.
+  login, a login tool, a Debian package, and an install script for distributions without one.
+- **A client**, the other half of the same library and header, on Linux and Windows: pictures
+  decoded on Linux through the open stack, the vendor's interface, or the machine's own codec
+  library where it is an LGPL build; on Windows through the system's video decoding interface
+  on any GPU, NVIDIA's, AMD's and Intel's own decoders, the system's software decoder, or an
+  LGPL codec library the application names; handed out as planes or as a device handle -- a
+  descriptor on Linux, shared textures on Windows. Sound, input, the host's pointer, a
+  DualShock 4 or a DualSense sent as its own reports. Measured for ten minutes at a time
+  against an established host at every phase ([docs/10-client.md](docs/10-client.md),
+  [docs/impl-plan-windows.md](docs/impl-plan-windows.md) W1). **A relay attempt** reaches a
+  host no punch reaches, through a relay on the host's own machine behind the one port its
+  router forwards,
+  with no part taken by the host; streamed that way for twelve minutes against an established
+  host at 26 ms against 27 direct, and against this project's own host with a relay beside
+  it. Where UDP is blocked the same attempt reaches its relay over TCP: ten minutes through a
+  relay on the host's machine at the rate and round trip it has over UDP. The demo on the
+  application toolkit, in C++20, is
+  [examples/client](examples/client), on both platforms; the build workflow ships it inside
+  the client library's tarball on Linux and its zip on Windows.
 
 What does not, yet:
 
-- A Windows host.
+- A Windows host out of the box: the host, its display driver and the service are built and
+  checked on the development machine, but there is no package yet -- the programs are staged
+  from a build and installed with `lowlatd install`, and the display driver, which the host's own
+  display needs, with its own script, or run from a portable folder with nothing installed but
+  that driver (`scripts/stage-windows.ps1 -Portable`) -- and the Windows gates remain
+  ([docs/impl-plan-windows.md](docs/impl-plan-windows.md)). A guest is told nothing when the
+  host's session ends at a logoff or a shutdown, and waits for its own timeout.
 - A guest's microphone as a device other applications on the host can open: the route is
   measured and not built.
 - Relative pointer mode: an application that takes the pointer (mouselook) is not yet put into
@@ -80,13 +107,20 @@ tray, log out, and the stream keeps running.
 lowlat-common    clock, futex wait, SPSC rings, byteorder, sequence arithmetic, log
 lowlat-core      no_std sans-IO: wire, channels, rings, crypto, recovery, NAT, ICE, STUN, TURN
 lowlat-crypto    credentials, key material, and the only source of randomness
-lowlat-net       IO shell: sockets, threads, timers, wakeups; the browser transport
+lowlat-net       IO shell: sockets, threads, timers, wakeups; the browser transport, a
+                 feature the host turns on
 lowlat-sim       deterministic simulator and network namespace fixtures
+lowlat-drivers   the device interfaces reached at runtime, shared by encode and decode
 lowlat-capture   scanout capture, the desktop's layout, and the display's own modes
 lowlat-encode    NVENC, VA-API, Vulkan Video
+lowlat-decode    the H.264 and HEVC readers and the picture buffer; VA-API, the system's
+                 video decoding interface on Windows, NVIDIA's, AMD's and Intel's own
+                 decoders, the system's software decoder and the codec library
 lowlat-audio     sound capture, encode, and decode
 lowlat-inject    uinput
-lowlat-host      orchestration and the C ABI shared library
+lowlat-host      host orchestration
+lowlat-client    the connecting side: the receive path, the decode thread, the frame queue
+lowlat-sdk       the C ABI shared library, host and client halves as features
 lowlat-kessel    signaling client
 lowlatd          system service; also the session helper and the tray, as its
                  second and third roles
@@ -108,8 +142,11 @@ same signaling over a second pipe, a data channel on the attempt socket, and
 | | Status |
 |---|---|
 | Linux host | primary target |
-| Windows host | planned |
-| Clients | any platform with a stock Parsec client, or a browser; nothing to install |
+| Windows host | in progress: the host, its display driver and the service are built and checked; a package and the gates remain ([docs/impl-plan-windows.md](docs/impl-plan-windows.md)) |
+| Linux client | the client half of the library, and the demo; what decodes on which part is [docs/09-compatibility.md](docs/09-compatibility.md) section 7a |
+| Windows client | the client half of the library, and the demo, as a zip from the build workflow; its gate passed on the development machine ([docs/impl-plan-windows.md](docs/impl-plan-windows.md) W1) |
+| macOS client | the client half of the library on macOS 11 and later, arm64 and x86_64, as one universal static library in a zip from the build workflow, and the demo built from source; its gate passed on the development Mac; no host on macOS ([docs/impl-plan-macos.md](docs/impl-plan-macos.md)) |
+| Guests of a host | any platform with a stock Parsec client, or a browser; nothing to install |
 
 Capture backends and their privilege requirements are covered in
 [docs/07-platforms.md](docs/07-platforms.md); which hardware can host, and which desktops have
@@ -128,7 +165,8 @@ See [docs/06-api.md](docs/06-api.md).
 
 ## Building
 
-Requires a stable Rust toolchain, Rust 2024 edition.
+Requires a stable Rust toolchain no older than the `rust-version` in
+[Cargo.toml](Cargo.toml), which CI checks; Rust 2024 edition.
 
 ```sh
 cargo build --release
@@ -147,6 +185,21 @@ The daemon needs access to `/dev/uinput` for input injection and to the display 
 capture, which is a capability rather than a group. The privilege requirements, the device
 rules and the service unit are documented in [docs/07-platforms.md](docs/07-platforms.md).
 
+The library builds in two forms: whole, and with the client half alone
+(`cargo build -p lowlat-sdk --no-default-features --features client`); `lowlat_features()`
+says which one was loaded, and the header is the same for both. The client demo is
+`make -C examples/client`, which builds the application toolkit from its vendored tree
+first; that needs a C and a C++20 compiler, the shader compiler (`glslang-tools`) and the
+ALSA, PNG and JPEG headers. On Windows the library builds in both forms too, and the demo
+builds with CMake from `examples/client`'s presets,
+clang-cl's with no developer environment or Visual Studio's compiler from its x64 one, the
+library linked in from its static build; the toolkit's one build needs that environment,
+with Khronos' `glslangValidator` on the path. The build workflow produces both libraries as
+tarballs, the client one with the demo inside, each with a `FEATURES` line read from its
+own copy; and on Windows the client library as a zip -- the DLL with its import library,
+the static library, the header and the demo -- with its symbols beside it, which
+`scripts/package-client-windows.ps1` makes on a machine as well.
+
 ## Installing
 
 On Debian, build the package and install it; `cargo-deb` is the only build-time tool needed.
@@ -160,10 +213,29 @@ sudo lowlat-login --install
 
 The package carries the service and its unit, a login tool, the two user units that start the
 session helper and the tray with each graphical session, and `/etc/lowlat/lowlatd.env`, where
-the signaling server and the session live; that file is a conffile and survives upgrades. The
-service starts at boot and, until it has been logged in, says so and exits. Where the login
-screen should be reachable too, the example under `/usr/share/doc/lowlat/` moves the greeter
-onto a Wayland compositor.
+the session lives, and the signaling server when it is not the public one; that file is a
+conffile and survives upgrades. The service starts at boot and, until it has been logged in,
+says so and exits; the login is the whole of the setup. Where the login screen should be
+reachable too, the example under `/usr/share/doc/lowlat/` moves the greeter onto a Wayland
+compositor.
+
+Where there is no package, `packaging/install.sh` puts the same files in the same places and
+enables the same units; the build is yours and the install is root's:
+
+```sh
+cargo build --release -p lowlatd
+sudo packaging/install.sh
+sudo lowlat-login --install
+```
+
+`--uninstall` takes it all away again but the configuration, which carries the login's
+session; `DESTDIR` stages the files under a root of its own and touches nothing else, for a
+distribution's package recipe. What the machine needs at run time is loaded, not linked:
+`python3` for the login tool; a sound server speaking the PulseAudio protocol (PipeWire's
+pulse server is one) and its client library; and the user-space driver of the GPU that
+encodes -- NVIDIA's for NVENC; for VA-API, Mesa's on AMD or Intel's media driver; the Vulkan
+loader for Vulkan Video. A Mesa built without the H.264 and HEVC codecs, as some
+distributions ship it, offers VA-API no encoder at all.
 
 ## Documentation
 
@@ -179,16 +251,26 @@ onto a Wayland compositor.
 | [07-platforms.md](docs/07-platforms.md) | display stacks, privileges, service topology |
 | [08-testing.md](docs/08-testing.md) | test tiers, simulation, fuzzing, benchmarks |
 | [09-compatibility.md](docs/09-compatibility.md) | which hardware and desktops host, and how each answer was established |
+| [10-client.md](docs/10-client.md) | the client: receive path, frame queue, keyframe policy, decode, sound, input |
 | [impl-plan.md](docs/impl-plan.md) | phases and verification gates |
+| [impl-plan-client.md](docs/impl-plan-client.md) | the client's phases and gate |
+| [impl-plan-windows.md](docs/impl-plan-windows.md) | the Windows phases: the client, the host, its display and input drivers |
+| [impl-plan-macos.md](docs/impl-plan-macos.md) | the macOS phases: the platform seams, then the client; no host |
 | [changelog.md](docs/changelog.md) | working log, newest first |
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-Third-party components retain their own licenses. No copyleft library is linked or loaded:
-the encoders are reached through the drivers' own interfaces, and the check is made against
-the running process rather than the link graph.
+Third-party components retain their own licenses. No copyleft library is linked, and none is
+loaded but one: the encoders and the hardware decoders are reached through the drivers' own
+interfaces, and the client's software decoder is a libavcodec the machine already carries --
+on Windows one the application names or keeps beside itself -- used only when that library
+answers that it is an LGPL build. The check is made against the
+running process rather than the link graph. A library built from source with the
+`gpl-libavcodec` feature accepts a GPL libavcodec as well; that build is the builder's own
+combination, the GPL's terms apply to it, and it reports itself through `lowlat_features`.
+No release build carries the feature.
 
 ## Disclaimer
 

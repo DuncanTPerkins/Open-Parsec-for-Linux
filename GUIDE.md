@@ -58,7 +58,7 @@ Desktop integration uses PyGObject for D-Bus and settings. The two Qt tests requ
 | [JGaed](https://github.com/JGaed/Open-Parsec-for-Linux/commit/d4ef708648b2dbce837697cdaee9fa6d4dd12c61) | Per-app audio, guest capacity, input permissions, Fedora and on-demand hosting |
 | [KuraiKitsune](https://github.com/KuraiKitsune/Open-Parsec-for-Linux/commit/cb98875169fcc6edb199b3c66dd9297539635c92) | NVENC reference and buffer changes, rate control, diagnostic probes and Arch installer |
 
-The Tanju42 and btquan branch tips were already in the upstream history at integration time. See [Lowlat architecture](README.lowlat.md), [contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
+The Tanju42 and btquan branch tips were already in the cottarts history at integration time. See [Lowlat architecture](README.lowlat.md), [contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
 
 ## Licenses
 

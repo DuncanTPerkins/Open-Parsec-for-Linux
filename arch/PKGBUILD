@@ -37,11 +37,11 @@ prepare() {
   mkdir -p "$tree"
   cd "$startdir/.."
   cp -a Cargo.toml Cargo.lock rust-toolchain.toml LICENSE UPSTREAM.md open-parsec \
-    apps crates packaging scripts tests third_party include examples "$tree/"
+    apps crates drivers packaging scripts tests third_party include examples "$tree/"
   cd "$tree"
   # Packages may not use /usr/local, and /opt is not needed.
   sed -i 's|/usr/local/libexec/openparsec-|/usr/lib/open-parsec/openparsec-|g; s|/opt/open-parsec|/usr/lib/open-parsec|g' \
-    packaging/openparsec/*.{policy,desktop,service} crates/daemon/src/gnome.rs
+    packaging/openparsec/*.{policy,desktop,service} apps/daemon/src/gnome.rs
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
 }
@@ -51,7 +51,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
   # Rebuild the shaders from the checkout.
   bash scripts/build-shaders.sh
-  cargo build --frozen --release -p lowlatd -p open-parsec-probe
+  cargo build --frozen --release -p open-parsecd -p open-parsec-probe
 }
 
 check() {
