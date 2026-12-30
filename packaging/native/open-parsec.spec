@@ -3,9 +3,9 @@
 Name:           open-parsec
 Version:        %{host_version}
 Release:        %{host_release}
-Summary:        Linux host for Parsec clients with a Qt 6 desktop panel
+Summary:        Parallax Linux host for Parsec clients
 License:        MIT AND GPL-3.0-only AND BSD-2-Clause
-URL:            https://github.com/DuncanTPerkins/Open-Parsec-for-Linux
+URL:            https://github.com/DuncanTPerkins/Parallax
 ExclusiveArch:  x86_64
 Source0:        payload.tar
 Source1:        preinst
@@ -23,7 +23,7 @@ Requires(postun): systemd
 
 %description
 Share a Wayland desktop, select video outputs and audio applications,
-and control guest access. Return to the Open Parsec Flatpak and choose
+and control guest access. Return to the Parallax Flatpak and choose
 Configure host to finish Enhanced setup. The native-only setup command
 is open-parsec-setup.
 

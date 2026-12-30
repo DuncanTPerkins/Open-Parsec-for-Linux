@@ -10,6 +10,16 @@ import urllib.error
 spec=importlib.util.spec_from_file_location('control',Path(__file__).resolve().parents[2]/'apps/control/control.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
 class ConfigTests(unittest.TestCase):
+    def test_rebrand_preserves_an_existing_host_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.assertEqual(c.load(directory)['name'], 'Parallax')
+            for name in ('Open Parsec', 'Living room'):
+                (directory / 'settings.json').write_text(json.dumps({'name': name, 'bitrate': 43}))
+                settings = c.load(directory)
+                self.assertEqual(settings['name'], name)
+                self.assertEqual(settings['bitrate'], 43)
+
     def test_invalid_values_cannot_become_daemon_arguments(self):
         for value in [{'codec':'av1'},{'fps':True},{'output':'card1:DP-1; reboot'},{'name':'bad\nname'},{'token':'secret'},{'allow_guests':1}]:
             with self.subTest(value=value),self.assertRaises(ValueError):c.checked(value)

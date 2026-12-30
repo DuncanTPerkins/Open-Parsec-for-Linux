@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Open Parsec Qt Quick desktop panel. Host operations run outside the GUI thread."""
+"""Parallax Qt Quick desktop panel. Host operations run outside the GUI thread."""
 import json
 import os
 from pathlib import Path
@@ -326,7 +326,8 @@ class Panel(QObject):
                     pending=self.pending, percentiles=self.percentiles, portal=backend == 'portal', policyMismatch=mismatch,
                     structured=self.state.get('telemetry', {}).get('version') == 1, guests=self.state.get('guests', []),
                     clipboard=self.state.get('clipboard_ready', False), stats=self.metrics,
-                    hostname=self.applied['name'] if self.applied['name'] != 'Open Parsec' else socket.gethostname(),
+                    hostname=socket.gethostname() if self.applied['name'] in ('Open Parsec', control.DEFAULT['name'])
+                    else self.applied['name'],
                     feeds=[self.state, self.state.get('secondary') or {}])
 
     @Property('QVariantList', notify=historyChanged)
@@ -1624,7 +1625,7 @@ def register(panel):
 def launch():
     QQuickStyle.setStyle('Fusion')
     app = QApplication(sys.argv)
-    app.setApplicationName('Open Parsec')
+    app.setApplicationName('Parallax')
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(QIcon(str(LOGO)))
     app.setQuitOnLastWindowClosed(False)

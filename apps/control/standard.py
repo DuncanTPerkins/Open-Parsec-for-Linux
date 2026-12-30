@@ -42,7 +42,7 @@ def keyring(operation, token=None):
         return Secret.password_lookup_sync(schema, attrs, None)
     if operation == 'store':
         return Secret.password_store_sync(schema, attrs, Secret.COLLECTION_DEFAULT,
-                                          'Open Parsec hosting', token, None)
+                                          'Parallax hosting', token, None)
     if operation == 'clear':
         return Secret.password_clear_sync(schema, attrs, None)
     raise ValueError('Unknown session operation')
@@ -402,7 +402,7 @@ def autostart(enable):
     try:
         options = {'handle_token': GLib.Variant('s', token),
                    'autostart': GLib.Variant('b', enable),
-                   'reason': GLib.Variant('s', 'Start Open Parsec hosting when you sign in.'),
+                   'reason': GLib.Variant('s', 'Start Parallax hosting when you sign in.'),
                    'commandline': GLib.Variant('as', ['open-parsec-panel', '--background'])}
         path, = bus.call_sync(portal.DESKTOP, portal.PATH, 'org.freedesktop.portal.Background',
                               'RequestBackground', GLib.Variant('(sa{sv})', ('', options)),

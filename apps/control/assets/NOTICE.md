@@ -1,4 +1,4 @@
-The two displays and pointer identify Open Parsec for Linux. The project is
+The two displays and pointer identify Parallax for Linux. The project is
 independent of Parsec and Unity.
 
 `openparsec.svg` is the color icon. `openparsec-symbolic.svg` is the

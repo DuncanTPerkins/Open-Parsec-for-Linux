@@ -1,4 +1,4 @@
-# Video encoding in Open Parsec
+# Video encoding in Parallax
 
 ## Portal sharing
 

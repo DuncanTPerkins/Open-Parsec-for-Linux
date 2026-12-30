@@ -6,4 +6,4 @@ case "$profile" in dev) cargo build --locked -p open-parsecd -p open-parsec-prob
 mkdir -p bin
 cp "target/$build/open-parsecd" "target/$build/open-parsec-probe" bin/
 strip bin/open-parsecd bin/open-parsec-probe
-printf 'Open Parsec compilé (%s), binaires dans bin/\n' "$profile"
+printf 'Parallax compilé (%s), binaires dans bin/\n' "$profile"

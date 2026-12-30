@@ -1,6 +1,10 @@
-# Install Open Parsec from a Flatpak
+# Install Parallax from a Flatpak
 
-Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [latest release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/latest). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
+Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [latest release](https://github.com/DuncanTPerkins/Parallax/releases/latest). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions.
+
+**Upgrading from Open Parsec**
+
+Choose **Update** in the same installation as before. Keep your app data. Parallax uses the same Flatpak ID, saved sign-in, settings, and screen permissions. Quit the old app from the tray and reopen it after the update. Older releases still appear as **Open Parsec**.
 
 | | Standard | Enhanced |
 | --- | --- | --- |
@@ -32,7 +36,7 @@ The native service, package and desktop agent remain installed when you remove t
 
 Stop hosting before changing modes under **Settings → Hosting**. If the old mode starts automatically, approve the prompt to disable it. Cancelling keeps the previous mode. Standard and Enhanced keep separate sign-ins and streaming settings. An older native agent can still offer basic controls. New sharing options require a matching worker and agent.
 
-If you used the previous Flatpak to install an archive into **/opt/open-parsec**, first use its **Host → Uninstall host** before upgrading to the new package-based Enhanced installation. If you already upgraded, the [previous Flatpak](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1) contains that uninstaller. The new sandbox has no universal host-command permission. Do not layer an archive and a distribution package on the same computer.
+If you used the previous Flatpak to install an archive into **/opt/open-parsec**, first use its **Host → Uninstall host** before upgrading to the new package-based Enhanced installation. If you already upgraded, the [previous Flatpak](https://github.com/DuncanTPerkins/Parallax/releases/tag/v0.3.0-1) contains that uninstaller. The new sandbox has no universal host-command permission. Do not layer an archive and a distribution package on the same computer.
 
 ## Troubleshooting
 
@@ -48,6 +52,6 @@ If you used the previous Flatpak to install an archive into **/opt/open-parsec**
 
 ## Permissions and builds
 
-Flatpak grants the app Wayland, networking, the desktop audio socket, graphics devices, the tray watcher and the Open Parsec session agent. Audio capture uses the PulseAudio-compatible socket and is gated in the app. Screen selection, remote input, text clipboard, startup and installer handoff use desktop portals. System actions require the separately installed, narrowly scoped native helper. The app has no general command execution permission on the host and no unrestricted home or system-bus access.
+Flatpak grants the app Wayland, networking, the desktop audio socket, graphics devices, the tray watcher and the Parallax session agent. Audio capture uses the PulseAudio-compatible socket and is gated in the app. Screen selection, remote input, text clipboard, startup and installer handoff use desktop portals. System actions require the separately installed, narrowly scoped native helper. The app has no general command execution permission on the host and no unrestricted home or system-bus access.
 
 For release builds, stage all three native packages and their SHA-256 files together in `dist/` before running `sh scripts/build-flatpak.sh`. The **Package native hosts** workflow does this after its native installation checks. The **Verify** workflow checks the same bundle, compares the embedded installers with the native packages and tests the worker and Qt panel offline.

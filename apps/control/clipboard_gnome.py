@@ -1,4 +1,4 @@
-"""Synchronise new text selections with the connected OpenParsec owner."""
+"""Synchronise new text selections with the connected Parallax owner."""
 import os, socket, struct, threading, time, sys
 os.environ['GDK_BACKEND']='x11'
 import gi

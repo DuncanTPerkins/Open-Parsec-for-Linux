@@ -486,7 +486,7 @@ fn serve_for_owner(mut stream: UnixStream, owner: Option<u32>) {
         return;
     };
     if !crate::policy::local_allowed(peer.uid, owner) {
-        lowlat_common::log_warn!("Open Parsec: local channel refused uid={}", peer.uid);
+        lowlat_common::log_warn!("Parallax: local channel refused uid={}", peer.uid);
         return;
     }
     let Some(greeting) = greet_peer(&mut stream, peer) else {

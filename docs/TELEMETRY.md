@@ -1,6 +1,6 @@
 # Host diagnostics and local approval
 
-The host sends the existing local channel's state frame to authenticated tray connections. Open Parsec 0.3 adds fields and keeps the existing guest, display and permission fields. These local diagnostics do not change the client's wire format. No client needs an update.
+The host sends the existing local channel's state frame to authenticated tray connections. Parallax 0.3 adds fields and keeps the existing guest, display and permission fields. These local diagnostics do not change the client's wire format. No client needs an update.
 
 ## State
 

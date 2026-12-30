@@ -112,6 +112,11 @@ responses = {'describe': dict(major=1, minor=2, version=d.host_setup.VERSION, fe
 
 
 def test_panel():
+    assert win.title().startswith('Parallax')
+    with patch.object(d.socket, 'gethostname', return_value='test-machine'):
+        for name in ('Open Parsec', 'Parallax', 'Studio'):
+            with patch.dict(panel.applied, name=name):
+                assert panel.live['hostname'] == ('Studio' if name == 'Studio' else 'test-machine')
     panel.update(sandbox=True, mode='enhanced')
     d.host.side_effect = lambda key, *args: responses.get(key)
     d.bridge.manage.return_value = info.copy()

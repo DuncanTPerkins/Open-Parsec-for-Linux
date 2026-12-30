@@ -1071,7 +1071,7 @@ impl Sink for Devices {
     }
 
     fn takes_reports(&self) -> bool {
-        // The Open Parsec broker provides uinput only. Use the peer's
+        // The Parallax broker provides uinput only. Use the peer's
         // controller states there so the first HID report cannot disable them.
         self.forward.is_some() || devices::client().is_none()
     }

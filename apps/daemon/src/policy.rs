@@ -1,4 +1,4 @@
-//! Open Parsec policies above the transport/SDK boundary.
+//! Parallax policies above the transport/SDK boundary.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AdmissionPolicy {
     pub reject_all: bool,

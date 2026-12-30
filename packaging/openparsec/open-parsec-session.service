@@ -1,6 +1,6 @@
 # A user unit: starts with a graphical session and ends with it.
 [Unit]
-Description=Open Parsec session helper
+Description=Parallax session helper
 # Everything this speaks for -- the compositor's layout and modes, the screen
 # saver, the clipboard -- exists only inside a graphical session and goes
 # away with it, so this is part of the session rather than started by it.

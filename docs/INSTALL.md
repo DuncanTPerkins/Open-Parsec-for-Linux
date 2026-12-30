@@ -1,6 +1,6 @@
 # Installation and troubleshooting
 
-Open the release Flatpak in Discover or GNOME Software. Use the combined release bundle for graphical installation of the matching native packages. In **Open Parsec**, choose **Set up Standard** to share a screen through the desktop picker, or **Set up Enhanced** for a native system service. See the [Flatpak guide](FLATPAK.md) and [native packages](DISTRIBUTION.md) for graphical setup, checks and removal.
+Open the release Flatpak in Discover or GNOME Software. Use the combined release bundle for graphical installation of the matching native packages. In **Parallax**, choose **Set up Standard** to share a screen through the desktop picker, or **Set up Enhanced** for a native system service. See the [Flatpak guide](FLATPAK.md) and [native packages](DISTRIBUTION.md) for graphical setup, checks and removal.
 
 For a source installation, follow the [checkout and startup options](../GUIDE.md#install) in the graphical session of the user who will host. This installer needs sudo, systemd, Python 3 and stable Rust. On KDE, install the package providing `kscreen-doctor` for display mode changes. GNOME uses Mutter.
 

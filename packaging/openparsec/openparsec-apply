@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Open Parsec: apply the owner's settings and manage the service, as root.
+"""Parallax: apply the owner's settings and manage the service, as root.
 
 Run through pkexec only. It never runs code from the user's home: it reads
 settings.json as plain data, checks every field against a fixed list, writes
@@ -114,7 +114,7 @@ def read_settings(uid):
 
 
 def checked(data, uid):
-    default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
+    default = {"name": "Parallax", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
                "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
                "owner_uid": uid, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
                "max_guests": 1, "audio_device": "", "hdr_tonemap": True,
@@ -171,7 +171,7 @@ def environment(config):
     if config["allow_guests"]:
         args += ["--allow-guests"]
     uid = config["owner_uid"]
-    return ("# Open Parsec — written by /usr/local/libexec/openparsec-apply\n"
+    return ("# Parallax — written by /usr/local/libexec/openparsec-apply\n"
             "KESSEL_WS_SERVER=wss://kessel-ws.parsec.app\n"
             f"OPEN_PARSEC_OWNER_UID={uid}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"

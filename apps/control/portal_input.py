@@ -144,7 +144,7 @@ class Sender:
         if not self.context:
             os.close(fd)
             raise RuntimeError('Cannot create a libei sender')
-        api.ei_configure_name(self.context, b'Open Parsec')
+        api.ei_configure_name(self.context, b'Parallax')
         # libei takes ownership, including on a failed handshake.
         if api.ei_setup_backend_fd(self.context, fd) != 0:
             api.ei_unref(self.context)

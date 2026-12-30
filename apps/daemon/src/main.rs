@@ -933,7 +933,7 @@ async fn run(
         format!("wss://{configured}")
     };
     if !policy::secure_signaling(&server) {
-        return Err("Open Parsec requires wss:// signaling; refusing to send a session token over plaintext".into());
+        return Err("Parallax requires wss:// signaling; refusing to send a session token over plaintext".into());
     }
     let hostname = read("/proc/sys/kernel/hostname");
     let name = flag("--name").unwrap_or(if hostname.is_empty() {
@@ -1596,7 +1596,7 @@ async fn session_loop<S: Signaling>(
                     if let lowlat::admission::Outcome::PeerLeft(code) = outcome
                         && let Some(hint) = policy::error_hint(code)
                     {
-                        lowlat_common::log_warn!("Open Parsec: {hint}");
+                        lowlat_common::log_warn!("Parallax: {hint}");
                     }
                     seam.end_connection(&attempt);
                     established.remove(&attempt);

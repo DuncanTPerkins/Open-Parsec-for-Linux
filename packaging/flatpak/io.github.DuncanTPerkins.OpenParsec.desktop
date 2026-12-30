@@ -1,9 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Open Parsec
+Name=Parallax
 Comment=Share a Wayland desktop with Parsec clients
 Exec=open-parsec-panel
 Icon=io.github.DuncanTPerkins.OpenParsec
 Terminal=false
 Categories=Network;RemoteAccess;
+Keywords=Open Parsec;Parsec;Remote desktop;Streaming;
 StartupNotify=true

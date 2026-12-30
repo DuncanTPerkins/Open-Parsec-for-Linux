@@ -1,4 +1,4 @@
-// Open Parsec: @OWNER@ may apply its settings and start, stop or restart
+// Parallax: @OWNER@ may apply its settings and start, stop or restart
 // open-parsecd.service from the local active session, without a password.
 polkit.addRule(function (action, subject) {
     if (subject.user != "@OWNER@" || !subject.local || !subject.active) return;

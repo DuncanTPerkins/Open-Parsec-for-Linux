@@ -129,7 +129,7 @@ ColumnLayout {
             objectName: access.controlName("forgetShare")
             text: access.t("Forget access")
             onClicked: win.confirm(access.t("Forget access"),
-                access.t("Stop sharing and remove the saved screen permission from Open Parsec?"),
+                access.t("Stop sharing and remove the saved screen permission from Parallax?"),
                 access.t("Forget access"), true, () => panel.forgetShare())
         }
     }

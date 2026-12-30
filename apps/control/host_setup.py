@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.4.0-2'
+VERSION = '0.4.0-3'
 PACKAGED = ('pacman', 'dpkg', 'rpm')
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
@@ -110,7 +110,7 @@ def inspect_host():
     elif not Path('/usr/bin/pkexec').is_file():
         reason = 'Install pkexec (Polkit) from your software manager and try again.'
     elif unit_state('lowlatd.service') == 'active':
-        reason = 'Stop the separate Lowlat service before setting up Open Parsec.'
+        reason = 'Stop the separate Lowlat service before setting up Parallax.'
     session = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
     release = version.read_text().strip()[:40] if version.is_file() else ''
     sealed = None

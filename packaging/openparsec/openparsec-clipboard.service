@@ -1,6 +1,6 @@
 # GNOME only: Plasma's clipboard is handled by open-parsec-session.service.
 [Unit]
-Description=Open Parsec clipboard bridge
+Description=Parallax clipboard bridge
 PartOf=graphical-session.target
 After=graphical-session.target
 

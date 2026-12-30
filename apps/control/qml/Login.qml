@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: loginWindow
     objectName: "signInWindow"
-    title: "Open Parsec · " + login.trText("Sign in")
+    title: "Parallax · " + login.trText("Sign in")
     width: 500; height: content.implicitHeight + 54
     minimumWidth: 430; minimumHeight: content.implicitHeight + 54
     color: look.colors.window

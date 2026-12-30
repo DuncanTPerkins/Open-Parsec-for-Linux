@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: win
     objectName: "OpenParsec"
-    title: panel.access.permission ? "Open Parsec (!)" : "Open Parsec"
+    title: panel.access.permission ? "Parallax (!)" : "Parallax"
     width: Math.min(1100, Screen.desktopAvailableWidth * 0.94)
     height: Math.min(760, Screen.desktopAvailableHeight * 0.93)
     minimumWidth: 740; minimumHeight: 515
@@ -119,7 +119,7 @@ ApplicationWindow {
                     Layout.leftMargin: compact ? 6 : 9
                     spacing: 11
                     Image { source: "../assets/openparsec.svg"; sourceSize: Qt.size(36,36) }
-                    Caption { text: "Open Parsec"; heading: true; visible: !win.compact }
+                    Caption { text: "Parallax"; heading: true; visible: !win.compact }
                 }
                 Repeater {
                     model: win.groups

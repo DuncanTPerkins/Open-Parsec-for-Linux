@@ -96,4 +96,4 @@ else
   sudo systemctl enable open-parsecd.service
   sudo systemctl restart open-parsecd.service
 fi
-echo 'Done. Open Parsec is in your application menu.'
+echo 'Done. Parallax is in your application menu.'

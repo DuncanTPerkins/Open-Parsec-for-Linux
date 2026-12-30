@@ -18,7 +18,7 @@ API_MINOR = 2
 USE_AGENT = SANDBOX or Path(__file__).resolve().parent in (
     Path('/opt/open-parsec/apps/control'), Path('/usr/lib/open-parsec/apps/control'))
 SOCKET = '/run/lowlatd/session'
-MISSING = 'Install the matching Open Parsec native host and reopen this panel.'
+MISSING = 'Install the matching Parallax native host and reopen this panel.'
 
 
 standard = None

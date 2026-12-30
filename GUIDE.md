@@ -1,4 +1,4 @@
-# Open Parsec for Linux guide
+# Parallax for Linux guide
 
 ## Install
 
@@ -9,8 +9,8 @@ For a native source installation without Flatpak, follow these steps.
 Use an x86_64 Linux desktop with systemd, a recent stable Rust toolchain and a C++ compiler. Direct mode requires a compatible GPU and Vulkan or OpenGL for conversion. Run these commands as the desktop user in a graphical session.
 
 ```sh
-git clone https://github.com/DuncanTPerkins/Open-Parsec-for-Linux.git
-cd Open-Parsec-for-Linux
+git clone https://github.com/DuncanTPerkins/Parallax.git
+cd Parallax
 ./install.sh --check
 ```
 

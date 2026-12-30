@@ -82,8 +82,8 @@ FRENCH = {
         'Le partage prend fin à la déconnexion ou après deux minutes sans client.',
     'Only selected monitors are shared. Only the owner can see the second screen.':
         'Seuls les écrans sélectionnés sont partagés. Le second écran est réservé au propriétaire.',
-    'Stop sharing and remove the saved screen permission from Open Parsec?':
-        'Arrêter le partage et supprimer l’autorisation d’écran enregistrée dans Open Parsec ?',
+    'Stop sharing and remove the saved screen permission from Parallax?':
+        'Arrêter le partage et supprimer l’autorisation d’écran enregistrée dans Parallax ?',
     'Stop sharing to change permissions.': 'Arrêtez le partage pour modifier les autorisations.',
     'Sharing settings changed. Review access and try again.': 'Les réglages ont changé. Vérifiez l’accès et réessayez.',
     'The host did not connect. Check the host and try again.': 'Échec de la connexion. Vérifiez l’hôte et réessayez.',
@@ -104,8 +104,8 @@ FRENCH = {
     'Save your sign-in to host at login.': 'Enregistrez votre connexion pour héberger à l’ouverture de session.',
     'Standard': 'Standard', 'Enhanced': 'Avancé',
     'Host from this computer': 'Héberger depuis cet ordinateur',
-    'Choose how Open Parsec can access your desktop. You can switch later from Host.':
-        'Choisissez comment Open Parsec peut accéder à votre bureau. Vous pourrez changer de mode dans Hôte.',
+    'Choose how Parallax can access your desktop. You can switch later from Host.':
+        'Choisissez comment Parallax peut accéder à votre bureau. Vous pourrez changer de mode dans Hôte.',
     'Share a screen from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.':
         'Partagez un écran de votre session. Vous pouvez autoriser la saisie, le son et le presse-papiers. Aucun mot de passe administrateur requis.',
     'Host at boot, stream two monitors and change display modes. Requires a native package and administrator approval.':
@@ -323,7 +323,7 @@ FRENCH = {
     'Full colour range': 'Plage de couleurs complète',
     'Colours': 'Couleurs',
     'Follow the system': 'Suivre le système',
-    'Open Parsec purple': 'Violet Open Parsec',
+    'Parallax purple': 'Violet Parallax',
     'Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.':
         'À essayer si le noir paraît gris dans l’application Parsec. Si les zones sombres perdent leurs détails, désactivez-la.',
     'Codec': 'Codec',
@@ -414,7 +414,7 @@ FRENCH = {
         'Depuis les versions GitHub de ce projet, versions de test comprises. L’installation demande ton mot de passe et déconnecte la session en cours.',
     'Check for updates': 'Rechercher une mise à jour', 'Install {}': 'Installer {}', 'Install': 'Installer', 'Installed: {}': 'Installée : {}',
     'Only for the Arch package.': 'Seulement pour le paquet Arch.', 'Checking…': 'Recherche…', 'up to date': 'à jour',
-    'Could not check: {}': 'Recherche impossible : {}', 'Install Open Parsec {}?': 'Installer Open Parsec {} ?',
+    'Could not check: {}': 'Recherche impossible : {}', 'Install Parallax {}?': 'Installer Parallax {} ?',
     'The service restarts and anyone connected is disconnected. If you are connected through Parsec yourself, reconnect after a moment.':
         'Le service redémarre et toute personne connectée est déconnectée. Si tu es toi-même connecté via Parsec, reconnecte-toi après un instant.',
     'Not updated: {}': 'Mise à jour non effectuée : {}', 'Downloading and installing…': 'Téléchargement et installation…',
@@ -452,7 +452,7 @@ FRENCH = {
     'Managed by pacman': 'Géré par pacman',
     'Not installed': 'Non installé',
     'Older installation': 'Ancienne installation',
-    'Open Parsec host {}': 'Hôte Open Parsec {}',
+    'Parallax host {}': 'Hôte Parallax {}',
     'Open dashboard': 'Ouvrir le tableau de bord',
     'Passed': 'Réussi',
     'Reconnect': 'Reconnecter',
@@ -509,7 +509,7 @@ FRENCH = {
         'Cliquez sur l’icône pour ouvrir le panneau. Un clic droit permet de gérer l’hôte ou de quitter. L’hébergement reste actif.',
     'No system tray detected. On GNOME, enable an AppIndicator extension to use these options.':
         'Aucune zone de notification détectée. Sous GNOME, activez une extension AppIndicator pour utiliser ces options.',
-    'Show Open Parsec': 'Afficher Open Parsec', 'Quit': 'Quitter',
+    'Show Parallax': 'Afficher Parallax', 'Quit': 'Quitter',
     'Start the service': 'Démarrer le service', 'Stop the service': 'Arrêter le service',
     'Home': 'Accueil',
     'Stream': 'Diffusion',

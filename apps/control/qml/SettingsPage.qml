@@ -12,7 +12,7 @@ AppPage {
                 objectName: "themeChoice"; Accessible.name: t("Colours")
                 Layout.preferredWidth: 285
                 property var choices: ["system","light","dark","purple"]
-                model: [t("Follow the system"),t("Light"),t("Dark"),t("Open Parsec purple")]
+                model: [t("Follow the system"),t("Light"),t("Dark"),t("Parallax purple")]
                 currentIndex: choices.indexOf(look.mode)
                 onActivated: look.choose(choices[currentIndex])
             }
@@ -86,7 +86,7 @@ AppPage {
                 enabled: Boolean(s.installed && s.systemHelper)
                 text: s.update ? t("Install {}").replace("{}",s.update) : t("Check for updates")
                 onClicked: if (!s.update) panel.checkUpdate(); else win.confirm(
-                    t("Install Open Parsec {}?").replace("{}",s.update), t("Connected clients will be disconnected."),
+                    t("Install Parallax {}?").replace("{}",s.update), t("Connected clients will be disconnected."),
                     t("Install"),false,() => panel.installUpdate())
             }
             Caption { text: s.installed ? t("Installed: {}").replace("{}",s.installed) : t("Only for the Arch package.") }

@@ -3,10 +3,10 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <action id="org.openparsec.apply">
-    <description>Apply Open Parsec settings</description>
-    <description xml:lang="fr">Appliquer les réglages Open Parsec</description>
-    <message>Open Parsec needs permission to change its settings, screen modes or service</message>
-    <message xml:lang="fr">Open Parsec veut appliquer ses réglages et redémarrer le service</message>
+    <description>Apply Parallax settings</description>
+    <description xml:lang="fr">Appliquer les réglages Parallax</description>
+    <message>Parallax needs permission to change its settings, screen modes or service</message>
+    <message xml:lang="fr">Parallax veut appliquer ses réglages et redémarrer le service</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -16,10 +16,10 @@
   </action>
   <!-- Installs software, so it always asks: 49-openparsec.rules must not name it. -->
   <action id="org.openparsec.system">
-    <description>Update Open Parsec or change Wi-Fi power saving</description>
-    <description xml:lang="fr">Mettre à jour Open Parsec ou changer l’économie d’énergie du Wi-Fi</description>
-    <message>Open Parsec needs permission to install an update or change Wi-Fi power saving</message>
-    <message xml:lang="fr">Open Parsec veut installer une mise à jour ou changer l’économie d’énergie du Wi-Fi</message>
+    <description>Update Parallax or change Wi-Fi power saving</description>
+    <description xml:lang="fr">Mettre à jour Parallax ou changer l’économie d’énergie du Wi-Fi</description>
+    <message>Parallax needs permission to install an update or change Wi-Fi power saving</message>
+    <message xml:lang="fr">Parallax veut installer une mise à jour ou changer l’économie d’énergie du Wi-Fi</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

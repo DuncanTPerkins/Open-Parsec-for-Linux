@@ -211,7 +211,7 @@ def graphical_login(no_start, standard_fd=None):
 
     QQuickStyle.setStyle("Fusion")
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("Open Parsec")
+    app.setApplicationName("Parallax")
     app.setWindowIcon(QIcon(str(ui / "assets/openparsec.svg")))
     login = Login()
     look = Appearance(app, "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))

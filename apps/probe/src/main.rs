@@ -132,7 +132,7 @@ fn report() -> Value {
                "layout_known":o.place.is_some()})
         })
         .collect();
-    json!({"app":"Open Parsec","version":"0.1.0","checks":checks,"cards":cards,"outputs":outputs,
+    json!({"app":"Parallax","version":"0.1.0","checks":checks,"cards":cards,"outputs":outputs,
         "capture_backend":"DRM scanout / Vulkan","end_to_end_validated":false})
 }
 

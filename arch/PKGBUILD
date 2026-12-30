@@ -1,10 +1,10 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.4.0
-pkgrel=2
-pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
+pkgrel=3
+pkgdesc='Parallax Linux host for Parsec clients'
 arch=('x86_64')
-url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
+url='https://github.com/DuncanTPerkins/Parallax'
 license=('MIT' 'GPL-3.0-only' 'BSD-2-Clause')
 depends=('libgcc' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'pyside6' 'qt6-declarative' 'qt6-svg' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
@@ -28,7 +28,7 @@ install=open-parsec.install
 # makepkg's LTO flags break the C and assembly in ring; Cargo does its own.
 options=('!lto' '!debug')
 source=('open-parsec-setup')
-sha256sums=('bd8517d1639a67ae9b8355ceacb6a601c11bbe08708e4aa135aada3ce6f44286')
+sha256sums=('77b366d062aba170eb11d17a5da3b7b9a684ce9a0dd3bbdd63a50016cb86fa12')
 
 prepare() {
   local tree="$srcdir/$pkgname-$pkgver"

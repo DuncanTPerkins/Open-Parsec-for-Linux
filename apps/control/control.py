@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open Parsec local control plane. Standard library only; no account secrets."""
+"""Parallax local control plane. Standard library only; no account secrets."""
 import argparse
 import json
 import os
@@ -14,7 +14,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
+DEFAULT = {"name": "Parallax", "codec": "h264", "encoder": "auto", "fps": 60,
            "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
            "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
            "max_guests": 1, "audio_device": "", "hdr_tonemap": True,
@@ -91,7 +91,7 @@ def environment(config):
         args += ["--audio-device", config["audio_device"]]
     if config["allow_guests"]: args += ["--allow-guests"]
     # EnvironmentFile syntax, not shell source. Token is in a separate root-only file.
-    return ("# Open Parsec — install to /etc/openparsec/settings.env\n"
+    return ("# Parallax — install to /etc/openparsec/settings.env\n"
             "KESSEL_WS_SERVER=wss://kessel-ws.parsec.app\n"
             f"OPEN_PARSEC_OWNER_UID={config['owner_uid']}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
@@ -240,11 +240,11 @@ def main():
             print(json.dumps(p,indent=2)); return 0 if p["ok"] else 2
         elif args.command=="web":
             srv=server(args.config_dir,args.port)
-            print(f"Open Parsec : http://127.0.0.1:{srv.server_port} — PIN local : {srv.pin}",flush=True)
+            print(f"Parallax : http://127.0.0.1:{srv.server_port} — PIN local : {srv.pin}",flush=True)
             try: srv.serve_forever()
             except KeyboardInterrupt: pass
             finally: srv.server_close()
         return 0
-    except (OSError,ValueError) as e: parser.exit(2,f"Open Parsec: {e}\n")
+    except (OSError,ValueError) as e: parser.exit(2,f"Parallax: {e}\n")
 
 if __name__=="__main__": raise SystemExit(main())

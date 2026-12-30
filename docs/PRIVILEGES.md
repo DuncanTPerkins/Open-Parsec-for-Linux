@@ -1,4 +1,4 @@
-# Open Parsec service privileges
+# Parallax service privileges
 
 Choose **[portal capture](PORTAL.md)** to share from a signed-in desktop. The local user selects one or two monitors and can ask the desktop to remember the permission. Choose **direct capture** for unattended access, including the login screen. Direct capture grants the host the ability to read active displays and inject system-wide input. Use it only on machines where that authority is appropriate.
 

@@ -36,7 +36,7 @@ if [ "$check" = 1 ]; then
     echo 'Preflight passed. No changes made.'; exit 0
 fi
 command -v cargo >/dev/null || { echo 'Install stable Rust and Cargo first.' >&2; exit 2; }
-printf '\nOpen Parsec setup\nDependencies, application launcher and hosting will be installed.\nDrivers, display modes and desktop automatic login are not changed.\n\n'
+printf '\nParallax setup\nDependencies, application launcher and hosting will be installed.\nDrivers, display modes and desktop automatic login are not changed.\n\n'
 sudo -v
 if [ "$distro" = ubuntu ]; then
     sudo apt-get update

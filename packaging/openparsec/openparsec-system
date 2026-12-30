@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Open Parsec: update the package and set Wi-Fi power saving, as root.
+"""Parallax: update the package and set Wi-Fi power saving, as root.
 
 Run through pkexec only, and apart from openparsec-apply on purpose: that one
 may be used without a password, and nothing here ever may. It takes a version
@@ -8,7 +8,7 @@ or on/off from the caller and nothing else.
 import hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
-REPO = "DuncanTPerkins/Open-Parsec-for-Linux"
+REPO = "DuncanTPerkins/Parallax"
 PACKAGE = "open-parsec"
 UNIT = "open-parsecd.service"
 VERSION = re.compile(r"\d{1,4}(?:\.\d{1,4}){2}-\d{1,4}")
@@ -88,7 +88,7 @@ def update(version):
         fail("version refused")
     installed = (output("/usr/bin/pacman", "-Q", PACKAGE) or " ").split()[-1:]
     if not installed:
-        fail("Open Parsec was not installed with pacman")
+        fail("Parallax was not installed with pacman")
     if not newer(version, installed[0]):
         fail(f"{version} is not newer than {installed[0]}")
     name = f"{PACKAGE}-{version}-x86_64.pkg.tar.zst"

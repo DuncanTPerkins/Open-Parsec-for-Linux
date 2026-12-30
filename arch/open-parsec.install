@@ -1,5 +1,5 @@
 post_install() {
-  echo '==> Return to the Open Parsec Flatpak and choose Configure host to finish Enhanced setup.'
+  echo '==> Return to the Parallax Flatpak and choose Configure host to finish Enhanced setup.'
 }
 
 post_upgrade() {

@@ -74,7 +74,7 @@ class Tray:
         self.menu = QMenu()
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self.activate)
-        self.status = self.menu.addAction('Open Parsec')
+        self.status = self.menu.addAction('Parallax')
         self.status.setEnabled(False)
         self.details = self.menu.addAction('')
         self.details.setEnabled(False)
@@ -186,7 +186,7 @@ class Tray:
         if badge != self.badge:
             self.icon.setIcon(status_icon(self.logo, badge))
             self.badge = badge
-        tip = '\n'.join(['Open Parsec  ·  ' + title, *lines])
+        tip = '\n'.join(['Parallax  ·  ' + title, *lines])
         if tip != self.icon.toolTip():
             self.icon.setToolTip(tip)
             self.status.setText(title)

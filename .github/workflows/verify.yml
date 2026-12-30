@@ -1,4 +1,4 @@
-name: Verify Open Parsec
+name: Verify Parallax
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read

@@ -3,8 +3,8 @@ Version: @VERSION@
 Architecture: amd64
 Section: net
 Priority: optional
-Maintainer: Open Parsec contributors <DuncanTPerkins@users.noreply.github.com>
-Homepage: https://github.com/DuncanTPerkins/Open-Parsec-for-Linux
+Maintainer: Parallax contributors <DuncanTPerkins@users.noreply.github.com>
+Homepage: https://github.com/DuncanTPerkins/Parallax
 Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, ca-certificates, systemd, sudo, kmod, pkexec, polkitd,
  python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, hicolor-icon-theme, desktop-file-utils, iw,
  libvulkan1, libva2, libva-drm2, libegl1, libgl1, libgbm1, libopus0, libpulse0, pulseaudio-utils,
@@ -17,9 +17,9 @@ Recommends: libei1, wireplumber, pipewire-bin, pipewire-pulse, xdg-desktop-porta
  gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gir1.2-gstreamer-1.0,
  gir1.2-gst-plugins-base-1.0, python3-gst-1.0
 Suggests: ffmpeg, network-manager, wlr-randr
-Description: Linux host for Parsec clients with a Qt 6 desktop panel
+Description: Parallax Linux host for Parsec clients
  Share a Wayland desktop, select video outputs and audio applications,
  and control guest access. The package includes a system service and
- user-session helpers. Return to the Open Parsec Flatpak and choose
+ user-session helpers. Return to the Parallax Flatpak and choose
  Configure host to finish Enhanced setup. The native-only setup
  command is open-parsec-setup.

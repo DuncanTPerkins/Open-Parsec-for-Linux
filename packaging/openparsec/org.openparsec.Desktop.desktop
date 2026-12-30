@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Open Parsec
-Comment=Linux hosting and Open Parsec settings
+Name=Parallax
+Comment=Share your Linux desktop with Parsec clients
 Exec=/usr/bin/python3 /opt/open-parsec/apps/control/desktop_app.py
 Icon=org.openparsec.Desktop
 Terminal=false
 Categories=Network;RemoteAccess;
+Keywords=Open Parsec;Parsec;Remote desktop;Streaming;
 StartupNotify=false
 StartupWMClass=org.openparsec.Desktop

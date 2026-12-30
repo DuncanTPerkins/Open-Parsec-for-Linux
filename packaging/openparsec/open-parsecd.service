@@ -1,5 +1,5 @@
 [Unit]
-Description=Open Parsec Linux host
+Description=Parallax Linux host
 # The signaling client needs a route before it can advertise, and it retries
 # rather than failing, so this orders the start and does not gate it.
 After=network-online.target
