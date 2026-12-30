@@ -45,6 +45,15 @@ pub enum State {
     Abandoned,
 }
 
+/// A per-screen preference shared by INIT and live configuration messages.
+/// An explicit zero pair overrides any legacy preference.
+pub fn stream_resolution(value: &serde_json::Value, index: usize) -> Option<(u32, u32)> {
+    let entry = value.get("resolutions")?.get(index)?;
+    let width = u32::try_from(entry.get("width")?.as_u64()?).ok()?;
+    let height = u32::try_from(entry.get("height")?.as_u64()?).ok()?;
+    Some((width, height))
+}
+
 /// One guest's negotiation and the cadences that follow it.
 #[derive(Debug)]
 pub struct Negotiation {
@@ -53,6 +62,7 @@ pub struct Negotiation {
     /// What the guest asked for. The host is authoritative over all of it, so
     /// this is a request rather than a setting.
     asked: Option<Init>,
+    secondary_size: Option<(u32, u32)>,
     /// What this guest can decode.
     ///
     /// **It arrives in two places and both count** (docs/01-protocol.md
@@ -93,6 +103,7 @@ impl Negotiation {
             state: State::AwaitingInit,
             opened_ms: now_ms,
             asked: None,
+            secondary_size: None,
             flags: 0,
             reconfigure: false,
             seen: 0,
@@ -109,6 +120,10 @@ impl Negotiation {
 
     pub fn asked(&self) -> Option<Init> {
         self.asked
+    }
+
+    pub(crate) fn secondary_size(&self) -> Option<(u32, u32)> {
+        self.secondary_size
     }
 
     pub fn flags(&self) -> u32 {
@@ -160,7 +175,18 @@ impl Negotiation {
                     .unwrap_or("<not text>")
                 );
                 match init::parse(message.body) {
-                    Ok(asked) => {
+                    Ok(mut asked) => {
+                        // A current client can leave the legacy pair at zero
+                        // and specify one independent request per stream.
+                        let body = message.body.strip_suffix(&[0]).unwrap_or(message.body);
+                        if let Ok(value) = serde_json::from_slice(body) {
+                            if let Some((width, height)) = stream_resolution(&value, 0) {
+                                asked.resolution_x = width;
+                                asked.resolution_y = height;
+                            }
+                            self.secondary_size =
+                                stream_resolution(&value, 1).filter(|&(w, h)| w != 0 && h != 0);
+                        }
                         // **The full-range bit is put in whether or not the
                         // peer sent it**, as the mark of a declaration: a
                         // browser's carries only the codec bit, so without it
@@ -361,6 +387,41 @@ mod tests {
         assert_eq!(guest.state(), State::Ready);
         assert_eq!(guest.flags(), lowlat_core::init::FLAG_FULL_RANGE);
         assert_eq!(guest.asked().expect("asked").refresh_rate, 60);
+    }
+
+    #[test]
+    fn each_screen_uses_its_own_requested_resolution() {
+        let mut guest = Negotiation::opened(0.0);
+        let body = br#"{"_version":1,"resolutionX":0,"resolutionY":0,"resolutions":[
+            {"width":1920,"height":1080},{"height":1440,"width":2560},{"width":1,"height":1}]}"#;
+        guest.on_control(&control(op::INIT, 0, 0, 0, body));
+        let asked = guest.asked().unwrap();
+        assert_eq!((asked.resolution_x, asked.resolution_y), (1920, 1080));
+        assert_eq!(guest.secondary_size(), Some((2560, 1440)));
+    }
+
+    #[test]
+    fn native_override_and_old_clients_are_distinct() {
+        for (sizes, expected) in [
+            ("", (1280, 720)),
+            (r#","resolutions":[{"width":0,"height":0}]"#, (0, 0)),
+            (
+                r#","resolutions":[{"width":1920,"height":1080}]"#,
+                (1920, 1080),
+            ),
+            (
+                r#","resolutions":[{"width":1920},{"height":1080}]"#,
+                (1280, 720),
+            ),
+        ] {
+            let mut guest = Negotiation::opened(0.0);
+            let body =
+                format!(r#"{{"_version":1,"resolutionX":1280,"resolutionY":720{sizes}}}"#) + "\0";
+            guest.on_control(&control(op::INIT, 0, 0, 0, body.as_bytes()));
+            let ask = guest.asked().unwrap();
+            assert_eq!((ask.resolution_x, ask.resolution_y), expected);
+            assert_eq!(guest.secondary_size(), None);
+        }
     }
 
     /// **A body we cannot read leaves the guest on the clock**, rather than

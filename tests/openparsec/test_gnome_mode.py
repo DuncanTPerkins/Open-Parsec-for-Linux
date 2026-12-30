@@ -11,6 +11,13 @@ class GnomeTests(unittest.TestCase):
  def test_client_ipad_matches_maximum_native_four_thirds(self):self.assertEqual(g.target_size(2732,2048,2560,1440),(1920,1440))
  def test_custom_mode_reflows_right_display_and_preserves_primary(self):
   c,size=g.planned(state(),'DP-1',2732,2048,None);self.assertEqual(size,(1920,1440));self.assertEqual(c[2][0],2970);self.assertTrue(c[1][4]);self.assertEqual(c[0][3],1)
+ def test_match_requested_mode_before_fitting_and_keep_fast_refresh(self):
+  displays=state()
+  displays[1][0][1].extend([('1024x768@120',1024,768,120.,1.,[1.],{}),('1024x768@144',1024,768,144.,1.,[1.],{})])
+  config,size=g.planned(displays,'DP-1',1024,768,None)
+  self.assertEqual(size,(1024,768))
+  self.assertEqual(config[1][5][0][1],'1024x768@144')
+  self.assertEqual(g.planned(displays,'DP-3',1050,1680,None)[1],(1680,1050))
  def test_missing_custom_mode_does_not_fall_back_to_low_resolution(self):
   with self.assertRaises(ValueError):g.planned(state(False),'DP-1',2732,2048,None)
  def test_edid_keeps_original_modes_and_adds_valid_timing(self):

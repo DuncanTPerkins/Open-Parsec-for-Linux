@@ -21,6 +21,7 @@ lowlat-capture.workspace = true
 lowlat-audio.workspace = true
 lowlat-encode.workspace = true
 lowlat-inject.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The display source names plane and format types from the capture interface.

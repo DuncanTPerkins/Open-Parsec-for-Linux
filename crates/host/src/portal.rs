@@ -236,6 +236,13 @@ impl Slot {
     }
 }
 
+pub(crate) fn valid_size(width: u32, height: u32) -> bool {
+    width.min(height) >= 64
+        && width.max(height) <= MAX_AXIS
+        && (width | height) & 1 == 0
+        && width * height <= MAX_PIXELS
+}
+
 impl Grant {
     pub(crate) fn video(&self) -> Video {
         *self
@@ -247,18 +254,20 @@ impl Grant {
     // Only a size crosses the boundary. The desktop agent chooses a mode
     // from the selected monitor's list and owns the restore on EOF.
     pub(crate) fn request_size(&self, width: u32, height: u32) -> bool {
-        if !self.modes
-            || width.min(height) < 64
-            || width.max(height) > MAX_AXIS
-            || (width | height) & 1 != 0
-            || width * height > MAX_PIXELS
-        {
+        if !valid_size(width, height) {
             return false;
         }
         let video = self.video();
         if (width, height) == (video.width, video.height) {
             return false;
         }
+        if !self.modes {
+            lowlat_common::log_warn!(
+                "stream: {width}x{height} requested, no display control for this monitor"
+            );
+            return false;
+        }
+        lowlat_common::log_info!("stream: owner requested display mode {width}x{height}");
         self.requested_size
             .store(width << 16 | height, Ordering::Release);
         true

@@ -6983,6 +6983,98 @@ mod tests {
     }
 
     #[test]
+    fn portal_stream_follows_initial_and_live_monitor_requests() {
+        use lowlat_core::control::{Control, op};
+        use lowlat_core::init::FLAG_FULL_RANGE;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        let mut config = test_config(Codec::H264);
+        config.backend = Some(Backend::Software);
+        config.full_fps = true;
+        let mut portal = crate::portal::Slot::default();
+        portal.attended = true;
+        let stream = Stream::with_portal(config.clone(), None, portal);
+        let (host, mut agent) = UnixStream::pair().unwrap();
+        let stop = agent.try_clone().unwrap();
+        let feed = std::thread::spawn(move || {
+            let mut command = [0];
+            agent.read_exact(&mut command).unwrap();
+            assert_eq!(command, *b"S");
+            agent
+                .write_all(&crate::portal::header(17, 640, 360, 60, 1))
+                .unwrap();
+            let mut sizes = Vec::new();
+            let mut pixels = vec![];
+            while agent.read_exact(&mut command).is_ok() {
+                let response = match command {
+                    [b'M'] => {
+                        let mut bytes = [0; 4];
+                        agent.read_exact(&mut bytes).unwrap();
+                        let size = u32::from_le_bytes(bytes);
+                        let (width, height) = (size >> 16, size & 0xffff);
+                        sizes.push((width, height));
+                        pixels.resize((width * height * 3 / 2) as usize, 96);
+                        agent.write_all(&crate::portal::header(0, width, height, 60, 1))
+                    }
+                    [b'K'] => {
+                        assert!(!pixels.is_empty());
+                        agent
+                            .write_all(b"F")
+                            .and_then(|()| agent.write_all(&pixels))
+                    }
+                    [b'F'] => agent.write_all(b"="),
+                    _ => panic!("unexpected capture command"),
+                };
+                if response.is_err() {
+                    break;
+                }
+            }
+            sizes
+        });
+        let grant = stream.shared.portal.attach(host).unwrap();
+        stream.publish_portal(&grant, &config);
+        let mut negotiation = crate::session::Negotiation::opened(0.0);
+        negotiation.on_control(&Control {
+            opcode: op::INIT,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            body: br#"{"_version":1,"resolutions":[{"width":320,"height":240}]}"#,
+        });
+        let request = negotiation.asked().unwrap();
+        stream
+            .seats()
+            .initial_size(request.resolution_x, request.resolution_y);
+        let wake = lowlat_net::Wake::new().unwrap();
+        let seat = stream
+            .seats()
+            .take(
+                wake.handle().unwrap(),
+                wake.handle().unwrap(),
+                Declared::default(),
+            )
+            .unwrap();
+        seat.declare(FLAG_FULL_RANGE);
+        for (width, height) in [(320, 240), (512, 288), (640, 360)] {
+            if width != 320 {
+                assert!(grant.request_size(width, height));
+            }
+            until("keyframe at the requested size", || {
+                assert_eq!(seat.kicked(), None);
+                while let Some(frame) = seat.next_frame() {
+                    if is_keyframe(&frame) && stream.picture() == Some((width, height)) {
+                        assert_eq!(seat.picture(), Some((width as u16, height as u16)));
+                        return true;
+                    }
+                }
+                false
+            });
+        }
+        stop.shutdown(std::net::Shutdown::Both).unwrap();
+        assert_eq!(feed.join().unwrap(), [(320, 240), (512, 288), (640, 360)]);
+    }
+
+    #[test]
     fn portal_software_stream_uses_source_dimensions_and_releases_consent() {
         portal_session(Backend::Software, 1920, 1080, 144);
     }

@@ -28,16 +28,18 @@ def planned(state,connector,width,height,transform):
     logical=next(c for c in config if any(o[0]==connector for o in c[5]))
     if len(logical[5])!=1:raise ValueError('Mirrored display: manual configuration required')
     old=next(m for m in monitor[1] if m[6].get('is-current',False))
-    size=(old[1],old[2])
-    if width and height:
-        # Native bounds, not the temporarily selected low-resolution mode.
-        native=max(monitor[1],key=lambda m:m[1]*m[2])
-        size=target_size(width,height,native[1],native[2])
-    choices=[m for m in monitor[1] if tuple(m[1:3])==size and not m[0].endswith('+vrr')]
-    if not choices:raise ValueError(f'{connector} does not offer the custom mode {size[0]}×{size[1]}; display configuration/restart required')
-    chosen=min(choices,key=lambda m:abs(m[3]-60))
     turn=logical[3] if transform is None else transform
     if not 0<=turn<=7:raise ValueError('Invalid rotation')
+    size=(old[1],old[2])
+    if width and height:
+        size=(height,width) if turn%2 else (width,height)
+        # Use a matching mode before fitting an oversized tablet request.
+        if not any(tuple(m[1:3])==size for m in monitor[1]):
+            native=max(monitor[1],key=lambda m:m[1]*m[2])
+            size=target_size(*size,native[1],native[2])
+    choices=[m for m in monitor[1] if tuple(m[1:3])==size and not m[0].endswith('+vrr')]
+    if not choices:raise ValueError(f'{connector} does not offer the custom mode {size[0]}×{size[1]}; display configuration/restart required')
+    chosen=max(choices,key=lambda m:(m[3]==old[3],m[3]))
     # Reflow screens to the right by the size delta; preserve primary, scale,
     # rotation and all other display modes.
     old_width=(old[2] if logical[3]%2 else old[1])/logical[2]

@@ -81,8 +81,12 @@ class PortalTests(unittest.TestCase):
         probe = self.enterContext(patch.object(portal.portal_modes, '_probe', return_value={'ok': True}))
         portal.start(True, fps=144, remember=True)
         share = portal._share
+        attempts = []
         def capture(index, formats):
             self.assertEqual(index, 0)
+            attempts.append(index)
+            if len(attempts) == 1:
+                raise ValueError('PipeWire is still renegotiating the previous mode.')
             w, h, hz = share.monitors[0].current
             video = Mock(width=w, height=h, fps=hz // 1000)
             video.header.side_effect = lambda bits: portal_media.HEADER.pack(b'OPV2', bits, w, h, hz, 1000)
@@ -108,6 +112,7 @@ class PortalTests(unittest.TestCase):
             threading.Event().wait(.01)
         self.assertEqual((share.video.width, share.video.height), (1920, 1080))
         self.assertEqual(share.monitors[0].current, original)
+        self.assertEqual(attempts, [0, 0, 0])
         self.assertEqual(probe.call_count, 2)
         self.assertEqual(probe.call_args.args[1:3], ('DP-2', 'display-id'))
         self.assertEqual(probe.call_args.args[3:], (str(smaller), str(original)))

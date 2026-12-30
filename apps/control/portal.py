@@ -398,14 +398,18 @@ class Share:
         monitor = self.monitors[index]
         expected = monitor.pixels(monitor.current)
         until = time.monotonic() + 3
-        while self._valid():
-            video, fd = self._capture(index, formats)
-            if (video.width, video.height) == expected:
-                return self._replace(index, video, fd)
-            video.close()
-            os.close(fd)
-            if time.monotonic() >= until:
-                break
+        # KWin can publish the new output mode before PipeWire has
+        # renegotiated the selected node. Retry only on that same node.
+        while self._valid() and time.monotonic() < until:
+            try:
+                video, fd = self._capture(index, formats)
+            except ValueError:
+                pass  # _open_video already closed the failed pipeline.
+            else:
+                if (video.width, video.height) == expected and self._valid():
+                    return self._replace(index, video, fd)
+                video.close()
+                os.close(fd)
             time.sleep(.05)
         raise ValueError('The selected PipeWire node did not follow the display mode.')
 
@@ -414,6 +418,7 @@ class Share:
         old = self.other if index else self.video
         chosen = monitor.select(size)
         if chosen == monitor.current:
+            self.mode_error = ''
             return old
         if chosen:
             self.input.expect_mode(index, size, monitor.scale)

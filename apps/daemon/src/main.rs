@@ -134,6 +134,7 @@ mod app;
 mod channel;
 mod dbus;
 mod gnome;
+mod modes;
 mod policy;
 mod privilege;
 mod seat;
@@ -357,6 +358,7 @@ fn session() -> ! {
         match channel::connect(channel::Role::Helper, can) {
             Ok(mut stream) => {
                 lowlat_common::log_info!("session: connected");
+                let mut modes = modes::Temporary::default();
                 wait = FIRST_RETRY_MS;
                 if let Ok(sending) = stream.try_clone()
                     && let Ok(mut writer) = writer.lock()
@@ -379,24 +381,21 @@ fn session() -> ! {
                 while channel::read_frame(&mut stream, &mut body).is_ok() {
                     if let Some(reason) = channel::is_bye(&body) {
                         lowlat_common::log_info!("session: sent away, reason={reason}");
+                        modes.restore();
                         std::process::exit(0);
                     }
                     if let Some(awake) = channel::is_awake(&body) {
                         hold_screen(screen.as_mut(), awake);
-                        if !awake
-                            && can.mode
-                            && std::env::var("XDG_CURRENT_DESKTOP")
-                                .unwrap_or_default()
-                                .contains("GNOME")
-                        {
-                            gnome::restore();
+                        if !awake && can.mode {
+                            modes.restore();
                         }
                     }
                     if let Some(text) = channel::is_clipboard(&body) {
                         let _ = copied.send(text);
                     }
                     if let Some(asked) = channel::is_mode_ask(&body) {
-                        let outcome = change_mode(&asked.output, asked.size, asked.rotation);
+                        let outcome =
+                            change_mode(&mut modes, &asked.output, asked.size, asked.rotation);
                         let answer = channel::reply(asked.id, &outcome);
                         if let Err(error) = channel::write_frame(&mut stream, &answer) {
                             lowlat_common::log_warn!(
@@ -411,6 +410,7 @@ fn session() -> ! {
                 // **Let go on the way out.** The lease is held while it is
                 // asked for, and a socket that has gone is nobody asking. A
                 // service that comes back says so again.
+                modes.restore();
                 hold_screen(screen.as_mut(), false);
                 // **What is known, which is only that the connection ended.**
                 // A service that went away and one that is still there both
@@ -676,7 +676,12 @@ fn watch_layout(
 /// the service's: a session that is slow answers with a refusal rather than
 /// with silence, and the service never has to drop this helper for a
 /// compositor that took its time.
-fn change_mode(output: &str, size: Option<(u32, u32)>, rotation: Option<u8>) -> Result<(), String> {
+fn change_mode(
+    modes: &mut modes::Temporary,
+    output: &str,
+    size: Option<(u32, u32)>,
+    rotation: Option<u8>,
+) -> Result<(), String> {
     // The wire's code is one-based and the session's transform is not.
     let transform = rotation.map(|rotation| u32::from(rotation.saturating_sub(1)));
     let outcome = if std::env::var("XDG_CURRENT_DESKTOP")
@@ -684,6 +689,10 @@ fn change_mode(output: &str, size: Option<(u32, u32)>, rotation: Option<u8>) -> 
         .contains("GNOME")
     {
         gnome::set(output, size, transform)
+    } else if let Some(size) = size
+        && transform.is_none()
+    {
+        modes.set(output, size)
     } else {
         lowlat::capture::mode::set(
             output,

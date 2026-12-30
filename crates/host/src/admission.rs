@@ -507,6 +507,8 @@ struct Attempt {
 /// pass apart rather than a wrong answer.
 #[derive(Debug, Default)]
 pub(crate) struct Telemetry {
+    // Consumed by the native host once the active connector is known.
+    owner_size: AtomicU32,
     /// Milliseconds since this guest's loop began.
     connected_ms: AtomicU32,
     /// When each kind of input last arrived, on the same clock. Zero means it
@@ -1807,6 +1809,18 @@ impl Admission {
             let video = attempt.portal.as_ref()?.video();
             Some((video.width, video.height, video.refresh))
         })
+    }
+
+    /// Take the owner's first display request once a native capture has
+    /// an output. A disconnected attempt takes its pending request with it.
+    pub fn take_owner_size(&self) -> Option<(u32, u32)> {
+        self.attempts
+            .values()
+            .filter(|a| a.peer.owner && a.number.is_some() && a.portal.is_none())
+            .find_map(|a| {
+                let size = a.telemetry.owner_size.swap(0, Ordering::AcqRel);
+                (size != 0).then_some((size >> 16, size & 0xffff))
+            })
     }
 
     /// A portal mode request is scoped to the owner's existing monitor grant.
@@ -3598,11 +3612,24 @@ fn drive<M: Media>(
             declared = true;
             // **Read once, here, and never assumed.** A peer that did not say
             // it keeps pointer pictures is sent the picture every time.
-            if args.owner
-                && asked.has_preferred_size()
-                && let Some(seats) = &args.seats
-            {
-                seats.initial_size(asked.resolution_x, asked.resolution_y);
+            if args.owner {
+                if asked.has_preferred_size()
+                    && let Some(seats) = &args.seats
+                {
+                    let (w, h) = (asked.resolution_x, asked.resolution_y);
+                    if crate::portal::enabled() {
+                        seats.initial_size(w, h);
+                    } else if crate::portal::valid_size(w, h) {
+                        args.telemetry
+                            .owner_size
+                            .store((w << 16) | h, Ordering::Release);
+                    }
+                }
+                if let Some(seats) = &args.secondary
+                    && let Some((w, h)) = negotiation.as_ref().and_then(Negotiation::secondary_size)
+                {
+                    seats.initial_size(w, h);
+                }
             }
             pointer.caches(asked.caches_cursor);
             // **And a peer that did not say it reads the video protocol is
@@ -4470,6 +4497,27 @@ mod tests {
             seam.begin_p2p("nope", 0).unwrap_err(),
             Error::UnknownAttempt
         );
+    }
+
+    #[test]
+    fn only_the_owner_can_resize_a_granted_display() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let mut seam = admission(1);
+        seam.new_attempt("one", peer()).unwrap();
+        let slot = crate::portal::Slot::default();
+        let (local, mut service) = UnixStream::pair().unwrap();
+        service
+            .write_all(&crate::portal::header(17, 1920, 1080, 60, 1))
+            .unwrap();
+        let attempt = seam.attempts.get_mut("one").unwrap();
+        attempt.number = Some(1);
+        attempt.portal = Some(slot.attach(local).unwrap());
+        assert!(!seam.request_portal_size(1, 0, 1280, 720));
+        seam.attempts.get_mut("one").unwrap().peer.owner = true;
+        assert!(!seam.request_portal_size(2, 0, 1280, 720));
+        assert!(!seam.request_portal_size(1, 1, 1280, 720));
+        assert!(seam.request_portal_size(1, 0, 1280, 720));
     }
 
     #[test]

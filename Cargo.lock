@@ -1060,6 +1060,7 @@ dependencies = [
  "lowlat-net",
  "lowlat-vdd-ctl",
  "rustix",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

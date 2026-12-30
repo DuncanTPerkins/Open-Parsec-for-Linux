@@ -346,7 +346,15 @@ pub(crate) fn on_message(
                 settings,
                 seam.video(),
             );
-            apply(seam, body, &described, &listed, &format!("guest {guest}"));
+            let owner = seam.guests().iter().any(|g| g.number == guest && g.owner);
+            apply(
+                seam,
+                body,
+                &described,
+                &listed,
+                &format!("guest {guest}"),
+                owner,
+            );
             // **Not answered.** The client asks again with 9 the moment it has
             // sent one of these, so an answer here would arrive beside the one
             // it is about to ask for.
@@ -467,7 +475,7 @@ pub(crate) fn on_action(
             settings,
             seam.video(),
         );
-        apply(seam, &config, &described, &listed, &by);
+        apply(seam, &config, &described, &listed, &by, true);
     }
 }
 
@@ -627,6 +635,21 @@ pub(crate) fn announce_capture(
     last: Capture,
 ) -> Capture {
     let captured = seam.captured();
+    // Native capture learns the connector only after the encoder opens.
+    // Portal mode changes happen on the capture socket before it opens.
+    if captured != 0
+        && !lowlat_common::devices::portal()
+        && let Some(size) = seam.take_owner_size()
+        && seam.picture() != Some(size)
+        && let Some(output) = lowlat::display::captured(&Display::outputs(), captured)
+        && let Err(reason) = crate::channel::ask_mode(crate::channel::ModeAsk {
+            output: &output.connector,
+            size: Some(size),
+            rotation: None,
+        })
+    {
+        lowlat_common::log_warn!("display: initial size {size:?} refused: {reason}");
+    }
     let current = Capture {
         output: captured,
         main: seam.picture(),
@@ -952,17 +975,24 @@ fn refresh_of(listed: &[Selectable], output: &str) -> u32 {
 /// **`who` is on every line this writes**, because a change to the stream is
 /// a host action and a host action says who asked for it: a guest by number,
 /// or a tray by the credentials of its connection.
-fn apply(seam: &mut Admission, body: &[u8], video: &Video, listed: &[Selectable], who: &str) {
+fn apply(
+    seam: &mut Admission,
+    body: &[u8],
+    video: &Video,
+    listed: &[Selectable],
+    who: &str,
+    allow_mode: bool,
+) {
     let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
         lowlat_common::log_info!("lowlatd: a configuration arrived that is not JSON, ignoring it");
         return;
     };
-    let Some(first) = parsed.get("video").and_then(|v| v.get(0)) else {
-        lowlat_common::log_info!(
-            "lowlatd: a configuration arrived describing no stream, ignoring it"
-        );
+    let requested = config_size(&parsed, 0);
+    let first = parsed.get("video").and_then(|v| v.get(0));
+    if first.is_none() && requested.is_none() {
         return;
-    };
+    }
+    let first = first.unwrap_or(&serde_json::Value::Null);
 
     // **An empty name means no change**, which is how a client asks for
     // everything else in the message without touching the output.
@@ -1012,22 +1042,11 @@ fn apply(seam: &mut Admission, body: &[u8], video: &Video, listed: &[Selectable]
     // also the one the size and the turn describe: a request naming another
     // output arrives above as a switch, and the mode it names is applied to
     // that output on the next request, once the stream has moved.
-    let asked_size = match (
-        first.get("resolutionX").and_then(serde_json::Value::as_u64),
-        first.get("resolutionY").and_then(serde_json::Value::as_u64),
-    ) {
-        (Some(width), Some(height))
-            if width != 0
-                && height != 0
-                && (width, height) != (u64::from(video.width), u64::from(video.height)) =>
-        {
-            match (u32::try_from(width), u32::try_from(height)) {
-                (Ok(width), Ok(height)) => Some((width, height)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
+    if allow_mode && requested.is_some() {
+        // A live request supersedes the initial preference.
+        let _ = seam.take_owner_size();
+    }
+    let asked_size = requested.filter(|&size| size != (video.width, video.height));
     // **A turn is one flag, and it means a quarter.** The established host
     // turns an upright display a quarter and turns any turned one back, and
     // leaves a display already turned some other way alone; the same here.
@@ -1041,7 +1060,7 @@ fn apply(seam: &mut Admission, body: &[u8], video: &Video, listed: &[Selectable]
         (Some(false), _) => Some(lowlat::video::Rotation::None as u8),
         (Some(true), _) => None,
     };
-    if asked_size.is_some() || asked_rotation.is_some() {
+    if allow_mode && (asked_size.is_some() || asked_rotation.is_some()) {
         let output = lowlat::display::captured(listed, seam.captured())
             .map(|output| output.connector.clone())
             .unwrap_or_default();
@@ -1114,24 +1133,28 @@ fn apply(seam: &mut Admission, body: &[u8], video: &Video, listed: &[Selectable]
     seam.set_video(wanted);
 }
 
+fn config_size(value: &serde_json::Value, index: usize) -> Option<(u32, u32)> {
+    lowlat::session::stream_resolution(value, index)
+        .or_else(|| {
+            let entry = value
+                .get("video")
+                .and_then(|v| v.get(index))
+                .or_else(|| (index == 0).then_some(value))?;
+            let width = u32::try_from(entry.get("resolutionX")?.as_u64()?).ok()?;
+            let height = u32::try_from(entry.get("resolutionY")?.as_u64()?).ok()?;
+            Some((width, height))
+        })
+        .filter(|&(w, h)| w != 0 && h != 0)
+}
+
 fn portal_sizes(body: &[u8]) -> Vec<(usize, u32, u32)> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+    let Ok(value) = serde_json::from_slice(body) else {
         return Vec::new();
     };
-    let Some(streams) = value.get("video").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    streams
-        .iter()
-        .take(2)
-        .enumerate()
-        .filter_map(|(index, v)| {
-            let dimension = |key: &str| {
-                u32::try_from(v.get(key)?.as_u64()?)
-                    .ok()
-                    .filter(|n| *n != 0)
-            };
-            Some((index, dimension("resolutionX")?, dimension("resolutionY")?))
+    (0..2)
+        .filter_map(|index| {
+            let (w, h) = config_size(&value, index)?;
+            Some((index, w, h))
         })
         .collect()
 }
@@ -1148,6 +1171,13 @@ mod tests {
         assert_eq!(portal_sizes(request), [(0, 1920, 1080), (1, 1280, 720)]);
         assert!(portal_sizes(br#"{"video":[{"resolutionX":0,"resolutionY":1200},{"resolutionX":1234567890123,"resolutionY":720}]}"#).is_empty());
         assert!(portal_sizes(b"{}").is_empty());
+        assert_eq!(
+            portal_sizes(br#"{"resolutionX":1920,"resolutionY":1080}"#),
+            [(0, 1920, 1080)]
+        );
+        let nested = br#"{"resolutions":[{"width":0,"height":0},{"width":1280,"height":720}],
+            "video":[{"resolutionX":1920,"resolutionY":1080}]}"#;
+        assert_eq!(portal_sizes(nested), [(1, 1280, 720)]);
     }
 
     fn one_guest() -> lowlat::admission::GuestInfo {
