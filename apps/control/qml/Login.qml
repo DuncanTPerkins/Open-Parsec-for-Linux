@@ -2,8 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-ApplicationWindow {
+AppWindow {
     id: loginWindow
+    dragHeight: headingRow.y + headingRow.height + 26
+    translateLabel: function(label) { return login.trText(label) }
+    canClose: !login.busy
     objectName: "signInWindow"
     title: "Parallax · " + login.trText("Sign in")
     width: 500; height: content.implicitHeight + 54
@@ -30,8 +33,12 @@ ApplicationWindow {
         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
         anchors.margins: 26; spacing: 12
         RowLayout {
+            id: headingRow
+            Layout.fillWidth: true
+            Layout.rightMargin: loginWindow.integrated ? -14 : 0
             Image { source: "../assets/openparsec.svg"; sourceSize: Qt.size(36,36) }
             Caption { text: login.trText("Sign in to Parsec"); heading: true }
+            WindowControls { frame: loginWindow }
         }
         Caption {
             text: login.standard ? login.trText("This unofficial app sends your details directly to https://kessel-api.parsec.app. Only the session is saved in the desktop keyring when available.") :

@@ -14,6 +14,7 @@ class Appearance(QObject):
         self.data = {}
         self.native_plasma = native_plasma
         self.preference = theme.choice()
+        self.system_title_bar = theme.i18n.saved('system_title_bar') is True
         self.delay = QTimer(self, singleShot=True, interval=125)
         self.delay.timeout.connect(self.reload)
         self.bus = None
@@ -92,6 +93,16 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def mode(self):
         return self.preference
+
+    @Property(bool, notify=changed)
+    def systemTitleBar(self):
+        return self.system_title_bar
+
+    @Slot(bool)
+    def useSystemTitleBar(self, enabled):
+        theme.i18n.save('system_title_bar', enabled)
+        self.system_title_bar = enabled
+        self.changed.emit()
 
     @Slot(str)
     def choose(self, value):

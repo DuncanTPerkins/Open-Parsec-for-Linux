@@ -2,8 +2,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-ApplicationWindow {
+AppWindow {
     id: win
+    dragHeight: headerRow.height
+    translateLabel: win.t
     objectName: "OpenParsec"
     title: panel.access.permission ? "Parallax (!)" : "Parallax"
     width: Math.min(1100, Screen.desktopAvailableWidth * 0.94)
@@ -115,7 +117,7 @@ ApplicationWindow {
                 spacing: 5
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 58
+                    Layout.preferredHeight: 44
                     Layout.leftMargin: compact ? 6 : 9
                     spacing: 11
                     Image { source: "../assets/openparsec.svg"; sourceSize: Qt.size(36,36) }
@@ -175,14 +177,18 @@ ApplicationWindow {
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0
             spacing: 0
             RowLayout {
+                id: headerRow
                 Layout.fillWidth: true
-                Layout.leftMargin: 24; Layout.rightMargin: 24
-                Layout.preferredHeight: 78
+                Layout.leftMargin: compact ? 16 : 24
+                Layout.rightMargin: win.integrated ? 12 : 24
+                Layout.preferredHeight: 66
                 spacing: 9
                 Image { visible: !s.available || win.setupPage; source: "../assets/openparsec.svg"; sourceSize: Qt.size(38,38) }
                 Caption {
                     text: s.available && !win.setupPage ? win.t(titles[win.group]) : win.t("Host setup")
-                    font.pointSize: Qt.application.font.pointSize * 1.55; font.bold: true
+                    font.pointSize: Qt.application.font.pointSize * 1.4; font.bold: true
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
                 }
                 ToolButton {
                     objectName: "permissionWarning"
@@ -244,6 +250,13 @@ ApplicationWindow {
                         }
                     }
                 }
+                Rectangle {
+                    visible: win.integrated && s.available
+                    color: c.line
+                    implicitWidth: 1; implicitHeight: 22
+                    Layout.leftMargin: 2
+                }
+                WindowControls { frame: win }
             }
             Divider {}
             TabBar {

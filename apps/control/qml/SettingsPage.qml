@@ -24,6 +24,13 @@ AppPage {
                 enabled: !panel.dirty
                 onActivated: panel.language(currentIndex ? "fr" : "en")
             }
+            Caption { text: t("Use system title bar") }
+            Toggle {
+                objectName: "systemTitleBar"
+                Accessible.name: t("Use system title bar")
+                checked: look.systemTitleBar
+                onToggled: look.useSystemTitleBar(checked)
+            }
         }
     }
     Surface {

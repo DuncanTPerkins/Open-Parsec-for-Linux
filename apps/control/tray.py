@@ -68,6 +68,7 @@ def status_icon(logo, status):
 class Tray:
     def __init__(self, panel, window, logo):
         self.window, self.panel = window, panel
+        self.was_maximized = window.visibility() == QWindow.Maximized
         self.logo = logo
         self.badge = None
         self.icon = QSystemTrayIcon(panel)
@@ -134,7 +135,9 @@ class Tray:
             self.show()
 
     def show(self):
-        if self.window.windowState() == Qt.WindowMinimized:
+        if self.was_maximized:
+            self.window.showMaximized()
+        elif self.window.windowState() == Qt.WindowMinimized:
             self.window.showNormal()
         else:
             self.window.show()
@@ -142,6 +145,8 @@ class Tray:
         self.window.requestActivate()
 
     def visibility_changed(self, visibility):
+        if visibility in (QWindow.Windowed, QWindow.Maximized):
+            self.was_maximized = visibility == QWindow.Maximized
         if visibility == QWindow.Minimized and self.panel.ui['minimizeToTray']:
             # Let Qt finish dispatching the window state change before hiding.
             QTimer.singleShot(0, self.hide_minimized)

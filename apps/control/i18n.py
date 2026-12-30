@@ -427,6 +427,8 @@ FRENCH = {
     'Check the uinput module': 'Vérifiez le module uinput',
     'Checking this computer…': 'Vérification de cet ordinateur…',
     'Close': 'Fermer',
+    'Use system title bar': 'Utiliser la barre de titre du système',
+    'Minimize': 'Réduire', 'Maximize': 'Agrandir', 'Restore': 'Restaurer',
     'Connected': 'Connecté',
     'Connected clients will be disconnected.': 'Les clients connectés seront déconnectés.',
     'Could not check the host': 'Impossible de vérifier l’hôte',

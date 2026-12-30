@@ -11,7 +11,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ['QT_QUICK_BACKEND'] = 'software'
 os.environ['QML_DISABLE_DISK_CACHE'] = '1'
 
-from PySide6.QtCore import QObject, Qt, QPointF
+from PySide6.QtCore import QObject, Qt, QPoint, QPointF
 from PySide6.QtGui import QAccessible, QIcon, QPalette
 from PySide6.QtWidgets import QSystemTrayIcon
 from PySide6.QtQuick import QQuickWindow
@@ -627,6 +627,20 @@ def test_portal():
 
 def test_tray(state):
     click('nav-settings')
+    assert win.flags() & Qt.FramelessWindowHint
+    for button in ('windowMinimize', 'windowMaximize', 'windowClose'):
+        item = control(button)
+        assert item.isVisible() and QAccessible.queryAccessibleInterface(item).text(QAccessible.Text.Name)
+    click('systemTitleBar')
+    assert not (win.flags() & Qt.FramelessWindowHint) and not control('windowClose').isVisible()
+    click('systemTitleBar')
+    assert not d.i18n.saved('system_title_bar') and control('windowClose').isVisible()
+    QTest.mouseDClick(win, Qt.LeftButton, Qt.NoModifier, QPoint(40, 32))
+    QTest.qWait(70)
+    assert win.windowState() == Qt.WindowMaximized
+    assert control('windowMaximize').property('text') == 'Restore'
+    click('windowMaximize')
+    assert win.windowState() == Qt.WindowNoState
     assert not control('minimizeToTray').isEnabled()
     from tray import BADGES, status_icon
     logo = QIcon(str(d.LOGO))
@@ -645,7 +659,7 @@ def test_tray(state):
         tray.set_available(True)
     assert not tray.icon.icon().isNull()
     assert not panel.status['minimizeToTray']
-    win.showMinimized()
+    click('windowMinimize')
     QTest.qWait(60)
     assert win.isVisible() and win.windowState() == Qt.WindowMinimized
     tray.open.trigger()
@@ -654,7 +668,8 @@ def test_tray(state):
     click('minimizeToTray')
     assert d.i18n.saved('minimize_to_tray') is True
     assert control('hideToTray').isEnabled()
-    win.showMinimized()
+    click('windowMaximize')
+    click('windowMinimize')
     QTest.qWait(60)
     assert not win.isVisible() and not panel.visible
     panel.render(True, dict(guests=[dict(state['guests'][0], connected=False)]))
@@ -683,10 +698,12 @@ def test_tray(state):
     d.host.assert_any_call('service', 'restart')
     tray.activate(QSystemTrayIcon.Trigger)
     QTest.qWait(60)
+    assert win.windowState() == Qt.WindowMaximized
+    click('windowMaximize')
     assert win.isVisible()
     if not panel.status['closeToTray']:
         click('closeToTray')
-    win.close()
+    click('windowClose')
     QTest.qWait(60)
     assert not win.isVisible()
     tray.set_available(False)

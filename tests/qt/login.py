@@ -13,7 +13,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ['QT_QUICK_BACKEND'] = 'software'
 os.environ['QML_DISABLE_DISK_CACHE'] = '1'
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtQuick import QQuickWindow
 
@@ -32,6 +32,8 @@ seen = []
 def exercise():
     window, = [w for w in QApplication.topLevelWindows() if w.objectName() == 'signInWindow']
     assert isinstance(window, QQuickWindow)
+    assert window.title().startswith('Parallax') and window.flags() & Qt.FramelessWindowHint
+    assert window.findChild(QObject, 'windowClose').isVisible()
     email, password, code, submit = [window.findChild(QObject, name)
                                      for name in ('email', 'password', 'code', 'submitLogin')]
     assert not submit.isEnabled()
