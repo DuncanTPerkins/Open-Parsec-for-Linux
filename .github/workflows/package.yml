@@ -1,0 +1,46 @@
+name: Package native hosts
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the pacman package in a clean Arch environment
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm --needed rust glslang spirv-tools gtk3 hicolor-icon-theme iw \
+            libayatana-appindicator libglvnd libpulse libva mesa polkit python python-gobject sudo systemd vulkan-icd-loader
+          useradd -m builder
+          cp -a . /home/builder/source
+          chown -R builder:builder /home/builder/source
+          runuser -u builder -- bash -c 'cd ~/source/arch && makepkg --cleanbuild --noconfirm'
+          mkdir dist
+          cp /home/builder/source/arch/*.pkg.tar.zst dist/
+          cd dist
+          pacman -Qp *.pkg.tar.zst
+          for file in *.pkg.tar.zst; do sha256sum "$file" > "$file.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-host
+          path: dist/*
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the host archive with source and license notices
+        run: |
+          sh scripts/build-openparsec.sh release
+          version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{print v "-" $2}' arch/PKGBUILD)
+          sh scripts/package-release.sh "$version"
+          (cd dist && sha256sum -c *.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-host
+          path: dist/*
