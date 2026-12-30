@@ -22,6 +22,10 @@ Use `vainfo` to check whether the driver exposes H.264 or HEVC encoding. If the 
 
 Per-app audio needs `pactl` and a PulseAudio-compatible session server. Select a physical output before enabling it. The panel creates `openparsec_mix` and loops it back to the physical output. Turn selection off and apply to restore whole-output capture. The on-demand panel also removes its mix when hosting stops.
 
+For HDR10/PQ desktops, the host reads the connector metadata, replays supported display color operations and maps highlights into the SDR stream. It uses the Wayland reference white where available, otherwise 203 nits. The curve works on linear RGB after conversion to BT.709. It leaves values up to 60% of reference white alone and compresses brighter values with a shared gain to preserve hue. Both encoders use the same GPU conversion. Ten-bit HEVC is optional.
+
+During a stream, look for `HDR (tone mapped)` in the service journal. If the host cannot read the connector color metadata, check the driver and capture output. This feature requires the native host from 0.2.0-12 or newer. It does not change display settings or send HDR metadata to the client.
+
 For an accepted connection with no video, check for capture or conversion errors and verify that the selected display is awake. A synthetic encoder test exercises the GPU encoder separately from screen capture. KuraiKitsune’s quality and rate probes live under `crates/encode/examples` and `crates/host/examples`. The optional `LOWLAT_STREAM_DUMP` diagnostic writes encoded screen contents and an index to the configured host path. It is off by default.
 
 ## Diagnose without changing configuration

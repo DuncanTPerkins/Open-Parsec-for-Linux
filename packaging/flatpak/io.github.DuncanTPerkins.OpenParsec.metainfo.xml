@@ -15,5 +15,10 @@
   <url type="homepage">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux</url>
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.2.0-11" date="2026-12-30"/></releases>
+  <releases>
+    <release version="0.2.0-12" date="2026-12-30">
+      <description><p>Automatic HDR tone mapping preserves highlight detail in SDR streams.</p></description>
+    </release>
+    <release version="0.2.0-11" date="2026-12-30"/>
+  </releases>
 </component>

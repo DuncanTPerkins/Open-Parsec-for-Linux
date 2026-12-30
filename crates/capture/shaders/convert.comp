@@ -267,7 +267,17 @@ vec3 to_sdr(vec3 c) {
             c = mix(1.0992968 * pow(v, vec3(0.45)) - 0.09929683, v * 4.5,
                     lessThan(v, vec3(0.01805397)));
         } else if (kind == 11u) {
-            c = v / max(max(v.r, v.g), max(v.b, 1.0));
+            // Soft shoulder in linear BT.709, shared by every encoder.
+            // Apply one gain to all channels to preserve their ratios.
+            float knee = scale;
+            float peak = max(max(v.r, v.g), v.b);
+            c = v;
+            if (peak > knee) {
+                float room = 1.0 - knee;
+                float excess = peak - knee;
+                float mapped = knee + room * excess / (room + excess);
+                c *= mapped / peak;
+            }
         }
     }
     return c;

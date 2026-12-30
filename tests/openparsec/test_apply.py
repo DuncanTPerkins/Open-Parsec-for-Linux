@@ -34,8 +34,22 @@ class CombinedSettingsTests(unittest.TestCase):
             loaded = control.load(directory)
             self.assertEqual(loaded['output2'], 'DP-3')
             self.assertEqual(loaded['max_guests'], 1)
+            self.assertTrue(loaded['hdr_tonemap'])
             self.assertEqual(loaded['audio_device'], '')
             self.assertEqual(helper.checked(loaded, loaded['owner_uid']), loaded)
+
+    def test_tone_mapping_defaults_on_and_can_be_disabled(self):
+        for settings, expected in [({}, 1), ({'hdr_tonemap': False}, 0)]:
+            config = control.checked(settings)
+            line = f'LOWLAT_HDR_TONEMAP={expected}'
+            self.assertIn(line, control.environment(config).splitlines())
+            installed = helper.checked(settings, config['owner_uid'])
+            self.assertIn(line, helper.environment(installed).splitlines())
+        for value in [1, '0', None]:
+            with self.assertRaises(ValueError):
+                control.checked({'hdr_tonemap': value})
+            with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                helper.checked({'hdr_tonemap': value}, 1000)
 
     def test_reject_invalid_guest_limits_and_audio_devices(self):
         for settings in ({'max_guests': True}, {'max_guests': 0}, {'max_guests': 17},

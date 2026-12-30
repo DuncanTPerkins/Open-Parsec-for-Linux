@@ -44,6 +44,11 @@ def _(text):
 
 
 FRENCH = {
+    'HDR → SDR · Tone mapped': 'HDR → SDR · Mappage tonal',
+    'HDR tone mapping': 'Mappage tonal HDR',
+    'Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.':
+        'Préserve les hautes lumières du flux SDR sans modifier les écrans locaux. Désactivez pour des blancs plus lumineux.',
+    'Update the native host to enable HDR tone mapping.': 'Mettez à jour l’hôte natif pour activer le mappage tonal HDR.',
     'Connected displays': 'Écrans connectés', 'No connected displays.': 'Aucun écran connecté.',
     'Saved display offline': 'Écran enregistré hors ligne', 'Active': 'Actif', 'Disabled': 'Désactivé',
     'Primary': 'Principal', 'HDR → SDR stream': 'HDR → flux SDR', 'Desktop only': 'Bureau uniquement',

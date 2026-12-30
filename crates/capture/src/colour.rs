@@ -32,6 +32,9 @@ const LEVELS: (u32, u32) = (203, 0);
 
 /// The brightest the HDR curve can say, in nits.
 const PQ_PEAK: f32 = 10_000.0;
+/// Linear light relative to the compositor's SDR reference white.
+/// At this knee reference white maps to 0.8, leaving room for specular detail.
+const HDR_KNEE: f32 = 0.6;
 /// What the kernel's HDR curves come to at their top: one is eighty nits.
 const KMS_PQ_PEAK: f32 = 125.0;
 
@@ -51,9 +54,7 @@ const BT2020_TO_BT709: [f32; 12] = [
     0.0,
 ];
 
-const IDENTITY: [f32; 12] = [
-    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-];
+const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 /// The curves, numbered as the shader numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +80,8 @@ enum Step {
     /// A named curve. A decode is multiplied by the scale afterwards, an
     /// encode before.
     Curve(Curve, f32),
-    /// Bring what is brighter than white down to it, keeping its hue.
-    Peak,
+    /// Scale linear RGB together above the knee. A knee of one clips at white.
+    Peak { knee: f32 },
 }
 
 /// Every step from a framebuffer to the SDR picture. Empty for a desktop
@@ -119,7 +120,10 @@ impl Colour {
                     words[base] = *curve as u32;
                     words[base + 3] = scale.to_bits();
                 }
-                Step::Peak => words[base] = 11,
+                Step::Peak { knee } => {
+                    words[base] = 11;
+                    words[base + 3] = knee.to_bits();
+                }
             }
         }
         words
@@ -139,10 +143,19 @@ impl Colour {
                     core::array::from_fn(|channel| look_up(entries, channel, c[channel]))
                 }
                 Step::Curve(curve, scale) => c.map(|value| bend(*curve, *scale, value)),
-                Step::Peak => {
-                    let low = c.map(|value| value.max(0.0));
-                    let top = low[0].max(low[1]).max(low[2]).max(1.0);
-                    low.map(|value| value / top)
+                Step::Peak { knee } => {
+                    let rgb = c.map(|value| value.max(0.0));
+                    let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+                    if peak > *knee {
+                        // Match convert.comp. The slope is one at the knee
+                        // and the output approaches one as highlights brighten.
+                        let room = 1.0 - knee;
+                        let excess = peak - knee;
+                        let mapped = knee + room * excess / (room + excess);
+                        rgb.map(|value| value * (mapped / peak))
+                    } else {
+                        rgb
+                    }
                 }
             };
         }
@@ -171,7 +184,12 @@ impl Colour {
     }
 
     /// From the signal on the connector to the SDR picture.
-    fn finish(mut steps: Vec<Step>, signal: Signal, (white, black): (u32, u32)) -> Self {
+    fn finish(
+        mut steps: Vec<Step>,
+        signal: Signal,
+        (white, black): (u32, u32),
+        tone_map: bool,
+    ) -> Self {
         let white = white.max(1) as f32;
         steps.push(match signal.hdr {
             true => Step::Curve(Curve::PqDecode, PQ_PEAK / white),
@@ -197,7 +215,12 @@ impl Colour {
         if rows != IDENTITY {
             steps.push(Step::Matrix(rows));
         }
-        steps.push(Step::Peak);
+        let knee = if signal.hdr && tone_map {
+            HDR_KNEE
+        } else {
+            1.0
+        };
+        steps.push(Step::Peak { knee });
         // **The plain power curve, not the piecewise one**, because that is
         // what compositors decode an SDR window with; encoding with the other
         // would lift every shadow.
@@ -278,6 +301,7 @@ pub struct Reader {
     seen: Vec<u64>,
     since: u32,
     colour: Colour,
+    tone_map: bool,
     /// The last thing that could not be read, so it is logged once.
     refused: Option<String>,
 }
@@ -299,6 +323,8 @@ impl Reader {
             seen: Vec::new(),
             since: 0,
             colour: Colour::default(),
+            // Existing installs with no setting also get automatic tone mapping.
+            tone_map: !std::env::var("LOWLAT_HDR_TONEMAP").is_ok_and(|v| v == "0"),
             refused: None,
         };
         let on = reader.properties(card, u32::from(primary), PLANE)?;
@@ -344,7 +370,7 @@ impl Reader {
             Some(signal) => match self.steps(card, &plane, &crtc) {
                 Ok(steps) => {
                     self.refused = None;
-                    Colour::finish(steps, signal, levels)
+                    Colour::finish(steps, signal, levels, self.tone_map)
                 }
                 Err(what) => {
                     if self.refused.as_ref() != Some(&what) {
@@ -353,7 +379,7 @@ impl Reader {
                         );
                         self.refused = Some(what);
                     }
-                    Colour::finish(Vec::new(), signal, levels)
+                    Colour::finish(Vec::new(), signal, levels, self.tone_map)
                 }
             },
         };
@@ -365,7 +391,8 @@ impl Reader {
             "display: {}, white {} nits, black {} nits, {} step(s) to SDR",
             match signal {
                 None => "SDR",
-                Some(Signal { hdr: true, .. }) => "HDR",
+                Some(Signal { hdr: true, .. }) if self.tone_map => "HDR (tone mapped)",
+                Some(Signal { hdr: true, .. }) => "HDR (clip at SDR white)",
                 Some(_) => "wide gamut",
             },
             levels.0,
@@ -653,19 +680,18 @@ mod tests {
         [0.0, 0.0, 1.0],
     ];
 
-    /// **SDR windows on an HDR desktop come back as they were drawn.**
+    /// The optional clipping mode reproduces SDR windows up to reference white.
     #[test]
-    fn an_hdr_signal_gives_back_the_sdr_picture() {
+    fn clipping_mode_preserves_sdr_reference_white() {
         for white in [100, 203, 480] {
-            let colour = Colour::finish(Vec::new(), HDR, (white, 0));
+            let colour = Colour::finish(Vec::new(), HDR, (white, 0), false);
             for rgb in COLOURS {
                 close(colour.apply(sent(rgb, white as f32)), rgb);
             }
         }
     }
 
-    /// **Black comes back as zero** though the screen is sent its own darkest,
-    /// and nothing else moves.
+    /// Remove the display black level before tone mapping or clipping.
     #[test]
     fn the_screens_black_is_taken_off() {
         for (white, black) in [(100, 50), (203, 2_000), (250, 10_000)] {
@@ -677,13 +703,16 @@ mod tests {
                     bend(Curve::PqEncode, 1.0 / PQ_PEAK, up)
                 })
             };
-            let colour = Colour::finish(Vec::new(), HDR, (white, black));
+            let colour = Colour::finish(Vec::new(), HDR, (white, black), false);
             for rgb in COLOURS {
                 close(colour.apply(lifted(rgb)), rgb);
             }
-            let dark = colour.apply(lifted([0.0; 3]));
-            assert!(dark.iter().all(|v| *v < 0.6 / 255.0), "{dark:?}");
-            let grey = Colour::finish(Vec::new(), HDR, (white, 0)).apply(lifted([0.0; 3]));
+            for tone_map in [true, false] {
+                let dark = Colour::finish(Vec::new(), HDR, (white, black), tone_map)
+                    .apply(lifted([0.0; 3]));
+                assert!(dark.iter().all(|v| *v < 0.6 / 255.0), "{dark:?}");
+            }
+            let grey = Colour::finish(Vec::new(), HDR, (white, 0), false).apply(lifted([0.0; 3]));
             assert!(grey[0] > 2.0 / 255.0, "{grey:?}");
         }
     }
@@ -699,7 +728,7 @@ mod tests {
                 [bend(Curve::PqEncode, 1.0 / PQ_PEAK, nits); 3]
             })
             .collect();
-        let colour = Colour::finish(vec![Step::Table(table)], HDR, (200, 0));
+        let colour = Colour::finish(vec![Step::Table(table)], HDR, (200, 0), false);
         for rgb in COLOURS {
             let nits = sent(rgb, white).map(|v| bend(Curve::PqDecode, PQ_PEAK, v));
             close(colour.apply(nits.map(|v| (v / peak).powf(1.0 / 2.2))), rgb);
@@ -708,9 +737,120 @@ mod tests {
 
     #[test]
     fn highlights_keep_their_hue() {
-        let colour = Colour::finish(Vec::new(), HDR, (200, 0));
+        let colour = Colour::finish(Vec::new(), HDR, (200, 0), false);
         let [r, g, b] = colour.apply(sent([1.0, 0.5, 0.25], 800.0));
         assert!((r - 1.0).abs() < 0.01 && (g - 0.5).abs() < 0.01 && (b - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn tone_mapping_keeps_mids_and_separates_highlights() {
+        for white in [86, 100, 203, 276, 480] {
+            let map = Colour::finish(Vec::new(), HDR, (white, 0), true);
+            let white = white as f32;
+            for rgb in [[0.0; 3], [0.05; 3], [0.5; 3], [0.75, 0.4, 0.15]] {
+                close(map.apply(sent(rgb, white)), rgb);
+            }
+            let ramp = [0.6, 1.0, 2.0, 4.0, 8.0].map(|x| map.apply(sent([1.0; 3], white * x))[0]);
+            assert!(ramp.windows(2).all(|v| v[1] > v[0]), "{ramp:?}");
+            assert!((ramp[1] - 0.8_f32.powf(1.0 / 2.2)).abs() < 0.001);
+            let [r, g, b] = map.apply(sent([1.0, 0.5, 0.25], white * 2.0));
+            close([1.0, g / r, b / r], [1.0, 0.5, 0.25]);
+            assert!(r < 1.0);
+            let mut previous = 0.0;
+            for code in 0..=1023 {
+                let sample = map.apply([code as f32 / 1023.0; 3])[0];
+                assert!(
+                    (previous..=1.0).contains(&sample),
+                    "PQ code {code}: {sample}"
+                );
+                previous = sample;
+            }
+        }
+    }
+
+    #[test]
+    fn wide_gamut_sdr_never_uses_the_hdr_shoulder() {
+        let wide = Signal {
+            hdr: false,
+            wide: true,
+        };
+        let map = Colour::finish(Vec::new(), wide, LEVELS, true);
+        assert_eq!(map, Colour::finish(Vec::new(), wide, LEVELS, false));
+        close(map.apply([1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn hdr_gpu_ramp_matches_the_reference_at_both_depths_and_on_gl() {
+        use crate::convert::{Converter, Depth};
+        let map = Colour::finish(Vec::new(), HDR, (203, 0), true);
+        // Each neutral patch fills a 2x2 block. The final four PQ codes
+        // would all be white under the old peak limiter.
+        let codes = [0u8, 64, 96, 128, 150, 166, 192, 218];
+        let row: Vec<u8> = codes
+            .iter()
+            .flat_map(|&c| [c, c, c, 255, c, c, c, 255])
+            .collect();
+        let pixels = row.repeat(2);
+        let (width, height) = (16, 2);
+        let check = |samples: Vec<u16>, ten: bool| {
+            let (offset, range) = match (ten, lowlat_common::full_range()) {
+                (false, false) => (16.0, 219.0),
+                (false, true) => (0.0, 255.0),
+                (true, false) => (64.0, 876.0),
+                (true, true) => (0.0, 1023.0),
+            };
+            for (at, code) in codes.iter().enumerate() {
+                let rgb = map.apply([f32::from(*code) / 255.0; 3]);
+                let expected = offset + range * rgb[0];
+                assert!(
+                    (f32::from(samples[2 * at]) - expected).abs() < 2.0,
+                    "code={code} expected={expected} got={samples:?}"
+                );
+            }
+            assert!(
+                samples[8..16]
+                    .chunks_exact(2)
+                    .map(|pair| pair[0])
+                    .is_sorted_by(|a, b| a < b),
+                "{samples:?}"
+            );
+        };
+
+        let vk = crate::vulkan::Device::any().unwrap();
+        let source = vk.upload_rgba(width, height, &pixels).unwrap();
+        let mut converter = Converter::new(&vk).unwrap();
+        converter.set_colour(&map);
+        for depth in [Depth::Eight, Depth::Ten] {
+            let target = vk.allocate_planar(width, height, depth).unwrap();
+            converter
+                .run(&vk, &source, &target.target(), false)
+                .unwrap();
+            let (y, _) = vk.read_nv12(&target).unwrap();
+            match depth {
+                Depth::Eight => check(y.into_iter().map(u16::from).collect(), false),
+                Depth::Ten => check(
+                    y.chunks_exact(2)
+                        .map(|p| u16::from_le_bytes([p[0], p[1]]) >> 6)
+                        .collect(),
+                    true,
+                ),
+            }
+            vk.release_nv12(target);
+        }
+        vk.release(source);
+        converter.destroy(&vk);
+
+        let gl = crate::gl::Device::any().unwrap();
+        let source = gl.upload_rgba(width, height, &pixels).unwrap();
+        let target = gl.allocate_nv12(width, height).unwrap();
+        let converter = crate::gl::Converter::new(&gl).unwrap();
+        converter.set_colour(&gl, &map);
+        converter.run(&gl, &source, &target, false).unwrap();
+        let (y, _) = gl.read_nv12(&target).unwrap();
+        check(y.into_iter().map(u16::from).collect(), false);
+        gl.release_nv12(target);
+        gl.release(source);
+        converter.destroy(&gl);
     }
 
     #[test]
@@ -736,7 +876,7 @@ mod tests {
         // HDR white at half cover stays white at half cover.
         let white = (sent([1.0; 3], 203.0)[0] * 128.0).round() as u8;
         let mut pixels = [white, white, white, 128];
-        Colour::finish(Vec::new(), HDR, (203, 0)).apply_rgba(&mut pixels);
+        Colour::finish(Vec::new(), HDR, (203, 0), false).apply_rgba(&mut pixels);
         assert!(pixels[0] >= 124 && pixels[3] == 128, "{pixels:?}");
     }
 

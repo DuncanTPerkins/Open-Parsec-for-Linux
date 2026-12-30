@@ -42,7 +42,7 @@ document.querySelector('#settings').onsubmit=async e=>{
   e.preventDefault(); const form=e.target; const config={...loaded};
   for(const key of ['name','codec','encoder','output']) config[key]=form.elements.namedItem(key).value;
   for(const key of ['fps','bitrate','max_guests','owner_uid']) config[key]=Number(form.elements.namedItem(key).value);
-  config.allow_guests=form.elements.namedItem('allow_guests').checked;
+  for(const key of ['allow_guests','hdr_tonemap']) config[key]=form.elements.namedItem(key).checked;
   try {await api('/api/settings',config);message.textContent='Saved. Apply settings.env and restart the service to use these settings.';}
   catch(e){message.textContent=e.message;}
 };
