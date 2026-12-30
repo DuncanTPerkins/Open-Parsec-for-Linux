@@ -13,7 +13,7 @@ jobs:
       - name: Build the pacman package in a clean Arch environment
         shell: bash
         run: |
-          pacman -Syu --noconfirm --needed rust glslang spirv-tools gtk3 hicolor-icon-theme iw \
+          pacman -Syu --noconfirm --needed libgcc rust glslang spirv-tools gtk3 hicolor-icon-theme iw \
             libayatana-appindicator libglvnd libpulse libva mesa polkit python python-gobject sudo systemd vulkan-icd-loader
           useradd -m builder
           cp -a . /home/builder/source
