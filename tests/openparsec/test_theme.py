@@ -80,6 +80,17 @@ class PortalTests(unittest.TestCase):
         for preference, dark in [('light', False), ('dark', True)]:
             self.assertEqual(theme.colours({}, preference), theme.colours({}, fallback_dark=dark))
 
+    def test_plasma_portal_overrides_stale_native_colours(self):
+        for fallback, background in [('light', '20,21,23'), ('dark', '248,246,244')]:
+            data = {theme.KDE+'Window': {'BackgroundNormal': background}}
+            self.assertEqual(theme.colours(data, native=theme.colours({}, fallback)), theme.colours(data))
+
+        native = theme.colours({}, 'dark')
+        data = {theme.KDE+'Window': {'ForegroundNormal': '211,212,213'}}
+        updated = theme.colours(data, native=native)
+        self.assertEqual(updated['dim'], theme.blend(native['window'], '#d3d4d5', 0.68))
+        self.assertEqual(updated['line'], theme.blend(native['card'], '#d3d4d5', 0.18))
+
 
 if __name__ == '__main__':
     unittest.main()

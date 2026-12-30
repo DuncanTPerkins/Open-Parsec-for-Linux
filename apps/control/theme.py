@@ -42,10 +42,12 @@ def blend(a, b, part):
 
 
 def shaded(p):
-    """The colours no system names, made from the ones it does."""
-    return {'inset': p['window'], 'line': blend(p['card'], p['text'], 0.18), 'value': p['text'],
-            'dim': blend(p['window'], p['text'], 0.68), 'hover': blend(p['button'], p['text'], 0.14),
-            'notice': blend(p['window'], p['accent'], 0.25)} | p
+    """Derive borders and secondary text after applying the desktop colours."""
+    return p | {
+        'inset': p['window'], 'line': blend(p['card'], p['text'], 0.18), 'value': p['text'],
+        'dim': blend(p['window'], p['text'], 0.68), 'hover': blend(p['button'], p['text'], 0.14),
+        'notice': blend(p['window'], p['accent'], 0.25),
+    }
 
 
 def kde_files():
@@ -130,7 +132,7 @@ def colours(data, mode='system', fallback_dark=False, native=None):
               field='#ffffff', side='#eeedeb', ok='#167747', warn='#934c00', off='#bb2539'))
     p.update(accent='#3584e4', on_button=p['text'])
     if follows and bg and (ink(bg) == '#ffffff') == dark:
-        if native:
+        if native and (ink(native['window']) == '#ffffff') == dark:
             p.update(native)
         for role, group, key in (
                 ('window','Window','BackgroundNormal'), ('side','Header','BackgroundNormal'),
