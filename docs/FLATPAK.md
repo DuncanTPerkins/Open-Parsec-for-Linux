@@ -1,6 +1,6 @@
 # Install Open Parsec from a Flatpak
 
-Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.2-1 prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.2-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
+Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.2-1 release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.2-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
 
 | | Standard | Enhanced |
 | --- | --- | --- |
