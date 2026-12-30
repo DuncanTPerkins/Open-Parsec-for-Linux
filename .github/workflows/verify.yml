@@ -24,7 +24,7 @@ jobs:
       - run: /usr/bin/python3 -m unittest discover -s tests/openparsec
       - run: cargo test --locked --release --workspace --lib --bins
   flatpak:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Check desktop metadata
@@ -33,6 +33,7 @@ jobs:
           sudo apt-get install -y flatpak appstream desktop-file-utils
           desktop-file-validate packaging/flatpak/*.desktop
           appstreamcli validate --no-net packaging/flatpak/*.xml
+      - run: sh scripts/build-openparsec.sh release
       - name: Build and inspect the Wayland panel
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

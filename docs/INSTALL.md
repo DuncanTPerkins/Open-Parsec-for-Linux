@@ -2,7 +2,7 @@
 
 Start with the [checkout and startup options](../README.md#install). Run the installer in the graphical session of the user who will host. The installer needs sudo, systemd, Python 3 and stable Rust. On KDE, install the package that provides `kscreen-doctor` for display mode changes. GNOME uses Mutter.
 
-See the [Flatpak guide](FLATPAK.md) for the sandboxed Wayland panel and matching native host.
+See the [Flatpak guide](FLATPAK.md) for the graphical installer, system checks and host removal.
 
 ## Sign in
 
@@ -51,6 +51,8 @@ The hardware test needs FFmpeg. It uses synthetic frames and checks each render 
 If sign-in expired, choose **Settings → Sign in** or run `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. Use `--install --no-start` to sign in while leaving an on-demand service stopped.
 
 ## Remove the application
+
+For the Flatpak installation, choose **Host → Uninstall host** before removing the Flatpak through your software manager. This preserves the session and settings.
 
 For the source installer, run these commands from your checkout.
 

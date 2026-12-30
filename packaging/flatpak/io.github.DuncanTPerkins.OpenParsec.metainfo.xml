@@ -8,7 +8,7 @@
   <developer id="io.github.duncantperkins"><name>Open Parsec contributors</name></developer>
   <description>
     <p>Choose displays, adjust video quality, route application audio and manage connected guests on your Wayland desktop.</p>
-    <p>Requires the matching native Open Parsec host on this computer. The native service captures displays and sends input. The sandboxed panel cannot host on its own.</p>
+    <p>Install and check the bundled streaming host from the panel. This Flatpak can run host commands as your desktop account. System installation and removal require administrator approval.</p>
     <p>This independent project is unaffiliated with Parsec or Unity.</p>
   </description>
   <launchable type="desktop-id">io.github.DuncanTPerkins.OpenParsec.desktop</launchable>
@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0-13" date="2026-12-30">
+      <description><p>Guided host installation, system checks, repair and removal from the panel.</p></description>
+    </release>
     <release version="0.2.0-12" date="2026-12-30">
       <description><p>Automatic HDR tone mapping preserves highlight detail in SDR streams.</p></description>
     </release>

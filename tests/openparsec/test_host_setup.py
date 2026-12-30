@@ -1,0 +1,171 @@
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'apps/control'))
+import gi
+gi.require_version('Gtk', '3.0')
+import bridge
+import host_page
+import host_setup as setup
+
+
+class BundleTests(unittest.TestCase):
+    def test_only_explicit_operations_and_modes_reach_host(self):
+        with patch.object(bridge, 'SANDBOX', True), patch.object(subprocess, 'run') as run:
+            for operation, mode in [('shell', 'on-demand'), ('install', '/tmp/request'), ('uninstall', '')]:
+                with self.assertRaises(ValueError):
+                    bridge.manage(operation, mode)
+            run.assert_not_called()
+
+    def test_launcher_treats_deployment_as_a_single_argument(self):
+        with patch.object(bridge, 'SANDBOX', True), patch.object(bridge.GLib.KeyFile, 'new') as info, \
+                patch.object(subprocess, 'run') as run:
+            info.return_value.get_string.return_value = '/install path/app/files'
+            run.return_value = subprocess.CompletedProcess([], 0, '{"kind":"missing"}')
+            self.assertEqual(bridge.manage('check'), {'kind': 'missing'})
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/flatpak-spawn', '--host', '--directory=/',
+                                                     '/usr/bin/python3', '-I', '/install path/app/files/libexec/open-parsec-setup', 'check'])
+            self.assertNotIn('shell', run.call_args.kwargs)
+
+    def test_unpinned_corrupt_or_traversing_payload_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaises(ValueError):
+                setup.unpack(b'x', root)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as bundle:
+                bundle.writestr('../test-file', 'bad')
+            data = buf.getvalue()
+            with patch.object(setup, 'DIGEST', hashlib.sha256(data).hexdigest()):
+                for payload in [data + b'!', data]:
+                    with self.assertRaises(ValueError):
+                        setup.unpack(payload, root)
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_requires_approved_caller_and_known_action(self):
+        with patch.dict(os.environ, {'PKEXEC_UID': '0'}), patch.object(setup, 'installation') as detect:
+            with self.assertRaises(ValueError):
+                setup.system_action('install', 'boot')
+            with self.assertRaises(ValueError):
+                setup.system_action('exec', 'boot')
+            detect.assert_not_called()
+
+    def test_never_treat_an_unrelated_directory_as_an_installation(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(setup, 'OPT', Path(temp)):
+            self.assertEqual(setup.installation(), 'unknown')
+
+    def test_pacman_only_installs_missing_dependencies(self):
+        with patch.object(setup, 'run', return_value=subprocess.CompletedProcess([], 127, 'libkscreen\n')) as run:
+            setup.dependencies('arch')
+            run.assert_called_with('pacman', '-S', '--needed', '--noconfirm', 'libkscreen', timeout=900)
+
+    def test_supported_distributions(self):
+        for fields, result in [({'ID':'cachyos', 'ID_LIKE':'arch'}, 'arch'),
+                               ({'ID':'ubuntu', 'VERSION_ID':'24.04'}, 'ubuntu'),
+                               ({'ID':'ubuntu', 'VERSION_ID':'22.04'}, ''),
+                               ({'ID':'other'}, '')]:
+            with patch.object(setup.platform, 'freedesktop_os_release', return_value=fields):
+                self.assertEqual(setup.distro(), result)
+
+    def test_refuse_to_overwrite_other_owners_settings(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(setup, 'ETC', Path(temp)), \
+                patch.dict(os.environ, {'PKEXEC_UID':'1001'}), patch.object(setup.os, 'geteuid', return_value=0), \
+                patch.object(setup.os, 'umask'), patch.object(setup, 'installation', return_value='native'), \
+                patch.object(setup, 'run') as run:
+            (Path(temp) / 'settings.env').write_text('OPEN_PARSEC_OWNER_UID=1000\n')
+            with self.assertRaisesRegex(ValueError, 'another account'):
+                setup.system_action('reinstall', 'boot')
+            run.assert_not_called()
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.marker = self.home / '.config/openparsec/on-demand'
+        self.autostart = self.home / '.config/autostart/org.openparsec.Desktop.desktop'
+        self.autostart.parent.mkdir(parents=True)
+        self.autostart.touch()
+        (self.home / 'host.zip').touch()
+        def mock(obj, name, **kw):
+            item = patch.object(obj, name, **kw)
+            self.addCleanup(item.stop)
+            return item.start()
+        mock(Path, 'home', return_value=self.home)
+        mock(setup.os, 'getuid', return_value=1000)
+        mock(setup, 'DIGEST', new='fixture')
+        mock(setup, '__file__', new=str(self.home / 'open-parsec-setup'))
+        mock(setup, 'inspect_host', return_value={'blocked':''})
+        mock(setup, 'retire_companion')
+        self.run = mock(setup, 'run', return_value=subprocess.CompletedProcess([], 0, '{"running":false,"signed_in":false}'))
+
+    def test_cancelled_approval_never_changes_user_state(self):
+        for status in [126, 127]:
+            self.run.return_value = subprocess.CompletedProcess([], status, '', 'cancelled')
+            with self.assertRaisesRegex(ValueError, 'cancelled'):
+                setup.desktop_action('install', 'on-demand')
+            self.assertTrue(self.autostart.exists())
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(self.run.call_count, 1)
+            self.assertEqual(self.run.call_args.args[:2], ('/usr/bin/pkexec', '--disable-internal-agent'))
+            self.run.reset_mock()
+
+    def test_on_demand_does_not_start_host(self):
+        result = setup.desktop_action('install', 'on-demand')
+        self.assertFalse(result['running'])
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(self.autostart.exists())
+        self.run.assert_any_call('systemctl', '--user', 'disable', setup.SESSION)
+        self.run.assert_any_call('systemctl', '--user', 'stop', setup.SESSION)
+
+    def test_boot_and_remove_manage_user_units_without_deleting_profiles(self):
+        self.marker.parent.mkdir(parents=True)
+        self.marker.touch()
+        profiles = self.marker.parent / 'profiles.json'
+        profiles.write_text('preserve')
+        setup.desktop_action('reinstall', 'boot')
+        self.assertFalse(self.marker.exists())
+        self.run.assert_any_call('systemctl', '--user', 'enable', setup.SESSION)
+        self.run.assert_any_call('systemctl', '--user', 'restart', setup.SESSION)
+        setup.desktop_action('uninstall', 'boot')
+        for unit in (setup.SESSION, setup.CLIP):
+            self.run.assert_any_call('systemctl', '--user', 'disable', '--now', unit, check=False)
+        self.assertEqual(profiles.read_text(), 'preserve')
+        self.assertFalse(self.autostart.exists())
+
+    def test_inactive_by_choice_differs_from_failure(self):
+        info = dict(kind='native', files=True, version=setup.VERSION, boot=False,
+                    service='inactive', session='inactive', outputs=1, wayland=True, audio=True, input=True)
+        rows = list(host_page.checks(info, False, True))
+        self.assertEqual(sum(status is None for _, status, _ in rows), 3)
+        self.assertTrue(all(status is not False for _, status, _ in rows))
+        info.update(service='failed', files=False)
+        rows = list(host_page.checks(info, False, True))
+        self.assertGreaterEqual(sum(status is False for _, status, _ in rows), 3)
+
+    def test_destructive_confirmation_defaults_to_cancel(self):
+        from gi.repository import Gtk
+        page = host_page.HostPage.__new__(host_page.HostPage)
+        page.app = Mock(window=None, config={}, applied={})
+        page.busy = False
+        page.info = {'kind':'native'}
+        page.change = Mock()
+        with patch.object(Gtk, 'MessageDialog') as factory:
+            dialog = factory.return_value
+            dialog.run.return_value = Gtk.ResponseType.CANCEL
+            page.confirm('uninstall', False)
+            dialog.set_default_response.assert_called_once_with(Gtk.ResponseType.CANCEL)
+            page.change.assert_not_called()
+            dialog.run.return_value = Gtk.ResponseType.OK
+            page.confirm('uninstall', False)
+            page.change.assert_called_once_with('uninstall', False)

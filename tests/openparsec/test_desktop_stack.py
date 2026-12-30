@@ -131,8 +131,10 @@ class CompanionTests(unittest.TestCase):
     def test_sandbox_permissions(self):
         builder = (ROOT / 'scripts/build-flatpak.sh').read_text()
         self.assertIn('--socket=wayland', builder)
+        self.assertEqual(builder.count('--talk-name=org.freedesktop.Flatpak '), 1)
+        self.assertIn('scripts/bundle-host.py', builder)
         for permission in ('--share=network', '--filesystem=', '--device=', '--socket=session-bus',
-                           'org.freedesktop.Flatpak', '--socket=x11', '--socket=pulseaudio'):
+                           '--socket=x11', '--socket=pulseaudio'):
             self.assertNotIn(permission, builder)
 
     def test_explicit_hardware_paths_and_decoder(self):

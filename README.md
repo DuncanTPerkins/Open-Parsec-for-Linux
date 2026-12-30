@@ -6,9 +6,13 @@ This fork builds from the source in this checkout. The versioned tarballs at the
 
 ## Flatpak preview
 
-Download [the Wayland panel and native host](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-12). The panel uses a user-session companion for display configuration, audio and service controls. The host needs native access to DRM and input devices. Follow the [Flatpak installation guide](docs/FLATPAK.md) and review the [Linux desktop audit](docs/DESKTOP-AUDIT.md) before enabling unattended access.
+Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-13) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
+
+**The Flatpak can run commands as your desktop account.** System installation requires administrator approval. The native host remains installed if you remove the panel first. Read the [Flatpak guide](docs/FLATPAK.md) and [desktop audit](docs/DESKTOP-AUDIT.md).
 
 ## Install
+
+For a native source installation without Flatpak, follow these steps.
 
 Use an x86_64 Linux desktop with systemd, a Vulkan driver, a hardware H.264 or HEVC encoder and a recent stable Rust toolchain. Run these commands as the desktop user in a graphical session.
 

@@ -1,0 +1,282 @@
+#!/usr/bin/python3 -I
+"""Native setup entry point bundled in the Flatpak. Only mutations run pkexec."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+VERSION = '0.2.0-13'
+DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
+UNIT = 'open-parsecd.service'
+SESSION = 'open-parsec-session.service'
+CLIP = 'openparsec-clipboard.service'
+DBUS = 'io.github.DuncanTPerkins.OpenParsecHost'
+SERVICE = Path('/usr/share/dbus-1/services', DBUS + '.service')
+OPT = Path('/opt/open-parsec')
+ARCH = Path('/usr/lib/open-parsec')
+ETC = Path('/etc/openparsec')
+ACTIONS = ('install', 'reinstall', 'uninstall')
+MODES = ('boot', 'on-demand')
+PACKAGES = {
+    'arch': 'python-gobject gtk3 libayatana-appindicator desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates libva libkscreen iw',
+    'ubuntu': 'pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libayatana-appindicator3-1 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates',
+    'fedora': 'pulseaudio-utils iw python3-gobject gtk3 libayatana-appindicator-gtk3 desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates',
+}
+
+
+def run(*args, check=True, timeout=30, **kwargs):
+    proc = subprocess.run(args, capture_output=True, text=True, errors='replace', timeout=timeout, **kwargs)
+    if check and proc.returncode:
+        raise ValueError(proc.stderr.strip()[-650:] or proc.stdout.strip()[-350:] or f'{args[0]} failed')
+    return proc
+
+
+def distro():
+    info = platform.freedesktop_os_release()
+    if info['ID'] == 'arch' or 'arch' in info.get('ID_LIKE', '').split():
+        return 'arch'
+    if info['ID'] == 'ubuntu' and info.get('VERSION_ID', '').split('.')[0] in ('24', '25', '26'):
+        return 'ubuntu'
+    if info['ID'] == 'fedora' and not Path('/run/ostree-booted').exists():
+        return 'fedora'
+    return ''
+
+
+def installation():
+    local = OPT.exists() or Path('/etc/systemd/system', UNIT).exists()
+    if OPT.is_symlink() or (OPT.exists() and not any(p.exists() for p in (
+            OPT / 'bin/open-parsecd', OPT / 'apps/control/control.py', OPT / 'open-parsec'))):
+        return 'unknown'
+    package = ARCH.exists() or (shutil.which('pacman') and run('pacman', '-Qq', 'open-parsec', check=False).returncode == 0)
+    if local and package:
+        return 'mixed'
+    return 'pacman' if package else 'native' if local else 'missing'
+
+
+def unit_state(unit, user=False):
+    args = ['systemctl'] + (['--user'] if user else [])
+    return run(*args, 'is-active', unit, check=False, timeout=5).stdout.strip() or 'unknown'
+
+
+def inspect_host():
+    kind = installation()
+    root = ARCH if kind == 'pacman' else OPT
+    version = root / 'VERSION'
+    folder = root / 'apps/control'
+    helper = ARCH if kind == 'pacman' else Path('/usr/local/libexec')
+    login = '/usr/bin' if kind == 'pacman' else '/usr/local/bin'
+    units = Path('/usr/lib/systemd' if kind == 'pacman' else '/etc/systemd')
+    installed = all(p.is_file() for p in (
+        units / 'system' / UNIT, units / 'user' / SESSION, root / 'bin/open-parsec-probe',
+        root / 'bin/open-parsecd', folder / 'companion.py', SERVICE,
+        helper / 'openparsec-apply', Path(login, 'open-parsec-login'),
+        Path('/usr/share/polkit-1/actions/org.openparsec.apply.policy')))
+    enabled = run('systemctl', 'is-enabled', UNIT, check=False).stdout.strip() == 'enabled'
+    system = distro()
+    reason = ''
+    if kind == 'mixed':
+        reason = 'Both pacman and /opt installations were found. Resolve the conflict before setup.'
+    elif kind == 'unknown':
+        reason = 'An unrecognized installation exists in /opt/open-parsec. It will not be modified.'
+    elif not system or platform.machine() != 'x86_64':
+        reason = 'Setup requires x86-64 Arch Linux, Ubuntu 24–26 or Fedora Workstation.'
+    elif not Path('/run/systemd/system').is_dir():
+        reason = 'Setup requires systemd.'
+    elif not Path('/usr/bin/pkexec').is_file():
+        reason = 'Install pkexec (Polkit) from your software manager and try again.'
+    elif unit_state('lowlatd.service') == 'active':
+        reason = 'Stop the separate Lowlat service before setting up Open Parsec.'
+    session = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
+    return dict(kind=kind, version=version.read_text().strip()[:40] if version.is_file() else '',
+                files=installed, boot=enabled, blocked=reason, service=unit_state(UNIT),
+                session=unit_state(SESSION, True), wayland=bool(os.getenv('WAYLAND_DISPLAY')),
+                audio=(session / 'pulse/native').is_socket(), input=Path('/dev/uinput').exists(),
+                outputs=sum(1 for p in Path('/sys/class/drm').glob('card*-*/enabled')
+                            if p.read_text().strip() == 'enabled'))
+
+
+def dependencies(system):
+    packages = PACKAGES[system].split()
+    if system == 'arch':
+        # Never refresh only the package database or upgrade unrelated packages.
+        missing = run('pacman', '-T', *packages, check=False)
+        if missing.returncode == 0:
+            return
+        if missing.returncode != 127:
+            raise ValueError('Could not check the pacman database.')
+        required = [package for package in packages if package in missing.stdout.splitlines()]
+        if not required:
+            raise ValueError('Could not identify missing packages.')
+        run('pacman', '-S', '--needed', '--noconfirm', *required, timeout=900)
+    elif system == 'ubuntu':
+        os.environ['DEBIAN_FRONTEND'] = 'noninteractive'
+        run('apt-get', 'update', timeout=600)
+        run('apt-get', 'install', '-y', '--no-remove', *packages, timeout=900)
+    elif system == 'fedora':
+        run('dnf', 'install', '-y', *packages, timeout=900)
+    else:
+        raise ValueError('Unsupported operating system.')
+
+
+def unpack(payload, directory):
+    if not DIGEST or hashlib.sha256(payload).hexdigest() != DIGEST:
+        raise ValueError('Host bundle checksum failed. Reinstall the Flatpak.')
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        for entry in archive.infolist():
+            name = Path(entry.filename)
+            if name.is_absolute() or '..' in name.parts or entry.is_dir():
+                raise ValueError('Invalid bundle path.')
+            target = directory / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open('xb') as out:
+                out.write(archive.read(entry))
+            if name.parts[0] == 'bin':
+                target.chmod(0o755)
+
+
+def system_action(action, mode):
+    # No package name, path, UID or command is supplied by the panel.
+    uid = int(os.environ.get('PKEXEC_UID', '0'))
+    if os.geteuid() != 0 or uid <= 0 or action not in ACTIONS or mode not in MODES:
+        raise ValueError('Administrator approval required.')
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LANG='C.UTF-8', SUDO_UID=str(uid))
+    os.umask(0o022)
+    kind = installation()
+    if kind in ('unknown', 'mixed') or (kind == 'missing') != (action == 'install'):
+        raise ValueError('Installation changed. Check again before proceeding.')
+    settings = ETC / 'settings.env'
+    session = ETC / 'session.env'
+    if settings.exists() and f'OPEN_PARSEC_OWNER_UID={uid}' not in settings.read_text().splitlines():
+        raise ValueError('This host belongs to another account. Use the original desktop account.')
+    signed_in = session.exists() and any(line.startswith('KESSEL_SESSION=') and line.split('=', 1)[1]
+                                          for line in session.read_text().splitlines())
+    if signed_in and not settings.exists():
+        raise ValueError('Cannot confirm the owner of the saved session.')
+    with tempfile.TemporaryDirectory(prefix='open-parsec-', dir='/var/tmp') as tmp:
+        unpack(sys.stdin.buffer.read(32 * 1024 * 1024), Path(tmp))
+        state = unit_state(UNIT)
+        active = state in ('active', 'activating')
+        if action == 'uninstall':
+            if state not in ('inactive', 'unknown'):
+                run('systemctl', 'stop', UNIT, timeout=100)
+            if kind == 'pacman':
+                run('pacman', '-R', '--noconfirm', 'open-parsec', timeout=300)
+                Path('/etc/polkit-1/rules.d/49-openparsec.rules').unlink(missing_ok=True)
+                run('systemctl', 'daemon-reload')
+            else:
+                run('/bin/sh', 'scripts/uninstall-openparsec.sh', cwd=tmp)
+        else:
+            if kind == 'pacman':
+                raise ValueError('Uninstall the pacman package before switching to the bundled host.')
+            if unit_state('lowlatd.service') == 'active':
+                raise ValueError('Stop Lowlat first.')
+            dependencies(distro())
+            run('/bin/sh', 'scripts/install-openparsec.sh', cwd=tmp, timeout=120)
+            if not Path('/dev/uinput').exists() and shutil.which('modprobe'):
+                run('modprobe', 'uinput', check=False)
+            run('systemctl', 'enable' if mode == 'boot' else 'disable', UNIT)
+            if active:
+                run('systemctl', 'restart', UNIT, timeout=120)
+    return {'signed_in': signed_in, 'running': active and action != 'uninstall'}
+
+
+def retire_companion():
+    """Release a stale session-bus owner, including pre-wizard releases.
+
+    Pin the PID before checking its exact script and owner. Never target a
+    native panel, another user, or a process selected by name alone.
+    """
+    if not hasattr(os, 'pidfd_open'):
+        return
+    result = run('busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                 'org.freedesktop.DBus', 'GetConnectionUnixProcessID', 's', DBUS, check=False)
+    fields = result.stdout.split()
+    if result.returncode or len(fields) != 2 or fields[0] != 'u' or not fields[1].isdigit():
+        return
+    pid = int(fields[1])
+    try:
+        fd = os.pidfd_open(pid)
+        try:
+            process = Path('/proc', str(pid))
+            argv = (process / 'cmdline').read_bytes().split(b'\0')
+            scripts = [os.fsencode(root / 'apps/control/companion.py') for root in (OPT, ARCH)]
+            if process.stat().st_uid == os.getuid() and any(
+                    argv == [b'/usr/bin/python3', b'-I', script, b''] for script in scripts):
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError):
+        pass
+
+
+def desktop_action(action, mode):
+    if os.getuid() == 0 or action not in ACTIONS or mode not in MODES or not DIGEST:
+        raise ValueError('Invalid setup request.')
+    info = inspect_host()
+    if info['blocked'] and (action != 'uninstall' or info['kind'] in ('unknown', 'mixed')):
+        raise ValueError(info['blocked'])
+    here = Path(__file__).resolve()
+    with here.with_name('host.zip').open('rb') as payload:
+        # No terminal fallback, no password or token passes through the panel.
+        proc = run('/usr/bin/pkexec', '--disable-internal-agent', str(here), '--system', action, mode,
+                   stdin=payload, check=False, timeout=2100)
+    if proc.returncode in (126, 127):
+        raise ValueError('Administrator approval was cancelled or unavailable. Check your desktop Polkit agent.')
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip()[-700:] or 'Host setup failed.')
+    result = json.loads(proc.stdout)
+    config = Path.home() / '.config'
+    startup = config / 'autostart/org.openparsec.Desktop.desktop'
+    marker = config / 'openparsec/on-demand'
+    user = ['systemctl', '--user']
+    if action == 'uninstall':
+        for service in (SESSION, CLIP):
+            run(*user, 'disable', '--now', service, check=False)
+            run(*user, 'stop', service, check=False)
+        startup.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+    else:
+        marker.parent.mkdir(exist_ok=True, parents=True)
+        run(*user, 'daemon-reload')
+        if mode == 'on-demand':
+            marker.touch()
+            startup.unlink(missing_ok=True)
+            run(*user, 'disable', SESSION)
+        else:
+            marker.unlink(missing_ok=True)
+            run(*user, 'enable', SESSION)
+        if mode == 'boot' or result['running']:
+            run(*user, 'restart', SESSION)
+        else:
+            run(*user, 'stop', SESSION)
+    run(*user, 'daemon-reload')
+    retire_companion()
+    # A newly installed service file may not have been picked up by the bus yet.
+    run('busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+        'org.freedesktop.DBus', 'ReloadConfig', check=False, timeout=8)
+    return result
+
+
+if __name__ == '__main__':
+    try:
+        args = sys.argv[1:]
+        if args == ['check'] and os.getuid() != 0:
+            result = inspect_host()
+        elif len(args) == 3 and args[0] == '--system':
+            result = system_action(*args[1:])
+        elif len(args) == 2:
+            result = desktop_action(*args)
+        else:
+            raise ValueError('Unknown setup action.')
+        print(json.dumps(result))
+    except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
+        sys.exit(str(error))

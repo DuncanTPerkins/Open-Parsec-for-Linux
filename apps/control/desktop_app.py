@@ -5,9 +5,10 @@ from pathlib import Path
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
-import audio, control, displays, i18n, system, theme
+import audio, control, displays, host_setup, i18n, system, theme
 from i18n import _
 from host_channel import Channel
+from host_page import HostPage
 from bridge import SANDBOX
 if SANDBOX:
     from bridge import call as host
@@ -53,7 +54,7 @@ def later(work, done):
     """Run a function off the UI thread and hand (result, error) back to it."""
     def body():
         try: result = (work(), None)
-        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error: result = (None, error)
+        except (OSError, ValueError, RuntimeError, GLib.Error, subprocess.TimeoutExpired) as error: result = (None, error)
         GLib.idle_add(lambda: done(*result) and False)
     threading.Thread(target=body, daemon=True).start()
 
@@ -162,10 +163,16 @@ class App(Gtk.Application):
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         self.on_demand = (self.directory / 'on-demand').exists()
         self.state = {}; self.online = False; self.stats = {}
+        self.host_transaction = False
         self.setup_error = None
+        self.host_upgrade = False
         if SANDBOX:
             try:
                 self.config, self.on_demand, displays.PLASMA = host('setup')
+                try:
+                    self.host_upgrade = host('version') != host_setup.VERSION
+                except OSError:
+                    self.host_upgrade = True
             except OSError as error:
                 self.setup_error = str(error)
                 self.config = control.DEFAULT.copy()
@@ -222,20 +229,23 @@ class App(Gtk.Application):
         outer.pack_end(self.message, False, False, 0)
 
         if self.setup_error:
-            header.set_subtitle(_('Native host required'))
-            for widget in header.get_children():
-                if isinstance(widget, Gtk.Button): widget.set_sensitive(False)
-            self.card(self.page(_('Setup'), 'setup'), _('Native host required'), self.setup_error)
-            self.stack.set_visible_child_name('setup')
-            self.window.show_all()
+            header.set_subtitle(_('Host setup'))
+            for widget in (self.service_button, restart, sidebar):
+                widget.set_no_show_all(True)
+                widget.hide()
             self.indicator = None
-            self.tell('https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases')
+            self.window.set_default_size(710, 620)
+            self.host_page = HostPage(self, later, host, host_task)
+            if not self.background:
+                self.window.show_all()
             return
         self.scan_outputs()
         self.window.get_screen().connect('monitors-changed', self.monitors_changed)
         GLib.timeout_add_seconds(5, self.watch_connectors)
         self.dashboard_page(); self.screens_page(); self.profiles_page()
         self.sessions_page(); self.audio_page(); self.journal_page(); self.settings_page()
+        self.stack.show_all()
+        self.host_page = HostPage(self, later, host, host_task)
         if self.applied['audio_device'] == audio.MONITOR and not self.on_demand:
             self.prepare_audio()
         self.tray()
@@ -340,6 +350,8 @@ class App(Gtk.Application):
         self.refresh_dirty(); self.update_dashboard_screens(); self.render(self.online, self.state)
 
     def service(self, verb, quitting=False):
+        if self.host_transaction:
+            return
         if verb != 'stop':
             if self.applied['audio_device'] == audio.MONITOR and not self.prepare_audio():
                 return
@@ -369,6 +381,9 @@ class App(Gtk.Application):
         background(argv, done, PASSWORD_WAIT)
 
     def close_window(self, window, _event):
+        if self.host_transaction:
+            self.tell(_('Wait for host setup to finish.'))
+            return True
         if self.indicator:
             window.hide()
         else:
@@ -1176,7 +1191,10 @@ class App(Gtk.Application):
 
     # ---------- live state ----------
     def render(self, online, state):
+        changed = self.online != online
         self.online = online; self.state = state
+        if changed and self.host_page.visible() and not self.host_page.busy:
+            self.host_page.refresh()
         guests = state.get('guests', [])
         owner = any(g.get('owner') and g.get('connected') for g in guests)
         text = (_('Online  ·  {} session(s)').format(len(guests)) if guests else _('Online  ·  waiting for a client')) if online else _('Service stopped or unreachable')
