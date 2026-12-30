@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.4-1" date="2026-12-30">
+      <description><p>Restore saved screen access after restarts and display changes. Use supported client resolutions on KDE Plasma and check DMA-BUF use for each stream.</p></description>
+    </release>
     <release version="0.3.3-1" date="2026-12-30">
       <description><p>Start hosting and request screen access in one step. Review permissions from the dashboard or title bar and retry a denied request.</p></description>
     </release>

@@ -1,6 +1,6 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
-pkgver=0.3.3
+pkgver=0.3.4
 pkgrel=1
 pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
 arch=('x86_64')

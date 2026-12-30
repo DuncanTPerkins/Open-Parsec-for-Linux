@@ -11,7 +11,7 @@ Review permissions in the setup wizard or **Screens**. Select **Start and share*
 * Enable audio only if the guest should hear your selected audio mix. This uses the worker's separate audio path.
 * Text clipboard sync requires input, explicit desktop clipboard permission and an active connection from the host account's owner. Other guests cannot use it. It transfers new plain UTF-8 text selections up to 512 KiB. The companion ignores existing clipboard contents at connection time and selections marked with the KDE password-manager hint. **Sensitive text copied during a session can still be shared.** Leave sync off if you will copy secrets.
 
-The companion waits for a real frame from each monitor before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. A change to the negotiated dimensions ends the share. Start a new one after changing modes.
+The companion waits for a real frame from each monitor before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. On KDE Plasma, enable **Keyboard and mouse** to let the owner request a resolution that the shared monitor supports. Open Parsec restores the previous display mode on disconnect.
 
 Select **Set up sharing** on the dashboard or the warning in the title bar to review access. If the desktop denies access, check the message and try again.
 
@@ -19,17 +19,17 @@ Select **Set up sharing** on the dashboard or the warning in the title bar to re
 
 **Remember sharing permissions** asks the desktop to remember the monitors and selected permissions. If granted, the active session waits without a two-minute cutoff and stays available between connections. Only one guest can use it at a time. The sharing indicator stays active even while waiting. PipeWire capture and conversion can keep using resources during that time.
 
-**Stop sharing** ends the current capture. A saved permission can be used again when hosting starts. **Forget access** ends the share and deletes Open Parsec's saved permission. Starting a successful temporary share also replaces any previously saved permission. Use the desktop's own permission controls to clear any separate system record.
+**Stop sharing** ends the current capture. Select **Resume sharing** to use saved access again. Hosting also restores saved access at startup. **Forget access** ends the share and deletes Open Parsec's saved permission. Starting a successful temporary share also replaces any previously saved permission. Use the desktop's own permission controls to clear any separate system record.
 
 A saved Parsec sign-in and the portal permission are separate. When restoring, the app consumes its saved token once and asks the desktop to authorize the same options. Open Parsec restores the chosen order only when it can match the saved monitor identities. A missing or ambiguous selection requires local confirmation. The desktop can ask you to choose again, deny the request or omit the replacement token. A failed or cancelled restore does not trigger repeated prompts. Without a replacement token, a successful share lasts for one connection.
 
-Stopping the session from the desktop's sharing indicator revokes the active grant and removes its saved token. Losing the portal connection or a required input device ends the share as well. Portal capture never falls back to direct display capture, virtual input devices or a desktop clipboard helper.
+Stopping the session from the desktop's sharing indicator revokes the active grant and removes its saved token. If a display change interrupts capture, Open Parsec tries to restore saved access. A denied request requires manual approval. Portal capture never falls back to direct display capture, virtual input devices or a desktop clipboard helper.
 
 ## Requirements and local boundaries
 
 Monitor sharing needs ScreenCast with monitor support, PipeWire, PyGObject and the GStreamer 1.0 Gst, GstApp and GstVideo bindings. The pipeline uses `pipewiresrc`, `videorate`, `videoconvert`, `videoscale`, `capsfilter` and `appsink`. ScreenCast version 4 supports requesting persistence. Optional remote control needs RemoteDesktop version 2 and libei 1.1 or later. Clipboard sync also needs Clipboard version 1. Backend policy and implementation determine which permissions can actually be granted.
 
-The UI process in Standard, or the user companion in Enhanced, holds the portal descriptors. The worker receives packed video over a separate local Unix socket for each stream and sends authorized input events over another. Each connection checks Linux peer credentials.
+The UI process in Standard, or the user companion in Enhanced, holds the portal descriptors. The worker receives DMA-BUF descriptors or packed video over local Unix sockets for each stream and sends authorized input events over another. Each connection checks Linux peer credentials.
 
 * Standard uses `$XDG_RUNTIME_DIR/app/io.github.DuncanTPerkins.OpenParsec/host`. The worker verifies its parent PID and UID. The parent checks the worker PID and UID.
 * Enhanced uses `/run/user/<uid>`. The worker checks its account UID. The companion compares the connecting process with the PID of the root-bound control listener and checks the worker UID.

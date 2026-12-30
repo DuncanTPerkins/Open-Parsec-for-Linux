@@ -17,13 +17,13 @@ Choosing an encoder explicitly keeps that choice. A client that only accepts H.2
 
 The companion preserves the source size where possible, aligns to even pixel pairs and scales larger sources down proportionally. It never enlarges a smaller picture to meet a preset. The transport accepts at least 64 pixels per side, at most 8192 per side and at most 7680 × 4320 pixels in total. Actual codec, GPU and client limits can be lower. For a monitor wider than 3840 pixels on a machine that needs CPU encoding, choose **Software** before starting the share. An automatic fallback cannot change the dimensions already announced to the guest.
 
-A size change ends the share. Choose the new size in the desktop settings and start sharing again. Direct capture keeps its own display discovery, capture and encoder-selection path.
+On KDE Plasma, the owner can request a supported monitor resolution when keyboard and mouse access is enabled. The encoder follows the new screen size. Disconnecting restores the previous display mode. If a display change interrupts capture, the app tries to restore saved access.
 
 ## DMA-BUF
 
 Standard and Enhanced portal hosting try DMA-BUF on each monitor. PipeWire must supply a single-plane SDR image in XR24, AR24, XB24 or AB24 with a supported DRM modifier. Vulkan samples the buffer and writes NV12 directly into surfaces registered with NVENC or VA-API. This removes full-frame CPU copies and uploads. The GPU still converts RGB to NV12.
 
-Check the host log for `portal DMA-BUF`. Run `open-parsec-probe portal-formats` to list the formats that local Vulkan render devices support. A compatible encoder and compositor are also required.
+During a stream, check **DMA-BUF active** or **DMA-BUF off · System memory** on the dashboard. Run `open-parsec-probe portal-formats` to list the formats that local Vulkan render devices support. A compatible encoder and compositor are also required.
 
 Software encoding, scaling and unsupported imports use packed NV12 from the same selected monitor. No additional desktop permissions are required.
 
@@ -34,10 +34,12 @@ The worker reserves one share with the byte `S` over the per-user Unix socket. T
 | Bytes | Meaning |
 | --- | --- |
 | 0–3 | `OPV2` identifies the version and pixel format |
-| 4 | Input bit 0, audio bit 1 and clipboard bit 2. Clipboard also requires an input grant. |
+| 4 | Input bit 0, audio bit 1, clipboard bit 2, second monitor bit 3 and mode control bit 4. |
 | 5–7 | Reserved, all zero |
 | 8–15 | Unsigned 32-bit width and height |
 | 16–23 | Unsigned 32-bit FPS numerator and denominator. `0/1` means unknown. |
+
+For a monitor with mode control, the worker can send `M` followed by a little-endian 32-bit value with width in the high 16 bits and height in the low 16 bits. The reply contains a new header with the actual dimensions.
 
 When the monitor supports DMA-BUF, the header includes a Unix seqpacket socket via `SCM_RIGHTS`. The worker requests the first picture with `D` and later pictures with `d` on the control socket. The reply on the separate socket contains `D`, a `<4sQII` layout (fourcc, modifier, offset and pitch) and one buffer descriptor. The worker waits for the producer fence before reading the image. It completes the conversion before requesting another picture. The companion holds the GStreamer sample until that request. A repeat uses `=`. A `C` reply requests a switch to packed NV12.
 
