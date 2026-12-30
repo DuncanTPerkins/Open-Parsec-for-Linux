@@ -12,6 +12,7 @@ import threading
 # libei.so.1 public ABI. Require region mapping support (libei >= 1.1).
 REL, ABS, KEY, SCROLL, BUTTON = 1, 2, 4, 16, 32
 CAPS = (REL, ABS, KEY, SCROLL, BUTTON)
+SECOND_ABS = -1  # local device slot, never sent to libei
 DISCONNECTED, SEAT_ADDED, SEAT_REMOVED = 2, 3, 4
 REMOVED, PAUSED, RESUMED = 6, 7, 8
 EVENT = struct.Struct('<HHi')
@@ -99,6 +100,7 @@ def available():
 def _region(api, device, stream):
     """Never infer which screen to control from the first device."""
     mapping = stream.get('mapping_id')
+    match = None
     for index in range(64):
         region = api.ei_device_get_region(device, index)
         if not region:
@@ -108,19 +110,23 @@ def _region(api, device, stream):
         if not rect[2] or not rect[3]:
             continue
         if mapping:
-            if api.ei_region_get_mapping_id(region) == mapping.encode('utf-8'):
-                return rect
-        elif tuple(stream.get('position', ())) == rect[:2] and tuple(stream.get('size', ())) == rect[2:]:
-            return rect
-    return None
+            if api.ei_region_get_mapping_id(region) != mapping.encode('utf-8'):
+                continue
+        elif tuple(stream.get('position', ())) != rect[:2] or tuple(stream.get('size', ())) != rect[2:]:
+            continue
+        if match is not None:
+            raise RuntimeError('Ambiguous desktop input region. Share the screens again.')
+        match = rect
+    return match
 
 
 class Sender:
     """Thread-confined libei sender. Keep explicit device refs across events."""
     def __init__(self, api, fd, stream):
-        self.api, self.stream = api, stream
+        self.api = api
+        self.streams = stream if isinstance(stream, tuple) else (stream,)
         self.devices, self.held = {}, set()
-        self.rect = None
+        self.rect = self.rect2 = None
         self.active = False
         self.sequence = 0
         self.revoked = set()
@@ -156,15 +162,29 @@ class Sender:
                 elif kind == RESUMED:
                     device = api.ei_event_get_device(event)
                     for cap in CAPS:
-                        if cap in self.devices or not api.ei_device_has_capability(device, cap):
+                        if not api.ei_device_has_capability(device, cap):
                             continue
                         if cap == ABS:
-                            self.rect = _region(api, device, self.stream)
-                            if self.rect is None:
-                                continue
-                        self.devices[cap] = api.ei_device_ref(device)
+                            self._bind_regions(device)
+                        elif cap not in self.devices:
+                            self.devices[cap] = api.ei_device_ref(device)
             finally:
                 api.ei_event_unref(event)
+
+    def _bind_regions(self, device):
+        # Mutter can expose separate devices, KWin can expose regions on one.
+        for key, stream in zip((ABS, SECOND_ABS), self.streams):
+            rect = _region(self.api, device, stream)
+            if rect is None:
+                continue
+            if key in self.devices or (key == SECOND_ABS and self.devices.get(ABS) == device
+                                       and rect == self.rect):
+                raise RuntimeError('Ambiguous monitor mapping for remote input.')
+            self.devices[key] = self.api.ei_device_ref(device)
+            if key == ABS:
+                self.rect = rect
+            else:
+                self.rect2 = rect
 
     def begin(self):
         for device in set(self.devices.values()):
@@ -183,7 +203,7 @@ class Sender:
         else:
             self.held.remove(key)
 
-    def emit(self, events):
+    def emit(self, events, secondary=False):
         touched, axes = set(), {}
         api, dev = self.api, self.devices
         for kind, code, value in events:
@@ -197,12 +217,13 @@ class Sender:
                 axes[kind, code] = value
             elif kind == 0 and code == 0:  # SYN_REPORT
                 if (3, 0) in axes or (3, 1) in axes:
-                    x, y, w, h = self.rect
+                    target = SECOND_ABS if secondary else ABS
+                    x, y, w, h = self.rect2 if secondary else self.rect
                     a, b = axes.get((3, 0), -1), axes.get((3, 1), -1)
                     if not (0 <= a <= 65535 and 0 <= b <= 65535):
                         raise ValueError('Invalid absolute position')
-                    api.ei_device_pointer_motion_absolute(dev[ABS], x + a * (w - 1) / 65535, y + b * (h - 1) / 65535)
-                    touched.add(dev[ABS])
+                    api.ei_device_pointer_motion_absolute(dev[target], x + a * (w - 1) / 65535, y + b * (h - 1) / 65535)
+                    touched.add(dev[target])
                 if (2, 0) in axes or (2, 1) in axes:
                     api.ei_device_pointer_motion(dev[REL], axes.get((2, 0), 0), axes.get((2, 1), 0))
                     touched.add(dev[REL])
@@ -264,15 +285,21 @@ def listener(name):
 
 
 def _events(buffer):
+    for _, events in _packets(buffer, False):
+        yield events
+
+
+def _packets(buffer, dual):
     """Decode the count-prefixed event packets from lowlat-inject."""
     while buffer:
-        count = buffer[0]
+        secondary = bool(buffer[0] & 128)
+        count = buffer[0] & 127 if dual else buffer[0]
         if not 1 <= count <= 64:
             raise ValueError('Invalid portal event count')
         end = 1 + count * EVENT.size
         if len(buffer) < end:
             return
-        yield EVENT.iter_unpack(bytes(buffer[1:end]))
+        yield secondary, EVENT.iter_unpack(bytes(buffer[1:end]))
         del buffer[:end]
 
 
@@ -303,6 +330,7 @@ class Grant:
         buffer = bytearray()
         try:
             sender = Sender(api, fd, stream)
+            dual = isinstance(stream, tuple) and len(stream) == 2
             while not self.stop.is_set():
                 endpoint = client or server
                 sources = [sender.fd] + ([endpoint] if endpoint else [])
@@ -311,7 +339,7 @@ class Grant:
                     sender.dispatch()
                 if self.stop.is_set():
                     break
-                if not server and len(sender.devices) == len(CAPS):
+                if not server and len(sender.devices) == len(CAPS) + int(dual):
                     server, path = listener('open-parsec-input.sock')
                     self.state = 'ready'
                     self.ready.set()
@@ -330,10 +358,10 @@ class Grant:
                         self.state = 'ready'
                         continue
                     buffer.extend(data)
-                    for events in _events(buffer):
+                    for secondary, events in _packets(buffer, dual):
                         if self.stop.is_set():
                             break
-                        sender.emit(events)
+                        sender.emit(events, secondary)
                 elif not client and server in ready:
                     peer, _ = server.accept()
                     if not service_peer(peer) or self.stop.is_set():
@@ -342,7 +370,7 @@ class Grant:
                     client = peer
                     client.settimeout(.25)
                     sender.begin()
-                    client.sendall(b'OEI1')
+                    client.sendall(b'OEI2' if dual else b'OEI1')
                     self.state = 'active'
                     if not self.repeat:
                         server.close()

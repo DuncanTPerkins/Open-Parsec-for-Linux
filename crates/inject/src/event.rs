@@ -119,6 +119,9 @@ pub enum Device {
 /// for more than one device, and a release produces more than fits in any
 /// buffer worth carrying per guest.
 pub trait Sink {
+    /// Portal absolute coordinates belong to the selected stream's EIS region.
+    fn set_secondary(&mut self, _secondary: bool) {}
+
     fn emit(&mut self, device: Device, events: &[Event]);
 
     /// Take a pad away.
@@ -279,6 +282,11 @@ impl Injector {
     /// The last absolute position injected, in the picture's own pixels.
     pub fn commanded(&self) -> Option<(i32, i32)> {
         self.commanded
+    }
+
+    pub fn reset_motion_origin(&mut self) {
+        // Hidden-pointer deltas cannot span two different monitor origins.
+        self.last_abs = None;
     }
 
     /// The extents absolute coordinates arrive in.

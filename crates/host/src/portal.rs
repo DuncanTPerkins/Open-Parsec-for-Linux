@@ -21,6 +21,7 @@ const MAX_PIXELS: u32 = 7680 * 4320;
 const INPUT: u8 = 1;
 const AUDIO: u8 = 2;
 const CLIPBOARD: u8 = 4;
+const SECOND: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Video {
@@ -35,7 +36,7 @@ impl Video {
     fn parse(header: &[u8; HEADER_BYTES]) -> io::Result<(Self, u8)> {
         let flags = header[4];
         if &header[..4] != b"OPV2"
-            || flags & !(INPUT | AUDIO | CLIPBOARD) != 0
+            || flags & !(INPUT | AUDIO | CLIPBOARD | SECOND) != 0
             || (flags & CLIPBOARD != 0 && flags & INPUT == 0)
             || header[5..8] != [0; 3]
         {
@@ -121,6 +122,7 @@ impl Default for Slot {
 pub(crate) struct Grant {
     socket: UnixStream,
     pub(crate) input: bool,
+    pub(crate) second: bool,
     pub(crate) video: Video,
     requested_fps: AtomicU32,
     software: AtomicBool,
@@ -136,10 +138,11 @@ impl Slot {
         self.audio.load(Ordering::Acquire)
     }
 
-    pub(crate) fn reserve(&self) -> io::Result<Arc<Grant>> {
-        self.attach(lowlat_common::devices::owner_socket(
-            "open-parsec-portal.sock",
-        )?)
+    pub(crate) fn reserve(&self, secondary: bool) -> io::Result<Arc<Grant>> {
+        self.attach_for(
+            lowlat_common::devices::owner_socket("open-parsec-portal.sock")?,
+            secondary,
+        )
     }
 
     pub(crate) fn current(&self) -> Option<Arc<Grant>> {
@@ -150,7 +153,12 @@ impl Slot {
             .filter(|grant| !grant.revoked.load(Ordering::Acquire))
     }
 
-    pub(crate) fn attach(&self, mut socket: UnixStream) -> io::Result<Arc<Grant>> {
+    #[cfg(test)]
+    pub(crate) fn attach(&self, socket: UnixStream) -> io::Result<Arc<Grant>> {
+        self.attach_for(socket, false)
+    }
+
+    fn attach_for(&self, mut socket: UnixStream, secondary: bool) -> io::Result<Arc<Grant>> {
         let mut slot = self
             .grant
             .lock()
@@ -160,15 +168,20 @@ impl Slot {
         }
         socket.set_read_timeout(Some(Duration::from_millis(500)))?;
         socket.set_write_timeout(Some(Duration::from_millis(500)))?;
-        socket.write_all(b"S")?;
+        socket.write_all(if secondary { b"2" } else { b"S" })?;
         let mut header = [0; HEADER_BYTES];
         socket.read_exact(&mut header)?;
         let (video, flags) = Video::parse(&header)?;
+        // Only the primary endpoint grants desktop capabilities.
+        if secondary && flags != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.audio.store(false, Ordering::Release);
         let grant = Arc::new(Grant {
             socket,
             video,
             input: flags & INPUT != 0,
+            second: flags & SECOND != 0,
             share_audio: flags & AUDIO != 0,
             requested_fps: AtomicU32::new(0),
             software: AtomicBool::new(false),
@@ -366,6 +379,30 @@ mod tests {
             let mut data = header(0, 800, 600, 60, 1);
             data[byte] = 0xff;
             assert!(Video::parse(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn second_grant_is_video_only_and_has_its_own_geometry() {
+        let (main, mut first) = UnixStream::pair().unwrap();
+        first
+            .write_all(&header(INPUT | SECOND, 3840, 2160, 120, 1))
+            .unwrap();
+        let first_grant = Slot::default().attach(main).unwrap();
+        assert!(first_grant.second && first_grant.input);
+        for flags in [0, INPUT, AUDIO, SECOND] {
+            let (host, mut agent) = UnixStream::pair().unwrap();
+            agent.write_all(&header(flags, 1080, 1920, 60, 1)).unwrap();
+            let result = Slot::default().attach_for(host, true);
+            let mut command = [0];
+            agent.read_exact(&mut command).unwrap();
+            assert_eq!(command, *b"2");
+            assert_eq!(result.is_ok(), flags == 0);
+            if let Ok(second) = result {
+                assert_eq!(second.video.width, 1080);
+                assert_eq!(second.video.height, 1920);
+                assert!(!second.input && !second.second);
+            }
         }
     }
 

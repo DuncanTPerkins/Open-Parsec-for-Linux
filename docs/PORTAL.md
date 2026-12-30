@@ -1,25 +1,27 @@
-# Share a monitor through the desktop portal
+# Share monitors through the desktop portal
 
 **Standard** runs the host under your desktop account inside the Flatpak. **Enhanced** can use the same portal flow through the native companion. Enable portal capture in **Screens** and apply the change before sharing in Enhanced. Both require a signed-in graphical session. For login-screen access, see the authority required by [Enhanced direct capture](PRIVILEGES.md).
 
 ## Choose what to share
 
-Start hosting, open **Screens**, choose the optional permissions, then start a share. Select one monitor in the desktop picker. The desktop may ask separately about input or clipboard access. A guest must still pass the host's connection policy.
+Start hosting, then review access in the first-run wizard or **Screens**. Choose **Choose screens**. GNOME and KDE Plasma control the system dialog and the available sources. Open Parsec requests separate monitor streams. If the desktop returns several, choose the main screen and optionally a second screen, then select **Start sharing** within two minutes. Only those monitors feed the encoders. The owner can stream both screens with a compatible client. Guests receive only the main screen. The desktop may ask separately about input or clipboard access. A guest must still pass the host's connection policy.
 
-* Sharing starts view-only. A temporary grant waits up to two minutes for one reservation. Disconnecting ends that share.
-* Keyboard and pointer control requires the RemoteDesktop portal, both device permissions and a matching EIS device for the selected monitor. Input can reach other applications on your desktop. Gamepads and secure attention requests are disabled.
+* For view-only sharing, clear **Allow keyboard and mouse**. The wizard preselects remote input and remembered access where available. Review those choices before requesting access. A temporary grant waits up to two minutes for one reservation. Disconnecting ends that share.
+* Keyboard and pointer control requires the RemoteDesktop portal, both device permissions and a matching EIS region for every selected monitor. The app matches the portal mapping ID, or exact logical position and size if the portal has no mapping ID. The pointer uses the selected stream’s own image dimensions and the desktop’s logical coordinates. If a region is missing or ambiguous, try a new share or choose view-only. Input can reach other applications on your desktop. Gamepads and secure attention requests are disabled.
 * Enable audio only if the guest should hear your selected audio mix. This uses the worker's separate audio path.
 * Text clipboard sync requires input, explicit desktop clipboard permission and an active connection from the host account's owner. Other guests cannot use it. It transfers new plain UTF-8 text selections up to 512 KiB. The companion ignores existing clipboard contents at connection time and selections marked with the KDE password-manager hint. **Sensitive text copied during a session can still be shared.** Leave sync off if you will copy secrets.
 
-The companion waits for a real frame before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. A change to the negotiated dimensions ends the share. Start a new one after changing modes.
+The companion waits for a real frame from each monitor before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. A change to the negotiated dimensions ends the share. Start a new one after changing modes.
+
+Select **!** in the title bar to check missing permissions and connection prerequisites. A saved permission alone does not establish that a share is active. If a selected monitor or input device disappears, open **Screens** and authorize another share.
 
 ## Remember or revoke access
 
-**Remember this screen** asks the desktop to remember the monitor and selected permissions. If granted, the active session waits without a two-minute cutoff and stays available between connections. Only one guest can use it at a time. The sharing indicator stays active even while waiting. PipeWire capture and conversion can keep using resources during that time.
+**Remember sharing permissions** asks the desktop to remember the monitors and selected permissions. If granted, the active session waits without a two-minute cutoff and stays available between connections. Only one guest can use it at a time. The sharing indicator stays active even while waiting. PipeWire capture and conversion can keep using resources during that time.
 
 **Stop sharing** ends the current capture. A saved permission can be used again when hosting starts. **Stop and forget** ends the share and deletes Open Parsec's saved permission. Starting a successful temporary share also replaces any previously saved permission. Use the desktop's own permission controls to clear any separate system record.
 
-A saved Parsec sign-in and the portal permission are separate. When restoring, the app consumes its saved token once and asks the desktop to authorize the same options. The desktop can ask you to choose again, deny the request or omit the replacement token. A failed or cancelled restore does not trigger repeated prompts. Without a replacement token, a successful share lasts for one connection.
+A saved Parsec sign-in and the portal permission are separate. When restoring, the app consumes its saved token once and asks the desktop to authorize the same options. Open Parsec restores the chosen order only when it can match the saved monitor identities. A missing or ambiguous selection requires local confirmation. The desktop can ask you to choose again, deny the request or omit the replacement token. A failed or cancelled restore does not trigger repeated prompts. Without a replacement token, a successful share lasts for one connection.
 
 Stopping the session from the desktop's sharing indicator revokes the active grant and removes its saved token. Losing the portal connection or a required input device ends the share as well. Portal capture never falls back to direct display capture, virtual input devices or a desktop clipboard helper.
 
@@ -27,7 +29,7 @@ Stopping the session from the desktop's sharing indicator revokes the active gra
 
 Monitor sharing needs ScreenCast with monitor support, PipeWire, PyGObject and the GStreamer 1.0 Gst, GstApp and GstVideo bindings. The pipeline uses `pipewiresrc`, `videorate`, `videoconvert`, `videoscale`, `capsfilter` and `appsink`. ScreenCast version 4 supports requesting persistence. Optional remote control needs RemoteDesktop version 2 and libei 1.1 or later. Clipboard sync also needs Clipboard version 1. Backend policy and implementation determine which permissions can actually be granted.
 
-The UI process in Standard, or the user companion in Enhanced, holds the portal descriptors. The worker receives packed video over a local Unix socket and sends authorized input events over another. Each connection checks Linux peer credentials.
+The UI process in Standard, or the user companion in Enhanced, holds the portal descriptors. The worker receives packed video over a separate local Unix socket for each stream and sends authorized input events over another. Each connection checks Linux peer credentials.
 
 * Standard uses `$XDG_RUNTIME_DIR/app/io.github.DuncanTPerkins.OpenParsec/host`. The worker verifies its parent PID and UID. The parent checks the worker PID and UID.
 * Enhanced uses `/run/user/<uid>`. The worker checks its account UID. The companion compares the connecting process with the PID of the root-bound control listener and checks the worker UID.

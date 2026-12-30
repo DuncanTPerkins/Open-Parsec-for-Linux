@@ -24,21 +24,25 @@
 use lowlat::admission::Admission;
 use lowlat::display::{Display, Selectable};
 
-/// A portal grant names a single selected monitor. Its physical connector
-/// and the rest of the desktop stay private to the compositor.
+/// The client cannot switch portal sources. The optional second monitor
+/// is advertised separately in the owner's stream configuration.
 fn selectable_outputs(seam: &Admission) -> Vec<Selectable> {
     if lowlat_common::devices::portal() {
         let Some((width, height, refresh_hz)) = seam.portal_video() else {
             return Vec::new();
         };
-        vec![Selectable {
+        let mut selected = vec![Selectable {
             id: "portal:monitor".into(),
             connector: "Shared monitor".into(),
             width,
             height,
             refresh_hz,
             place: None,
-        }]
+        }];
+        // Admission creates a second portal seat only for the sole owner
+        // connection. Do not enumerate the compositor's other outputs.
+        selected.extend(seam.secondary().cloned());
+        selected
     } else {
         Display::outputs()
     }
@@ -308,6 +312,7 @@ pub(crate) fn on_message(
                 &described,
                 settings.accept_microphone,
                 seam.secondary().filter(|_| owner),
+                seam.secondary_video(),
             );
             answered(seam, guest, id::CONFIG, &body);
             true
@@ -598,14 +603,19 @@ pub(crate) fn announce_capture(seam: &mut Admission, settings: &Settings, last: 
         settings,
         seam.video(),
     );
-    let config = config_for(&described, settings.accept_microphone, seam.secondary());
+    let config = config_for(
+        &described,
+        settings.accept_microphone,
+        seam.secondary(),
+        seam.secondary_video(),
+    );
     let outputs = outputs(&selectable_outputs(seam), settings.fake_output);
     for guest in seam.guests() {
         let single;
         let reply = if guest.owner {
             &config
         } else {
-            single = config_for(&described, settings.accept_microphone, None);
+            single = config_for(&described, settings.accept_microphone, None, None);
             &single
         };
         seam.send_user_data(guest.number, id::CONFIG, reply.as_bytes());
@@ -764,12 +774,13 @@ const STREAMS: usize = 1;
 /// The video configuration, as this host would describe itself.
 #[cfg(test)]
 fn config(video: &Video, accept_microphone: bool) -> String {
-    config_for(video, accept_microphone, None)
+    config_for(video, accept_microphone, None, None)
 }
 fn config_for(
     video: &Video,
     accept_microphone: bool,
     second: Option<&lowlat::display::Selectable>,
+    limits: Option<lowlat::stream::LiveVideo>,
 ) -> String {
     let mut streams: Vec<serde_json::Value> = (0..STREAMS)
         .map(|_| {
@@ -788,11 +799,18 @@ fn config_for(
         .collect();
     if let Some(output) = second.filter(|o| o.id != video.output) {
         let mut other = streams[0].clone();
-        other["encoderFPS"] = serde_json::json!(if video.fps == 0 {
-            60
-        } else {
-            video.fps.min(60)
+        let rate = limits.map_or(0, |live| live.fps);
+        other["encoderFPS"] = serde_json::json!(match (rate, output.refresh_hz) {
+            (0, 0) => 60,
+            (0, hz) => hz,
+            (fps, 0) => fps,
+            (fps, hz) => fps.min(hz),
         });
+        if let Some(live) = limits {
+            other["encoderMaxBitrate"] = serde_json::json!(live.bitrate_mbps.round() as u32);
+            other["fullFPS"] = serde_json::json!(live.full_fps);
+        }
+        other["rotated"] = serde_json::json!(false);
         other["output"] = serde_json::json!(output.id);
         other["resolutionX"] = serde_json::json!(output.width);
         other["resolutionY"] = serde_json::json!(output.height);
@@ -1217,13 +1235,25 @@ mod tests {
     fn dual_config_describes_distinct_outputs() {
         let mut second = listed().remove(0);
         let parse = |o: &Selectable| {
-            serde_json::from_str::<serde_json::Value>(&config_for(&video(), false, Some(o)))
-                .unwrap()
+            serde_json::from_str::<serde_json::Value>(&config_for(
+                &video(),
+                false,
+                Some(o),
+                Some(lowlat::stream::LiveVideo {
+                    fps: 120,
+                    bitrate_mbps: 45.0,
+                    ..Default::default()
+                }),
+            ))
+            .unwrap()
         };
         assert_eq!(parse(&second)["video"].as_array().unwrap().len(), 1);
         second.id = "card1:HDMI-A-1".into();
         second.width = 1920;
+        second.refresh_hz = 144;
         let result = parse(&second);
+        assert_eq!(result["video"][1]["encoderFPS"], 120);
+        assert_eq!(result["video"][1]["encoderMaxBitrate"], 45);
         assert_eq!(result["video"][1]["output"], second.id);
         assert_eq!(result["video"][1]["resolutionX"], 1920);
         assert_eq!(result["video"][0]["resolutionX"], 2560);

@@ -15,11 +15,11 @@ AppPage {
         Caption { text: t("Choose how Open Parsec can access your desktop. You can switch later from Host."); muted: true }
         Divider {}
         Caption { heading: true; text: t("Standard") }
-        Caption { text: t("Share a screen from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.") }
+        Caption { text: t("Share up to two monitors from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.") }
         ActionButton { objectName: "chooseStandard"; primary: true; text: t("Set up Standard"); onClicked: panel.chooseHosting("standard") }
         Divider {}
         Caption { heading: true; text: t("Enhanced") }
-        Caption { text: t("Host at boot, stream two monitors and change display modes. Requires a native package and administrator approval.") }
+        Caption { text: t("Host at boot, use direct capture and change display modes. Requires a native package and administrator approval.") }
         ActionButton { objectName: "chooseEnhanced"; text: t("Set up Enhanced"); onClicked: panel.chooseHosting("enhanced") }
     }
     Surface {
@@ -81,22 +81,33 @@ AppPage {
     }
     Surface {
         visible: hostView.wizard
-        Caption { text: t(s.step === "login" ? "Sign in to Parsec" : live.online ? "Host connected" : "Start hosting"); heading: true }
+        Caption { text: t(s.step === "login" ? "Sign in to Parsec" : live.online && config.portal_capture ? "Sharing permissions" : live.online ? "Host connected" : "Start hosting"); heading: true }
         Caption {
             text: t(s.step === "login" ? "The sign-in window sends your details directly to Parsec." :
-                  s.standard ? "Start hosting, then choose a screen in the desktop sharing dialog." :
+                  config.portal_capture ? "Screen sharing requires a signed-in desktop. Approve the desktop dialog here before connecting remotely." :
                   live.online ? "The local service is responding. Review the checks below before connecting from another computer." :
                   "Start the session helper and the streaming service. You can stop them from the header.")
             muted: true
         }
+        Toggle {
+            visible: !s.standard && s.step === "start" && s.features.includes("portal-capture")
+            objectName: "wizardPortal"
+            text: t("Use the desktop sharing dialog")
+            checked: Boolean(config.portal_capture)
+            onToggled: panel.change("portal_capture", checked)
+        }
+        PortalAccess {
+            wizard: true
+            visible: Boolean(s.step !== "login" && config.portal_capture && live.online && live.portal && !panel.dirty)
+        }
         RowLayout {
             ActionButton {
                 objectName: "wizardNext"; primary: true
-                text: t(s.step === "login" ? "Sign in" : !live.online ? "Start host" : s.standard ? "Choose screen" : "Open dashboard")
+                visible: Boolean(s.step === "login" || !live.online || panel.dirty || !config.portal_capture || s.sharing)
+                text: t(s.step === "login" ? "Sign in" : panel.dirty ? "Apply and start" : !live.online ? "Start host" : "Open dashboard")
                 onClicked: {
                     if (s.step === "login") panel.login(true)
-                    else if (!live.online) panel.service("start")
-                    else if (s.standard) win.navigate("screens")
+                    else if (!live.online || panel.dirty) panel.startSetup()
                     else panel.finishSetup()
                 }
             }

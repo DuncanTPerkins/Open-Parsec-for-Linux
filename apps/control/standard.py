@@ -106,6 +106,8 @@ class Host:
     def health(self):
         return dict(kind='standard', version=host_setup.VERSION, files=Path(DAEMON).is_file(),
                     running=self.active(), saved=self.saved, signed_in=bool(self.token),
+                    audio=Path(os.environ.get('PULSE_SERVER', '').removeprefix('unix:') or
+                               str(Path(os.environ.get('XDG_RUNTIME_DIR', '')) / 'pulse/native')).is_socket(),
                     portal='portal-capture' in portal.capabilities(), sharing=portal.status()['active'])
 
     def _read(self, stream):
@@ -175,7 +177,7 @@ class Host:
                         audio='PulseAudio')
             features = [f for f in backends.features(info) if f not in ('hdr-tonemap', 'display-modes')]
             return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
-                        features=features + ['portal-video'], backends=info)
+                        features=features + ['portal-video', 'portal-multi'], backends=info)
         if action == 'setup':
             self.restore()
             return self.config, True, displays.PLASMA
@@ -240,13 +242,15 @@ class Host:
                 self.config = control.save(self.directory, old)
                 raise
             return
+        if action == 'portal-select' and len(args) == 2 and self.active():
+            return portal.choose(*args)
         if action == 'portal-stop':
             return portal.stop()
         if action == 'portal-forget':
             return portal.forget()
         if action in ('portal-start', 'portal-resume') and self.active():
             method = portal.start if action == 'portal-start' else portal.resume
-            return method(*args, fps=self.config['fps'], encoder=self.config['encoder'])
+            return method(*args, fps=self.config['fps'], encoder=self.config['encoder'], fps2=self.config['fps2'])
         raise ValueError('Unavailable in Standard hosting.')
 def autostart(enable):
     """Request a desktop-managed login entry for this Flatpak only."""

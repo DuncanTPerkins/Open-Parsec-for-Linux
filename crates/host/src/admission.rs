@@ -440,6 +440,7 @@ const TOMBSTONES: usize = 16;
 struct Attempt {
     peer: Peer,
     portal: Option<Arc<crate::portal::Grant>>,
+    portal_second: Option<Arc<crate::portal::Grant>>,
     /// The peer has signalled it is ready. Recorded rather than acted on: the
     /// engine checks whatever candidates arrive whenever they arrive.
     peer_ready: bool,
@@ -868,6 +869,36 @@ impl core::fmt::Debug for Attempt {
 }
 
 impl Admission {
+    fn configure_second(cfg: &mut crate::stream::Config) {
+        cfg.codec = if second_hevc() {
+            crate::stream::Codec::H265
+        } else {
+            crate::stream::Codec::H264
+        };
+        cfg.ten_bit = false;
+        cfg.chroma_444 = false;
+        cfg.audio = None;
+        cfg.audio_on = false;
+        cfg.accept_microphone = false;
+        // Its own rate when LOWLAT_SECOND_FPS names one, otherwise the
+        // first screen's. Zero means the display's own refresh, and any
+        // figure is clamped to that refresh where the stream is paced.
+        cfg.fps = std::env::var("LOWLAT_SECOND_FPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(cfg.fps);
+        // Its own bitrate ceiling when LOWLAT_SECOND_BITRATE names one,
+        // in megabits, otherwise the first screen's.
+        if let Some(mbps) = std::env::var("LOWLAT_SECOND_BITRATE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 500.0)
+        {
+            cfg.configured_mbps = mbps;
+            cfg.min_mbps = cfg.min_mbps.min(mbps);
+        }
+    }
+
     fn secondary_stream(config: &Config) -> Option<(crate::display::Selectable, Stream)> {
         if crate::portal::enabled() {
             return None;
@@ -888,33 +919,7 @@ impl Admission {
                 return None;
             }
             cfg.output = Some(output.id.clone());
-            cfg.codec = if second_hevc() {
-                crate::stream::Codec::H265
-            } else {
-                crate::stream::Codec::H264
-            };
-            cfg.ten_bit = false;
-            cfg.chroma_444 = false;
-            cfg.audio = None;
-            cfg.audio_on = false;
-            cfg.accept_microphone = false;
-            // Its own rate when LOWLAT_SECOND_FPS names one, otherwise the
-            // first screen's. Zero means the display's own refresh, and any
-            // figure is clamped to that refresh where the stream is paced.
-            cfg.fps = std::env::var("LOWLAT_SECOND_FPS")
-                .ok()
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .unwrap_or(cfg.fps);
-            // Its own bitrate ceiling when LOWLAT_SECOND_BITRATE names one,
-            // in megabits, otherwise the first screen's.
-            if let Some(mbps) = std::env::var("LOWLAT_SECOND_BITRATE")
-                .ok()
-                .and_then(|v| v.trim().parse::<f64>().ok())
-                .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 500.0)
-            {
-                cfg.configured_mbps = mbps;
-                cfg.min_mbps = cfg.min_mbps.min(mbps);
-            }
+            Self::configure_second(&mut cfg);
             cfg.width = output.width;
             cfg.height = output.height;
             let stream = Stream::start(cfg);
@@ -997,6 +1002,7 @@ impl Admission {
             Attempt {
                 peer,
                 portal: None,
+                portal_second: None,
                 peer_ready: false,
                 pending: Vec::new(),
                 guest: None,
@@ -1070,17 +1076,43 @@ impl Admission {
         }
 
         if crate::portal::enabled() {
+            self.second = None;
+            let cfg = self
+                .config
+                .stream
+                .as_ref()
+                .ok_or(Error::PortalUnavailable)?;
             let grant = self
                 .stream
                 .as_ref()
                 .ok_or(Error::PortalUnavailable)?
-                .reserve_portal(
-                    self.config
-                        .stream
-                        .as_ref()
-                        .ok_or(Error::PortalUnavailable)?,
-                )
+                .reserve_portal(cfg, false)
                 .map_err(|_| Error::PortalUnavailable)?;
+            if grant.second {
+                // Reserve both pipes atomically for this attempt. Only the
+                // owner may negotiate a seat on the second stream.
+                let mut cfg = cfg.clone();
+                Self::configure_second(&mut cfg);
+                let second = Stream::start(cfg.clone());
+                let other = second
+                    .reserve_portal(&cfg, true)
+                    .map_err(|_| Error::PortalUnavailable)?;
+                let video = other.video;
+                if attempt.peer.owner {
+                    self.second = Some((
+                        crate::display::Selectable {
+                            id: "portal:second".into(),
+                            connector: "Shared monitor 2".into(),
+                            width: video.width,
+                            height: video.height,
+                            refresh_hz: video.refresh,
+                            place: None,
+                        },
+                        second,
+                    ));
+                }
+                attempt.portal_second = Some(other);
+            }
             grant.limit(&mut attempt.peer.permissions);
             attempt.portal = Some(grant);
         }
@@ -1570,14 +1602,24 @@ impl Admission {
     /// **The stream's answer, which is the session's.** A caller that read the
     /// layout for itself would be asking the session over a socket a service
     /// account cannot reach, and would answer flat for a display that is not.
+    pub fn secondary_video(&self) -> Option<crate::stream::LiveVideo> {
+        self.second.as_ref().map(|(_, stream)| stream.video())
+    }
+
     pub fn secondary_live(&self) -> Option<((u32, u32), u32, crate::stream::Codec)> {
         let (_, stream) = self.second.as_ref()?;
         Some((stream.picture()?, stream.video().fps, stream.colour()?.0))
     }
     pub fn secondary(&self) -> Option<&crate::display::Selectable> {
+        if crate::portal::enabled() && !self.attempts.values().any(|a| a.portal_second.is_some()) {
+            return None;
+        }
         self.second.as_ref().map(|(o, _)| o)
     }
     pub fn position_secondary(&self, layout: &[lowlat_capture::desktop::Output]) {
+        if crate::portal::enabled() {
+            return;
+        }
         if let Some((o, stream)) = &self.second {
             stream.set_place(lowlat_capture::desktop::place(layout, &o.connector));
         }
@@ -1873,7 +1915,13 @@ impl Secondary {
             w.into(),
             h.into(),
             r,
-            Some(self.seat.as_ref()?.place()?),
+            // Portal EIS applies the logical desktop offset and scaling
+            // once, after normalization to this stream's own image.
+            if crate::portal::enabled() {
+                None
+            } else {
+                Some(self.seat.as_ref()?.place()?)
+            },
         ))
     }
     fn follow(&mut self) {
@@ -2079,13 +2127,26 @@ fn drain_control<M: Media, S: lowlat_inject::event::Sink>(
                         continue;
                     };
                     input.injector.set_extents(extents);
+                    if !extra.pointing {
+                        input.injector.reset_motion_origin();
+                    }
+                    input.sink.set_secondary(true);
                     extra.pointing = true;
                 } else if message.opcode == control::op::MOUSE_MOTION {
                     if let Some(extents) = extra.primary {
                         input.injector.set_extents(extents);
+                    } else if extra.pointing {
+                        continue;
                     }
+                    if extra.pointing {
+                        input.injector.reset_motion_origin();
+                    }
+                    input.sink.set_secondary(false);
                     extra.pointing = false;
                 }
+            } else if message.opcode == control::op::MOUSE_MOTION_STREAM && crate::portal::enabled()
+            {
+                continue;
             }
             input.injector.on_control(&message, &mut input.sink);
         }
@@ -2434,6 +2495,11 @@ fn desktop_extents(width: u32, height: u32, rotation: Rotation, place: Option<Pl
         Rotation::Deg90 | Rotation::Deg270 => (height, width),
         _ => (width, height),
     };
+    if crate::portal::enabled() {
+        // EIS maps the normalized endpoints to the first and last logical
+        // pixel. The last encoded pixel has index width - 1, not width.
+        return Extents::alone(width.saturating_sub(1), height.saturating_sub(1));
+    }
     match place {
         Some(place) => Extents::placed(width, height, place),
         None => Extents::alone(width, height),

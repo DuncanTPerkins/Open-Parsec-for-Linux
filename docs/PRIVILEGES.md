@@ -1,6 +1,6 @@
 # Open Parsec service privileges
 
-Choose **[portal capture](PORTAL.md)** to share from a signed-in desktop. The local user selects a monitor and can ask the desktop to remember the permission. Choose **direct capture** for unattended access, including the login screen. Direct capture grants the host the ability to read active displays and inject system-wide input. Use it only on machines where that authority is appropriate.
+Choose **[portal capture](PORTAL.md)** to share from a signed-in desktop. The local user selects one or two monitors and can ask the desktop to remember the permission. Choose **direct capture** for unattended access, including the login screen. Direct capture grants the host the ability to read active displays and inject system-wide input. Use it only on machines where that authority is appropriate.
 
 ## Enhanced service startup and identity
 
@@ -17,8 +17,8 @@ The worker has the account's primary group. Direct mode also uses `render` and `
 
 `OPEN_PARSEC_PORTAL_CAPTURE=1` skips the broker and disables both direct DRM scanout and `/dev/uinput`. Missing consent, a failed portal request or revocation cannot switch the stream to direct capture. The companion measures the negotiated screen size and frame rate before the worker [selects an encoder](ENCODING.md). The Enhanced system service retains the same initial capability bounding set in both modes. Standard runs directly as a user process inside Flatpak without the system service.
 
-* A share is for one monitor and one guest at a time. The companion owns the PipeWire and EIS descriptors. In Enhanced, the worker connects to private sockets under `/run/user/<uid>` and checks the companion UID. The companion checks both the worker UID and the PID authenticated by the root-bound control listener. In Standard, the UI and child worker verify each other's UID and PID on private sockets in the app's runtime directory.
-* Screen sharing is view-only by default. Optional keyboard and pointer control requires an explicit request, the desktop's RemoteDesktop portal version 2 or later, both device permissions, and `libei.so.1` with region mapping support (libei 1.1 or newer). The sender requires keyboard, buttons, scrolling, relative motion and an absolute device matched to the chosen monitor by mapping ID or exact compositor geometry. Unsupported configurations can use a view-only share.
+* A share carries up to two selected monitors for one guest at a time. Only the host account owner is offered the second stream. The companion owns the PipeWire and EIS descriptors. In Enhanced, the worker connects to private sockets under `/run/user/<uid>` and checks the companion UID. The companion checks both the worker UID and the PID authenticated by the root-bound control listener. In Standard, the UI and child worker verify each other's UID and PID on private sockets in the app's runtime directory.
+* Clear **Allow keyboard and mouse** for view-only sharing. Optional keyboard and pointer control requires an explicit request, the desktop's RemoteDesktop portal version 2 or later, both device permissions, and `libei.so.1` with region mapping support (libei 1.1 or newer). The sender requires keyboard, buttons, scrolling, relative motion and an absolute region matched to each chosen monitor by mapping ID or exact compositor geometry. Unsupported configurations can use a view-only share.
 * Only the admitted guest's permitted keyboard and pointer events travel to the companion. Gamepads and secure attention requests are disabled. Losing a required EIS device ends the grant. The sender releases held inputs on normal disconnect. Only a permission explicitly remembered by the user and granted by the desktop stays open between connections.
 
 ## Direct mode

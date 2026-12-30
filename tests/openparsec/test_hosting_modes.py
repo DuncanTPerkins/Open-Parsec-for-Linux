@@ -75,10 +75,10 @@ class StandardTests(unittest.TestCase):
             self.assertIsNone(self.host.process)
 
     def test_grant_uses_actual_encoder_and_fps(self):
-        self.host.config = standard.settings(dict(encoder='software', fps=90))
+        self.host.config = standard.settings(dict(encoder='software', fps=90, fps2=75))
         with patch.object(self.host, 'active', return_value=True), patch.object(standard.portal, 'start') as start:
             self.host.request('portal-start', True, False, True, True)
-            start.assert_called_once_with(True, False, True, True, encoder='software', fps=90)
+            start.assert_called_once_with(True, False, True, True, encoder='software', fps=90, fps2=75)
 
 
 class EnhancedTests(unittest.TestCase):

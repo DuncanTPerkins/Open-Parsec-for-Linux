@@ -34,7 +34,7 @@ from tray import Tray
 if bridge.USE_AGENT:
     def host(action, *args):
         return bridge.call(action, *args, timeout=610 if action in (
-            'apply', 'service', 'setup-login', 'login', 'logout', 'hardware', 'portal-start', 'portal-resume') else 20)
+            'apply', 'service', 'setup-login', 'login', 'logout', 'hardware', 'portal-start', 'portal-resume', 'portal-select') else 20)
 else:
     from companion import request as host
 
@@ -123,11 +123,13 @@ class Panel(QObject):
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         mode = i18n.saved('hosting_mode') if SANDBOX else 'enhanced'
         self.resume_pending = False
+        requested = i18n.saved('share_' + (mode or ''))
         close_to_tray = i18n.saved('close_to_tray')
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
                        closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
                        mode=mode or '', standard=mode == 'standard', installer={}, checking=False,
                        background=i18n.saved('start_at_login') is True, remembered=False,
+                       choices=[], portalScreens=[], requested=requested if isinstance(requested, dict) else {},
                        source='', sharedClipboard=False, waitingInstall=False, folder=False,
                        sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
                        features=[], backends={}, sharing=False, remoteInput=False, sharedAudio=False, api='', hostVersion='', busy='', message='', step=i18n.saved('host_step') if SANDBOX else '',
@@ -140,6 +142,7 @@ class Panel(QObject):
         self.outputs = []
         self.streams = []
         self.mode_trial = None
+        self.health_tick = 0
         self.active_jobs = set()
         self.online = False
         self.channel = None
@@ -156,6 +159,9 @@ class Panel(QObject):
         self.follow = False
         self.notifier = None
         self.tray = None
+        self.uiChanged.connect(self.readinessChanged)
+        self.liveChanged.connect(self.readinessChanged)
+        self.configChanged.connect(self.readinessChanged)
         self.finished.connect(self.complete, Qt.QueuedConnection)
         self.received.connect(self.render, Qt.QueuedConnection)
         self.timer(2000, self.sample)
@@ -242,6 +248,12 @@ class Panel(QObject):
     def journal(self):
         return self.log
 
+    readinessChanged = Signal()
+
+    @Property('QStringList', notify=readinessChanged)
+    def issues(self):
+        return host_page.stream_issues(self.ui, self.live, self.applied)
+
     @Property('QVariantMap', notify=liveChanged)
     def live(self):
         direct = not self.applied.get('portal_capture')
@@ -326,7 +338,9 @@ class Panel(QObject):
             self.liveChanged.emit()
             self.refresh_screens()
             self.channel = Channel(self.received.emit)
+            self.resume_pending = bool(self.applied.get('portal_capture') and not self.ui['step'])
             self.refresh_portal()
+            self.check_host()
             if self.applied['audio_device'] == audio.MONITOR and not on_demand:
                 self.job('mix', lambda: host('audio-start'), lambda _: self.refresh_audio())
             elif self.applied['audio_device'] == audio.MONITOR:
@@ -497,7 +511,7 @@ class Panel(QObject):
         self.tell(_('Changes discarded.'))
 
     @Slot()
-    def apply(self):
+    def apply(self, start_after=False):
         try:
             submitted = control.checked(dict(self.config, output2=self.connectors()[1] or ''))
             # Skip fields that a legacy host does not accept.
@@ -509,7 +523,7 @@ class Panel(QObject):
             return
 
         def work():
-            if self.ui['sharing'] and not submitted.get('portal_capture'):
+            if (self.ui['sharing'] or self.ui['choices']) and not submitted.get('portal_capture'):
                 host('portal-stop')
             if submitted['audio_device'] == audio.MONITOR:
                 host('audio-start')
@@ -528,10 +542,22 @@ class Panel(QObject):
             self.refresh_audio()
             self.refresh_portal()
             self.tell(_('Settings applied.'))
+            if start_after:
+                self.service('start')
+                return
             if self.resume_pending:
                 self.resume_share()
         self.job('apply', work, done, _('Applying settings and restarting the service…'),
                  lambda err: self.tell(_('Could not apply: {}').format(err)))
+
+    @Slot()
+    def startSetup(self):
+        if self.dirty:
+            self.apply(start_after=True)
+        elif not self.online:
+            self.service('start')
+        else:
+            self.save_step('verify')
 
     @Slot(str)
     def service(self, verb, quitting=False):
@@ -559,8 +585,7 @@ class Panel(QObject):
                 self.resume_share()
             self.tell({'start': _('Service started.'), 'stop': _('Service stopped.'),
                        'restart': _('Service restarted.')}[verb])
-            if self.page == 'host':
-                self.check_host()
+            self.check_host()
 
         def error(reason):
             self.focusRequested.emit()
@@ -603,7 +628,7 @@ class Panel(QObject):
         if not self.resume_pending or not self.live['portal'] or self.live['policyMismatch']:
             return
         self.resume_pending = False
-        if 'portal-restore' in self.ui['features']:
+        if 'portal-restore' in self.ui['features'] and not self.ui['choices']:
             self.job('resume', lambda: host('portal-resume'), self.portal_result,
                      _('Checking saved sharing permission…'))
 
@@ -613,11 +638,31 @@ class Panel(QObject):
             source = f"{result['width']} × {result['height']}"
             if result.get('fps'):
                 source += f"  ·  {result['fps']:.2f}".rstrip('0').rstrip('.') + ' FPS'
-        self.update(sharing=bool(result['active']), remoteInput=bool(result['input']),
+        screens = []
+        for i, entry in enumerate(result.get('screens', [])):
+            mode = f"{entry['width']} × {entry['height']}"
+            if entry.get('fps'):
+                mode += f"  ·  {entry['fps']:.2f}".rstrip('0').rstrip('.') + ' FPS'
+            screens.append(dict(number=i, connector=entry['label'], name=_('Shared screen'),
+                                mode=mode + '  ·  SDR', configurable=False, choices=[], customs=[], modes=[]))
+        self.update(choices=result.get('choices', []), portalScreens=screens,
+                    sharing=bool(result['active']), remoteInput=bool(result['input']),
                     sharedAudio=bool(result.get('audio')), sharedClipboard=bool(result.get('clipboard')),
                     source=source, remembered=bool(result.get('remembered')))
-        if self.ui['standard'] and self.ui['step'] == 'verify' and result['active']:
+        if self.ui['step'] in ('start', 'verify') and result['active'] and self.live['portal']:
             self.save_step('')
+            self.check_host()
+
+    @Slot(str, str)
+    def selectScreens(self, main, second):
+        if self.ui['choices'] and self.live['portal'] and not self.live['policyMismatch'] and not self.dirty:
+            self.job('share', lambda: host('portal-select', main, second), self.portal_result,
+                     _('Checking monitor streams and input…'), self.share_error)
+
+    def share_error(self, reason):
+        self.update(sharing=False, remoteInput=False, sharedAudio=False, sharedClipboard=False,
+                    source='', choices=[], portalScreens=[], message=reason)
+        self.refresh_portal()
 
     @Slot()
     def forgetShare(self):
@@ -626,9 +671,12 @@ class Panel(QObject):
 
 
     def refresh_portal(self):
-        if 'portal-capture' in self.ui['features'] and 'share' not in self.active_jobs:
-            self.job('share', lambda: host('portal-status'), self.portal_result,
-                     failed=lambda _: self.update(sharing=False, remoteInput=False, sharedAudio=False))
+        if 'portal-capture' in self.ui['features'] and self.active_jobs.isdisjoint(('share', 'resume', 'portal-check')):
+            def result(value):
+                if self.active_jobs.isdisjoint(('share', 'resume')):
+                    self.portal_result(value)
+            self.job('portal-check', lambda: host('portal-status'), result,
+                     failed=lambda _: result(dict(active=False, input=False)))
 
     @Slot(bool, bool, bool)
     @Slot(bool, bool, bool, bool, bool)
@@ -641,9 +689,12 @@ class Panel(QObject):
                 return
             if remote_input and 'portal-input' not in self.ui['features']:
                 return
+            request = dict(input=remote_input, audio=share_audio, remember=remember, clipboard=clipboard)
+            i18n.save('share_' + self.ui['mode'], request)
+            self.update(requested=request)
             extra = (remember, clipboard) if 'portal-video' in self.ui['features'] else ()
             self.job('share', lambda: host('portal-start', remote_input, share_audio, *extra), self.portal_result,
-                     _('Choose a screen in the system dialog…'))
+                     _('Choose the monitors in the desktop sharing dialog…'), self.share_error)
         else:
             self.job('share', lambda: host('portal-stop'), self.portal_result, _('Stopping screen sharing…'))
 
@@ -654,7 +705,10 @@ class Panel(QObject):
             return
         if self.resume_pending and self.online:
             self.resume_share()
-        if self.ui['sharing'] or (self.visible and self.applied.get('portal_capture')):
+        self.health_tick += 1
+        if self.health_tick % 6 == 0 and not self.ui['checking']:
+            self.check_host()
+        if self.ui['sharing'] or self.ui['choices'] or self.applied.get('portal_capture'):
             self.refresh_portal()
         if self.visible and self.page == 'screens':
             self.refresh_screens()
@@ -1059,7 +1113,8 @@ class Panel(QObject):
                 return dict(kind='missing', installer=enhanced_install.status()), False
             if SANDBOX and api['minor'] < 2:
                 return dict(kind='legacy', version=api['version'], current=True, files=True), True
-            return bridge.manage('check'), api['major'] == bridge.API_MAJOR
+            info = dict(bridge.manage('check'), features=api.get('features', []))
+            return info, api['major'] == bridge.API_MAJOR
 
         def done(result):
             info, companion = result
@@ -1078,12 +1133,17 @@ class Panel(QObject):
             elif info['kind'] == 'legacy':
                 items = []
             else:
-                items = host_page.checks(info, self.online, companion)
+                items = host_page.checks(info, self.online, companion, self.applied.get('portal_capture'))
             checks = [dict(title=label, state='idle' if ok is None else 'ok' if ok else 'warn', value=detail)
                       for label, ok, detail in items]
-            self.update(health=info, checks=checks, checking=False)
+            if 'features' in info:
+                # Refresh capabilities after a portal backend restarts.
+                portal_features = [key for key in info.pop('features') if key.startswith('portal-')]
+                features = [key for key in self.ui['features'] if not key.startswith('portal-')]
+                self.ui['features'] = features + portal_features
+            self.update(health=info, checks=checks, checking=False, healthFailed=False)
         self.update(checking=True)
-        self.job('health', check, done, failed=lambda err: self.update(checking=False, message=err))
+        self.job('health', check, done, failed=lambda err: self.update(checking=False, healthFailed=True, message=err))
 
     def save_step(self, step):
         if SANDBOX:

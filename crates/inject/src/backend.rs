@@ -16,7 +16,7 @@ use std::time::Duration;
 )]
 pub enum Devices {
     Kernel(uinput::Devices),
-    Portal(Option<UnixStream>),
+    Portal(Option<UnixStream>, bool),
 }
 
 impl Devices {
@@ -36,11 +36,11 @@ impl Devices {
         socket.set_read_timeout(Some(Duration::from_millis(750)))?;
         let mut version = [0; 4];
         socket.read_exact(&mut version)?;
-        if version != *b"OEI1" {
+        if version != *b"OEI1" && version != *b"OEI2" {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         socket.set_nonblocking(true)?;
-        Ok(Self::Portal(Some(socket)))
+        Ok(Self::Portal(Some(socket), false))
     }
 
     pub fn tick(&mut self) {
@@ -52,26 +52,32 @@ impl Devices {
     pub fn rumble(&mut self) -> Option<uinput::Rumble> {
         match self {
             Self::Kernel(devices) => devices.rumble(),
-            Self::Portal(_) => None,
+            Self::Portal(..) => None,
         }
     }
 }
 
 impl Sink for Devices {
+    fn set_secondary(&mut self, secondary: bool) {
+        if let Self::Portal(_, target) = self {
+            *target = secondary;
+        }
+    }
+
     fn emit(&mut self, device: Device, events: &[Event]) {
         match self {
             Self::Kernel(devices) => devices.emit(device, events),
-            Self::Portal(Some(socket))
+            Self::Portal(Some(socket), secondary)
                 if !events.is_empty() && !matches!(device, Device::Gamepad(_)) =>
             {
-                if let Err(error) = send(socket, events) {
+                if let Err(error) = send(socket, events, *secondary) {
                     // A partial packet cannot be retried as a new one. Close the
                     // lease so the companion releases held buttons and keys.
-                    *self = Self::Portal(None);
+                    *self = Self::Portal(None, false);
                     lowlat_common::log_warn!("inject: portal input ended, view-only ({error})");
                 }
             }
-            Self::Portal(_) => {}
+            Self::Portal(..) => {}
         }
     }
 
@@ -84,14 +90,15 @@ impl Sink for Devices {
 
 /// One count byte and up to 64 little-endian (kind, code, value) tuples.
 /// The injector already enforces the guest's permissions and tracks releases.
-fn send(socket: &mut UnixStream, events: &[Event]) -> io::Result<()> {
+fn send(socket: &mut UnixStream, events: &[Event], secondary: bool) -> io::Result<()> {
     let mut packet = [0; 1 + 64 * 8];
     let mut remaining = &mut packet[..];
     let count = u8::try_from(events.len()).map_err(|_| io::ErrorKind::InvalidData)?;
     if !(1..=64).contains(&count) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    remaining.write_all(&[count])?;
+    // OEI2 reserves the high bit for the secondary monitor.
+    remaining.write_all(&[count | (u8::from(secondary) << 7)])?;
     for event in events {
         remaining.write_all(&event.kind.to_le_bytes())?;
         remaining.write_all(&event.code.to_le_bytes())?;
@@ -108,7 +115,7 @@ mod tests {
     #[test]
     fn attended_input_skips_gamepads_and_stays_disabled_on_revoke() {
         let (client, mut peer) = UnixStream::pair().unwrap();
-        let mut sink = Devices::Portal(Some(client));
+        let mut sink = Devices::Portal(Some(client), false);
         let key = Event {
             kind: 1,
             code: 30,
@@ -119,6 +126,14 @@ mod tests {
         let mut packet = [0; 9];
         peer.read_exact(&mut packet).unwrap();
         assert_eq!(packet, [1, 1, 0, 30, 0, 1, 0, 0, 0]);
+        sink.set_secondary(true);
+        sink.emit(Device::Keyboard, &[key]);
+        peer.read_exact(&mut packet).unwrap();
+        assert_eq!(packet[0], 0x81);
+        sink.set_secondary(false);
+        sink.emit(Device::Keyboard, &[key]);
+        peer.read_exact(&mut packet).unwrap();
+        assert_eq!(packet[0], 1);
         peer.set_nonblocking(true).unwrap();
         assert_eq!(
             peer.read(&mut packet).unwrap_err().kind(),
@@ -126,7 +141,7 @@ mod tests {
         );
         drop(peer);
         sink.emit(Device::Keyboard, &[key]);
-        assert!(matches!(sink, Devices::Portal(None)));
+        assert!(matches!(sink, Devices::Portal(None, _)));
         assert!(sink.rumble().is_none());
     }
 }

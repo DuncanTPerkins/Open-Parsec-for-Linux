@@ -1,8 +1,8 @@
-# Video encoding in Open Parsec 0.3.1
+# Video encoding in Open Parsec 0.3.2
 
 ## Portal sharing
 
-Choose **Native** to follow the selected monitor. The companion reads the physical pixel dimensions and frame rate from the PipeWire stream. This matters on a scaled desktop where the monitor's logical dimensions can be much smaller. The host receives the negotiated format before advertising the picture size or mapping pointer coordinates.
+Choose **Native** to follow the selected monitor. Each of the two possible streams has independent FPS, bitrate and codec settings. The companion reads the physical pixel dimensions and frame rate from the PipeWire stream. This matters on a scaled desktop where the monitor's logical dimensions can be much smaller. The host receives the negotiated format before advertising the picture size or mapping pointer coordinates.
 
 A numeric FPS setting limits the requested pace. Native uses the source rate rounded to the nearest whole frame per second. If PipeWire supplies no fixed or maximum rate, Native uses 60 FPS and a numeric setting uses the requested rate. Hardware pacing tops out at 240 FPS. Capture, memory copies, encoding, network conditions and the receiving device all affect delivered FPS. An idle desktop can send fewer frames.
 

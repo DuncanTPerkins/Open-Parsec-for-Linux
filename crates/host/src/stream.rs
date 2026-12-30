@@ -1515,8 +1515,9 @@ impl Stream {
     pub(crate) fn reserve_portal(
         &self,
         config: &Config,
+        secondary: bool,
     ) -> std::io::Result<Arc<crate::portal::Grant>> {
-        let grant = self.shared.portal.reserve()?;
+        let grant = self.shared.portal.reserve(secondary)?;
         self.publish_portal(&grant, config);
         Ok(grant)
     }
