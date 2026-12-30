@@ -161,6 +161,20 @@ pub(crate) struct Greeting {
 /// Linux captures the listener's peer credentials at listen time. Bind while
 /// root for the GUI and session helpers, then accept only after UID drop.
 pub(crate) fn prebind() -> std::io::Result<UnixListener> {
+    if crate::privilege::standard() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = std::env::var("OPEN_PARSEC_RUNTIME_DIR")
+            .map_err(|_| std::io::Error::other("missing private runtime directory"))?;
+        let meta = std::fs::symlink_metadata(&directory)?;
+        if !directory.starts_with('/')
+            || !meta.is_dir()
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        return bind(&format!("{directory}/session"));
+    }
     bind(SOCKET)
 }
 
@@ -195,7 +209,14 @@ fn bind(path: &str) -> std::io::Result<UnixListener> {
     // have failed for that one first.
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(if crate::privilege::standard() {
+            0o600
+        } else {
+            0o666
+        }),
+    )?;
     lowlat_common::log_info!("channel: listening, path={path}");
     Ok(listener)
 }
@@ -299,9 +320,9 @@ fn attach(peer: Peer, stream: &UnixStream, can: Can) {
     }
 }
 
-fn detach(peer: Peer) {
+fn detach(peer: Peer, clipboard: bool) {
     if let Ok(mut live) = TRAYS.lock() {
-        live.retain(|held| held.pid != peer.pid);
+        live.retain(|held| held.pid != peer.pid || held.can.clipboard != clipboard);
     }
 }
 
@@ -501,7 +522,7 @@ fn serve_for_owner(mut stream: UnixStream, owner: Option<u32>) {
     }
     match greeting.role {
         Role::Helper => leave_place(greeting.peer),
-        Role::Tray => detach(greeting.peer),
+        Role::Tray => detach(greeting.peer, greeting.can.clipboard),
     }
     lowlat_common::log_info!(
         "channel: {} gone, pid={}",
@@ -557,7 +578,11 @@ fn greet_peer(stream: &mut UnixStream, peer: Peer) -> Option<Greeting> {
         );
         return None;
     };
-    let can = hello.get("can").map_or_else(Can::default, Can::named);
+    let mut can = hello.get("can").map_or_else(Can::default, Can::named);
+    // Direct clipboard helpers must never see a portal selection.
+    if lowlat_common::devices::portal() {
+        can.clipboard = role == Role::Tray && hello["portal_clipboard"] == true;
+    }
     Some(Greeting { role, peer, can })
 }
 
@@ -807,8 +832,16 @@ pub(crate) fn helper_for(uid: u32) -> bool {
 /// **Nothing happens when there is no helper**, and the caller is told so: a
 /// selection can only be owned from inside a session, so with nobody there the
 /// text has nowhere to go and saying it arrived would be a lie.
+fn clipboard_uid() -> Option<u32> {
+    if crate::privilege::standard() {
+        Some(rustix::process::geteuid().as_raw())
+    } else {
+        crate::seat::active_uid()
+    }
+}
+
 pub(crate) fn clipboard(text: &[u8]) -> bool {
-    clipboard_for(text, crate::seat::active_uid())
+    clipboard_for(text, clipboard_uid())
 }
 fn clipboard_for(text: &[u8], active: Option<u32>) -> bool {
     // **Any terminator is taken off here.** The wire counts one and the layer
@@ -845,7 +878,7 @@ pub(crate) fn clipboard_ready() -> bool {
 }
 
 pub(crate) fn clipboard_sender(peer: Peer) -> bool {
-    crate::seat::active_uid() == Some(peer.uid)
+    clipboard_uid() == Some(peer.uid)
         && TRAYS.lock().is_ok_and(|live| {
             live.iter()
                 .any(|h| h.pid == peer.pid && h.uid == peer.uid && h.can.clipboard)
@@ -1414,7 +1447,8 @@ mod tests {
         assert_eq!(is_clipboard(&hello(Role::Helper, Can::default())), None);
         assert_eq!(is_awake(&body), None);
 
-        detach(peer);
+        detach(peer, true);
+        detach(peer, false);
         // With nobody in the session there is nowhere for it to go, and the
         // caller is told rather than left to assume it arrived.
         assert!(!clipboard(b"into the void"));
@@ -1525,8 +1559,9 @@ mod tests {
         read_frame(&mut far_later, &mut body).expect("the kept state");
         assert_eq!(is_state(&body), Some(second));
 
-        detach(peer);
-        detach(later);
+        detach(peer, true);
+        detach(peer, false);
+        detach(later, false);
         assert_eq!(trays(), 0);
         // Nothing else on the channel reads as a state.
         assert_eq!(is_state(BYE_REPLACED), None);

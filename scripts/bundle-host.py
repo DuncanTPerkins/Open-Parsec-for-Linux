@@ -19,7 +19,7 @@ FILES += ['packaging/openparsec/' + name for name in (
 FILES += ['apps/control/' + name + '.py' for name in (
     'audio', 'bridge', 'clipboard_gnome', 'companion', 'control', 'desktop_app', 'desktop_icons',
     'display_mode', 'displays', 'displays_kde', 'displays_wlr', 'backends', 'gnome_mode', 'host_channel', 'host_setup',
-    'host_page', 'i18n', 'portal', 'portal_input', 'system', 'theme', 'qt_theme', 'telemetry', 'tray', 'video')]
+    'host_page', 'i18n', 'portal', 'portal_input', 'portal_media', 'portal_restore', 'portal_clipboard', 'system', 'theme', 'qt_theme', 'telemetry', 'tray', 'video')]
 FILES += sorted(str(p) for pattern in ('*.qml', 'icons/*.svg') for p in Path('apps/control/qml').glob(pattern))
 
 

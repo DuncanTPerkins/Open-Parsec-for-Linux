@@ -30,7 +30,7 @@ policy=packaging/openparsec
 native=packaging/native
 
 install -Dm755 -t "$lib/bin" bin/open-parsecd bin/open-parsec-probe
-install -Dm755 -t "$lib" open-parsec "$policy"/openparsec-{apply,system}
+install -Dm755 -t "$lib" open-parsec "$policy"/openparsec-{apply,system,configure}
 install -Dm644 -t "$lib" scripts/setup-desktop.py "$policy/49-openparsec.rules"
 printf '%s-%s\n' "$version" "$release" > "$lib/VERSION"
 printf '%s\n' "$manager" > "$lib/PACKAGE_MANAGER"

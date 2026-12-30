@@ -9,10 +9,20 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/control'))
 import portal
+import portal_media
+import portal_restore
 import companion
 
 
 class PortalTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.permission = Path(folder.name) / 'permission.json'
+        saved = patch.object(portal_restore, '_path', return_value=self.permission)
+        saved.start()
+        self.addCleanup(saved.stop)
+
     def test_legacy_startup_and_disabled_config_never_launch_a_picker(self):
         with patch.object(portal, 'start') as start, patch.object(companion.control, 'load', return_value={}), \
              patch.object(companion, 'on_demand', return_value=True):
@@ -90,24 +100,67 @@ class PortalTests(unittest.TestCase):
             share.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             share.listener.bind(str(share.path))
             share.listener.listen(1)
+            share.video = Mock(width=1366, height=768, fps=60)
+            share.video.header.side_effect = lambda flags: portal_media.HEADER.pack(b'OPV2', flags, 1366, 768, 60, 1)
+            share.video.pull.side_effect = lambda force: b'NV12' if force else None
             share.ready.set()
-            with patch.object(share, '_frame', return_value=b'NV12') as frame, patch.object(portal, '_share', share):
+            with patch.object(portal, '_share', share):
                 worker = threading.Thread(target=share.run, daemon=True)
                 worker.start()
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                     peer.settimeout(1)
                     peer.connect(str(share.path))
-                    peer.sendall(b'R')
-                    self.assertEqual(peer.recv(1), b'A')
-                    self.assertEqual(portal.status(), {'active':True,'input':False,'audio':True})
-                    frame.assert_not_called()
-                    peer.sendall(b'F')
-                    self.assertEqual(peer.recv(5, socket.MSG_WAITALL), b'FNV12')
+                    peer.sendall(b'S')
+                    header = peer.recv(24, socket.MSG_WAITALL)
+                    self.assertEqual(portal_media.HEADER.unpack(header), (b'OPV2', 2, 1366, 768, 60, 1))
+                    self.assertEqual(portal.status(), dict(active=True, input=False, audio=True,
+                                     clipboard=False, remembered=False, width=1366, height=768, fps=60.0))
+                    share.video.pull.assert_not_called()
+                    peer.sendall(b'FK')
+                    with peer.makefile('rb') as stream:
+                        self.assertEqual(stream.read(6), b'=FNV12')
                 worker.join(2)
                 self.assertTrue(share.finished.is_set())
                 self.assertFalse(portal.status()['active'])
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as other, self.assertRaises(OSError):
                     other.connect(str(share.path))
+
+    def test_remembered_grant_outlives_idle_and_reconnects_until_desktop_revokes(self):
+        import time
+        portal_restore.save('restore', False, False, False)
+        share = portal.Share(False, remember=True)
+        share.repeat = True
+        share.bus = Mock(is_closed=lambda: False)
+        share.video = Mock(width=1920, height=1080, fps=60)
+        share.video.header.side_effect = lambda flags: portal_media.HEADER.pack(b'OPV2', flags, 1920, 1080, 60, 1)
+        share.path = self.permission.parent / 'stream.sock'
+        share.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        share.listener.bind(str(share.path))
+        share.listener.listen(1)
+        share.ready.set()
+        with patch.object(portal, '_share', share), patch.object(portal, 'IDLE_SECONDS', .05), \
+             patch.object(portal.portal_input, 'service_peer', return_value=True) as peer_check:
+            worker = threading.Thread(target=share.run, daemon=True)
+            worker.start()
+            try:
+                for _ in range(2):
+                    time.sleep(.1)
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                        peer.settimeout(1)
+                        peer.connect(str(share.path))
+                        peer.sendall(b'S')
+                        with peer.makefile('rb') as stream:
+                            self.assertEqual(stream.read(24)[:4], b'OPV2')
+                    self.assertTrue(portal.status()['active'])
+                self.assertEqual(peer_check.call_count, 2)
+                share.revoke()
+                worker.join(1)
+                self.assertFalse(portal.status()['remembered'])
+                self.assertFalse(portal.resume()['active'])
+                self.assertFalse(share.path.exists())
+            finally:
+                share.cancel()
+                worker.join(1)
 
     def test_gstreamer_produces_packed_nv12_from_synthetic_frames(self):
         try:
@@ -116,17 +169,145 @@ class PortalTests(unittest.TestCase):
             self.skipTest(str(error))
         if not gst.ElementFactory.find('videotestsrc'):
             self.skipTest('videotestsrc not installed')
-        share = portal.Share(False)
-        share.gst = gst
-        share.pipeline = gst.parse_launch('videotestsrc is-live=true pattern=black' + portal.CONVERT)
-        share.sink = share.pipeline.get_by_name('frames')
+        for w, h, limit, encoder, target in (
+                (1366, 768, 0, 'auto', (1366, 768, 60000, 1001)),
+                (1080, 1920, 0, 'auto', (1080, 1920, 60000, 1001)),
+                (1281, 721, 0, 'auto', (1280, 720, 60000, 1001)),
+                (1920, 1080, 24, 'auto', (1920, 1080, 24, 1)),
+                (5120, 1440, 0, 'software', (3840, 1080, 60000, 1001))):
+            with self.subTest(target=target):
+                source = (f'videotestsrc is-live=true name=source pattern=black ! '
+                          f'video/x-raw,format=RGB,width={w},height={h},framerate=60000/1001')
+                video = portal_media.Video(gst, limit, encoder, source)
+                try:
+                    video.start(lambda: True)
+                    self.assertEqual(portal_media.HEADER.unpack(video.header(7)), (b'OPV2', 7, *target))
+                    self.assertEqual(len(video.last), target[0] * target[1] * 3 // 2)
+                    self.assertEqual(video.last[:8], bytes([16] * 8))
+                    self.assertEqual(video.last[-8:], bytes([128] * 8))
+                finally:
+                    video.close()
+
+    def test_idle_monitor_end_is_detected_even_with_a_buffered_sample(self):
+        import time
         try:
-            frame = share._frame()
-            self.assertEqual(len(frame), 1280 * 720 * 3 // 2)
-            self.assertEqual(frame[:8], bytes([16] * 8))
-            self.assertEqual(frame[-8:], bytes([128] * 8))
+            gst = portal._gst()
+        except (ImportError, ValueError) as error:
+            self.skipTest(str(error))
+        if not gst.ElementFactory.find('videotestsrc'):
+            self.skipTest('videotestsrc not installed')
+        source = ('videotestsrc name=source is-live=true num-buffers=2 ! '
+                  'video/x-raw,width=640,height=480,framerate=5/1')
+        video = portal_media.Video(gst, source=source)
+        try:
+            video.start(lambda: True)
+            with self.assertRaisesRegex(ValueError, 'ended'):
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    video.check()
+                    time.sleep(.02)
         finally:
-            share.close()
+            video.close()
+
+    def test_geometry_and_caps_are_checked_before_sharing(self):
+        self.assertEqual(portal_media.geometry(7680, 4320), (7680, 4320))
+        self.assertEqual(portal_media.geometry(4320, 7680, True), (2160, 3840))
+        self.assertEqual(portal_media.geometry(8192, 8192), (5760, 5760))
+        for size in [(63, 200), (65536, 100), (5120, 64)]:
+            with self.assertRaises(ValueError):
+                portal_media.geometry(*size, software=True)
+        caps = Mock()
+        caps.get_fraction.return_value = (False, 0, 0)
+        self.assertEqual(portal_media.rate(caps), 0)
+        caps.get_fraction.side_effect = [(True, 0, 1), (True, 144, 1)]
+        self.assertEqual(portal_media.rate(caps), 144)
+        with self.assertRaises(ValueError):
+            portal_media.packed(Mock(get_size=lambda: 6144, extract_dup=lambda offset, size: bytes(size)), Mock(stride=[1, 1], offset=[0, 1]), 64, 64)
+
+    def test_remote_grant_persistence_and_clipboard_belong_to_remote_desktop(self):
+        share = portal.Share(True, remember=True, clipboard=True)
+        share.restore = 'old'
+        share.bus = Mock()
+        responses = [{'session_handle': '/s'}, {}, {}, dict(streams=[(1, {})], devices=3,
+                     restore_token='new', clipboard_enabled=True)]
+        with patch.object(portal, '_properties', return_value={}), \
+             patch.object(portal.portal_input, 'start'), patch.object(share, '_request', side_effect=responses) as request:
+            share._authorize()
+        calls = request.call_args_list
+        self.assertEqual(calls[1].args[1], 'SelectDevices')
+        self.assertEqual(calls[1].kwargs['restore_token'].unpack(), 'old')
+        self.assertEqual(calls[1].kwargs['persist_mode'].unpack(), 2)
+        self.assertNotIn('restore_token', calls[2].kwargs)
+        self.assertNotIn('persist_mode', calls[2].kwargs)
+        self.assertEqual(share.bus.call_sync.call_args.args[3], 'RequestClipboard')
+        self.assertIsNone(share.restore)
+        self.assertEqual(share.rotated, 'new')
+        responses[-1]['clipboard_enabled'] = False
+        with patch.object(portal, '_properties', return_value={}), \
+             patch.object(share, '_request', side_effect=responses), self.assertRaises(ValueError):
+            share._authorize()
+
+    def test_remember_request_without_a_usable_token_stays_single_use(self):
+        for token in (None, 42, '', 'x\0y'):
+            share = portal.Share(False, remember=True)
+            share.bus = Mock()
+            responses = [{'session_handle': '/s'}, {}, dict(streams=[(1, {})], restore_token=token)]
+            with patch.object(portal, '_properties', return_value={}), \
+                 patch.object(share, '_request', side_effect=responses):
+                share._authorize()
+                self.assertFalse(share.repeat)
+
+    def test_consent_rotates_once_and_forget_closes_the_session(self):
+        import os
+        portal_restore.save('old', False, True, False)
+        self.assertEqual(self.permission.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('old', str(portal.status()))
+        bus = Mock()
+        bus.is_closed.return_value = False
+        bus.call_with_unix_fd_list_sync.return_value = (Mock(unpack=lambda: [0]), Mock(get=lambda _: os.open('/dev/null', os.O_RDONLY)))
+        video = Mock(width=1920, height=1080, fps=60)
+        listener = Mock()
+        responses = [{'session_handle': '/s'}, {}, dict(streams=[(1, {})], restore_token='new')]
+        def inspect_order(_):
+            listener.assert_not_called()
+            self.assertFalse(self.permission.exists())
+        video.start.side_effect = inspect_order
+        listener.return_value = (Mock(), None)
+        with patch.object(portal, '_share', None), patch.object(portal, '_gst'), \
+             patch.object(portal.Gio, 'bus_get_sync', return_value=bus), \
+             patch.object(portal, '_properties', return_value={}), \
+             patch.object(portal, 'capabilities', return_value=['portal-capture', 'portal-restore']), \
+             patch.object(portal.Share, '_request', side_effect=responses) as request, \
+             patch.object(portal, 'Video', return_value=video), \
+             patch.object(portal.portal_input, 'listener', listener), \
+             patch.object(portal.Share, '_serve', lambda current: current.cancelled.wait(2)):
+            status = portal.resume()
+            self.assertTrue(status['remembered'] and status['audio'])
+            self.assertEqual(request.call_args_list[1].kwargs['restore_token'].unpack(), 'old')
+            self.assertIn('new', self.permission.read_text())
+            self.assertFalse(portal.forget()['active'])
+            self.assertFalse(self.permission.exists())
+            video.close.assert_called_once()
+            self.assertEqual(bus.call_sync.call_args.args[3], 'Close')
+
+    def test_revoked_token_is_not_repeated_or_reused_for_a_different_scope(self):
+        portal_restore.save('stale', True, False, True)
+        with patch.object(portal, '_share', None), \
+             patch.object(portal, 'capabilities', return_value=['portal-capture', 'portal-restore']), \
+             patch.object(portal.Share, 'open', autospec=True, side_effect=ValueError()) as opening:
+            with self.assertRaises(ValueError):
+                portal.start(remember=True)
+            self.assertIsNone(opening.call_args.args[0].restore)
+            self.assertFalse(portal.resume()['active'])
+            opening.assert_called_once()
+        portal_restore.save('unused', False, False, False)
+        self.permission.chmod(0o644)
+        self.assertFalse(portal_restore.remembered())
+        with self.assertRaises(ValueError):
+            portal_restore.take()
+        portal_restore.forget()
+        self.assertFalse(self.permission.exists())
+
 
 
 if __name__ == '__main__':

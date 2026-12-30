@@ -26,14 +26,17 @@ use lowlat::display::{Display, Selectable};
 
 /// A portal grant names a single selected monitor. Its physical connector
 /// and the rest of the desktop stay private to the compositor.
-fn selectable_outputs() -> Vec<Selectable> {
+fn selectable_outputs(seam: &Admission) -> Vec<Selectable> {
     if lowlat_common::devices::portal() {
+        let Some((width, height, refresh_hz)) = seam.portal_video() else {
+            return Vec::new();
+        };
         vec![Selectable {
             id: "portal:monitor".into(),
             connector: "Shared monitor".into(),
-            width: 1280,
-            height: 720,
-            refresh_hz: 30,
+            width,
+            height,
+            refresh_hz,
             place: None,
         }]
     } else {
@@ -286,16 +289,14 @@ pub(crate) fn on_message(
     body: &[u8],
     settings: &Settings,
 ) -> bool {
-    if lowlat_common::devices::portal()
-        && matches!(id, id::CLIPBOARD | id::SECURE_ATTENTION | id::CONFIG)
-    {
+    if lowlat_common::devices::portal() && matches!(id, id::SECURE_ATTENTION | id::CONFIG) {
         return true;
     }
     match id {
         id::QUERY_CONFIG => {
             let described = describe(
                 seam.picture(),
-                &selectable_outputs(),
+                &selectable_outputs(seam),
                 preferred_output().as_deref(),
                 seam.captured(),
                 seam.rotation(),
@@ -312,7 +313,7 @@ pub(crate) fn on_message(
             true
         }
         id::QUERY_OUTPUTS => {
-            let body = outputs(settings.fake_output);
+            let body = outputs(&selectable_outputs(seam), settings.fake_output);
             answered(seam, guest, id::OUTPUTS, &body);
             true
         }
@@ -321,7 +322,7 @@ pub(crate) fn on_message(
             // and checking what a guest asked for are the same question about
             // the same machine, and asking the devices twice is how the two
             // come to disagree about what is lit.
-            let listed = selectable_outputs();
+            let listed = selectable_outputs(seam);
             let described = describe(
                 seam.picture(),
                 &listed,
@@ -367,7 +368,9 @@ pub(crate) fn on_message(
         // host's answer rather than a message it did not understand.
         id::CLIPBOARD => {
             let owner = seam.guests().iter().any(|g| g.number == guest && g.owner);
-            if settings.guest_clipboard.takes_from(owner) {
+            if settings.guest_clipboard.takes_from(owner)
+                && (!lowlat_common::devices::portal() || (owner && seam.portal_clipboard()))
+            {
                 let reached = crate::channel::clipboard(body);
                 lowlat_common::log_info!(
                     "lowlatd: guest {guest} sent a clipboard of {} bytes, session={}",
@@ -440,7 +443,7 @@ pub(crate) fn on_action(
     if !lowlat_common::devices::portal()
         && let Some(config) = crate::channel::is_config(body)
     {
-        let listed = selectable_outputs();
+        let listed = selectable_outputs(seam);
         let described = describe(
             seam.picture(),
             &listed,
@@ -484,7 +487,7 @@ pub(crate) fn state(
         shown.output = "Shared monitor".into();
     } else if captured != shown.captured {
         shown.captured = captured;
-        shown.output = lowlat::display::captured(&selectable_outputs(), captured)
+        shown.output = lowlat::display::captured(&selectable_outputs(seam), captured)
             .map(|output| output.connector.clone())
             .unwrap_or_default();
     }
@@ -523,7 +526,7 @@ pub(crate) fn state(
         })
         .collect();
     serde_json::json!({
-        "clipboard_ready":!portal && crate::channel::clipboard_ready(),
+        "clipboard_ready":(!portal || seam.portal_clipboard()) && crate::channel::clipboard_ready(),
         "secondary":seam.secondary().map(|o|{
             let live=seam.secondary_live();
             let (w,h)=live.map_or((o.width,o.height),|v|v.0);
@@ -545,12 +548,13 @@ pub(crate) fn state(
 /// Copied text travels as an application message with no request behind it, so
 /// a host that waited to be asked would never send one.
 pub(crate) fn clipboard_to_guests(seam: &mut Admission, settings: &Settings, text: &[u8]) {
-    if lowlat_common::devices::portal() {
+    let portal = lowlat_common::devices::portal();
+    if portal && !seam.portal_clipboard() {
         return;
     }
     let mut reached = 0u32;
     for guest in seam.guests() {
-        if !settings.guest_clipboard.gives_to(guest.owner) {
+        if (portal && !guest.owner) || !settings.guest_clipboard.gives_to(guest.owner) {
             continue;
         }
         if seam.send_user_data(guest.number, id::CLIPBOARD, text) {
@@ -584,7 +588,7 @@ pub(crate) fn announce_capture(seam: &mut Admission, settings: &Settings, last: 
     if captured == last {
         return last;
     }
-    let listed = selectable_outputs();
+    let listed = selectable_outputs(seam);
     let described = describe(
         seam.picture(),
         &listed,
@@ -595,7 +599,7 @@ pub(crate) fn announce_capture(seam: &mut Admission, settings: &Settings, last: 
         seam.video(),
     );
     let config = config_for(&described, settings.accept_microphone, seam.secondary());
-    let outputs = outputs(settings.fake_output);
+    let outputs = outputs(&selectable_outputs(seam), settings.fake_output);
     for guest in seam.guests() {
         let single;
         let reply = if guest.owner {
@@ -819,7 +823,7 @@ const FAKE_OUTPUT: &str = "fake:NOT-A-DISPLAY";
 const AUTO: &str = "none";
 
 /// Every output this host could be asked to capture.
-fn outputs(fake: bool) -> String {
+fn outputs(monitors: &[Selectable], fake: bool) -> String {
     // **The name is what a person picks from and the identity is what comes
     // back**, so they are allowed to differ: the size is in the name because
     // that is what distinguishes two identical monitors on a list, and it must
@@ -830,8 +834,8 @@ fn outputs(fake: bool) -> String {
     // two of anything a driver names generically -- then appear under the same
     // label with no way to tell which is which. The connector is unique by
     // construction and the size says which screen a person is looking at.
-    let listed: Vec<serde_json::Value> = selectable_outputs()
-        .into_iter()
+    let listed: Vec<serde_json::Value> = monitors
+        .iter()
         .map(|output| {
             serde_json::json!({
                 "id": output.id,
@@ -1531,13 +1535,15 @@ mod tests {
     /// open at all, which ends every guest on the stream.
     #[test]
     fn the_probe_output_is_offered_only_when_asked_for() {
-        let plain: serde_json::Value = serde_json::from_str(&outputs(false)).expect("json");
+        let plain: serde_json::Value =
+            serde_json::from_str(&outputs(&Display::outputs(), false)).expect("json");
         assert!(
             !plain.to_string().contains(FAKE_OUTPUT),
             "a machine offered something that is not there"
         );
 
-        let probed: serde_json::Value = serde_json::from_str(&outputs(true)).expect("json");
+        let probed: serde_json::Value =
+            serde_json::from_str(&outputs(&Display::outputs(), true)).expect("json");
         let entries = probed.as_array().expect("an array").len();
         assert_eq!(
             entries,
@@ -1552,7 +1558,8 @@ mod tests {
     /// matching the moment the display changes mode.
     #[test]
     fn an_output_identity_is_not_its_label() {
-        let listed: serde_json::Value = serde_json::from_str(&outputs(false)).expect("json");
+        let listed: serde_json::Value =
+            serde_json::from_str(&outputs(&Display::outputs(), false)).expect("json");
         assert!(listed.is_array(), "the client reads this as an array");
         for output in listed.as_array().unwrap_or(&Vec::new()) {
             let id = output

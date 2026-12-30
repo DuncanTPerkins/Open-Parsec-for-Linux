@@ -23,8 +23,9 @@ Requires(postun): systemd
 
 %description
 Share a Wayland desktop, select video outputs and audio applications,
-and control guest access. Run open-parsec-setup from a desktop session
-to configure hosting after installation.
+and control guest access. Return to the Open Parsec Flatpak and choose
+Configure host to finish Enhanced setup. The native-only setup command
+is open-parsec-setup.
 
 %prep
 %setup -q -c

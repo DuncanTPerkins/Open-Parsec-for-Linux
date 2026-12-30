@@ -34,7 +34,8 @@ ApplicationWindow {
             Caption { text: login.trText("Sign in to Parsec"); heading: true }
         }
         Caption {
-            text: login.trText("This unofficial helper sends your details directly to https://kessel-api.parsec.app. Administrator approval saves the session on this PC.")
+            text: login.standard ? login.trText("This unofficial app sends your details directly to https://kessel-api.parsec.app. Only the session is saved in the desktop keyring when available.") :
+                  login.trText("This unofficial helper sends your details directly to https://kessel-api.parsec.app. Administrator approval saves the session on this PC.")
             muted: true
         }
         Caption {

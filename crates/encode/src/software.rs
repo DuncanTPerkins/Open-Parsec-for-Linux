@@ -217,6 +217,11 @@ impl crate::Encoder for Encoder {
         if (frame.width as usize, frame.height as usize) != (self.width, self.height) {
             return Err(invalid());
         }
+        // Back pressure can last several ticks on a high-resolution share.
+        // Avoid copying both planes if the worker cannot take a picture.
+        if !self.can_submit() {
+            return Err(ErrorKind::WouldBlock.into());
+        }
         let copy = |plane: Plane<'_>, rows: usize| {
             let mut packed = Vec::with_capacity(self.width * rows);
             if plane.stride < self.width || plane.bytes.len() / plane.stride < rows {

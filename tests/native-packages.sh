@@ -35,7 +35,7 @@ for manager in dpkg rpm; do
     lib=$usr/lib/open-parsec
     test ! -e "$tmp/$manager/etc"
     [[ $(cat "$lib/VERSION") == "$version" && $(cat "$lib/PACKAGE_MANAGER") == "$manager" ]]
-    for executable in "$usr"/bin/open-parsec{,-login,-setup} "$lib"/bin/open-parsec{d,-probe} "$lib"/openparsec-{apply,system}; do
+    for executable in "$usr"/bin/open-parsec{,-login,-setup} "$lib"/bin/open-parsec{d,-probe} "$lib"/openparsec-{apply,system,configure}; do
         test -x "$executable"
     done
     for source in apps/control/{*.py,qml/*.qml,qml/icons/*.svg}; do

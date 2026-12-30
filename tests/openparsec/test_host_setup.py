@@ -24,15 +24,14 @@ class BundleTests(unittest.TestCase):
                     bridge.manage(operation, mode)
             run.assert_not_called()
 
-    def test_launcher_treats_deployment_as_a_single_argument(self):
-        with patch.object(bridge, 'SANDBOX', True), patch.object(bridge.GLib.KeyFile, 'new') as info, \
-                patch.object(subprocess, 'run') as run:
-            info.return_value.get_string.return_value = '/install path/app/files'
-            run.return_value = subprocess.CompletedProcess([], 0, '{"kind":"missing"}')
-            self.assertEqual(bridge.manage('check'), {'kind': 'missing'})
-            self.assertEqual(run.call_args.args[0], ['/usr/bin/flatpak-spawn', '--host', '--directory=/',
-                                                     '/usr/bin/python3', '-I', '/install path/app/files/libexec/open-parsec-setup', 'check'])
-            self.assertNotIn('shell', run.call_args.kwargs)
+    def test_flatpak_management_uses_only_fixed_companion_methods(self):
+        with patch.object(bridge, 'SANDBOX', True), patch.object(bridge, 'call') as call:
+            bridge.manage('check')
+            call.assert_called_once_with('inspect-host')
+            bridge.manage('install', 'boot')
+            call.assert_called_with('configure-host', 'install', 'boot', timeout=600)
+            with self.assertRaises(ValueError):
+                bridge.manage('exec', 'boot')
 
     def test_unpinned_corrupt_or_traversing_payload_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

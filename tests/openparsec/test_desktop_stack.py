@@ -147,12 +147,28 @@ class CompanionTests(unittest.TestCase):
 
     def test_sandbox_permissions(self):
         builder = (ROOT / 'scripts/build-flatpak.sh').read_text()
-        self.assertIn('--socket=wayland', builder)
-        self.assertEqual(builder.count('--talk-name=org.freedesktop.Flatpak '), 1)
-        self.assertIn('scripts/bundle-host.py', builder)
-        for permission in ('--share=network', '--filesystem=', '--device=', '--socket=session-bus',
-                           '--socket=x11', '--socket=pulseaudio'):
+        for permission in ('--socket=wayland', '--share=network', '--device=dri', '--socket=pulseaudio',
+                           '--talk-name=org.kde.StatusNotifierWatcher', '--talk-name="${id}Host"'):
+            self.assertIn(permission, builder)
+        for permission in ('--talk-name=org.freedesktop.Flatpak', '--system-talk-name=', '--filesystem=',
+                           '--device=all', '--socket=session-bus', '--socket=system-bus', '--socket=x11'):
             self.assertNotIn(permission, builder)
+        self.assertNotIn('scripts/bundle-host.py', builder)
+        self.assertIn('scripts/stage-native-packages.py', builder)
+        self.assertIn('apps/control/*.py', builder)
+        self.assertIn('bin/open-parsecd bin/open-parsec-probe', builder)
+        self.assertNotIn('flatpak-spawn', (ROOT / 'apps/control/bridge.py').read_text())
+
+    def test_configure_host_uses_only_installed_management_api(self):
+        with mock.patch.object(bridge, 'SANDBOX', True), mock.patch.object(bridge, 'standard', None), \
+                mock.patch.object(bridge, 'call') as call:
+            bridge.manage('install', 'boot')
+            call.assert_called_once_with('configure-host', 'install', 'boot', timeout=600)
+            call.reset_mock()
+            for action, mode in [('run', 'boot'), ('install', 'unknown')]:
+                with self.assertRaises(ValueError):
+                    bridge.manage(action, mode)
+            call.assert_not_called()
 
     def test_explicit_hardware_paths_and_decoder(self):
         with mock.patch.object(video.shutil, 'which', return_value='ffmpeg'), \

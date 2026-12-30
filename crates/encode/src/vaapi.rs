@@ -2628,6 +2628,9 @@ impl Encoder<'_> {
     /// row and drifts further out of line with every row after it, which
     /// looks like a skew or a shear rather than like a stride fault.
     fn upload(&self, surface: VASurfaceID, frame: &lowlat_capture::Frame<'_>) -> Result<()> {
+        if !frame.fits_nv12(self.params.width(), self.params.height()) {
+            return Err(Error::UnsupportedLayout);
+        }
         // SAFETY: plain data, filled by the call below.
         let mut image = unsafe { core::mem::zeroed::<crate::ffi::va::VAImage>() };
         // SAFETY: the surface is live and the output is a live local.

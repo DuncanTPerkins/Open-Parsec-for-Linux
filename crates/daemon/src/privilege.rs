@@ -48,10 +48,6 @@ fn groups(uid: Uid) -> io::Result<(Gid, Vec<Gid>)> {
     // Never inherit the installer's groups or the owner's admin groups.
     // GPU drivers may open additional render nodes before a user logs in.
     let mut graphics = Vec::new();
-    if devices::portal() {
-        // The attended stream uses software encoding and needs no GPU groups.
-        return Ok((Gid::from_raw(primary), graphics));
-    }
     for name in [c"render", c"video"] {
         // SAFETY: constant C string, copy the numeric result synchronously.
         let gid = unsafe {
@@ -99,11 +95,56 @@ fn verify_worker() -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn standard() -> bool {
+    std::env::var("OPEN_PARSEC_STANDARD").as_deref() == Ok("1")
+}
+
+// The GUI keeps the pipe open as the worker's lifetime lease. Secrets are
+// never placed in the process environment, command line or a settings file.
+fn read_token(mut pipe: impl io::BufRead) -> io::Result<String> {
+    use io::{BufRead, Read};
+    let mut line = String::new();
+    pipe.by_ref().take(8193).read_line(&mut line)?;
+    if !line.ends_with('\n')
+        || line.len() < 2
+        || !line
+            .trim_end_matches('\n')
+            .bytes()
+            .all(|c| c.is_ascii_graphic())
+    {
+        return Err(io::Error::other("invalid sign-in response"));
+    }
+    line.pop();
+    Ok(line)
+}
+
+fn panel_worker() -> io::Result<Launch> {
+    use io::Read;
+    verify_worker()?;
+    if !devices::portal()
+        || owner(std::env::var("OPEN_PARSEC_OWNER_UID").ok().as_deref())? != process::geteuid()
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let session = read_token(io::stdin().lock())?;
+    let listener = crate::channel::prebind()?;
+    std::thread::Builder::new()
+        .name("panel-watch".into())
+        .spawn(|| {
+            let _ = io::stdin().read_exact(&mut [0]);
+            std::process::exit(0);
+        })?;
+    Ok(Launch { listener, session })
+}
+
 /// Called only for the hosting role. An ordinary user can still run the
 /// standalone host directly, without gaining access to any additional device.
 pub(crate) fn prepare() -> io::Result<Option<Launch>> {
     thread::set_no_new_privs(true)?;
     process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    if standard() {
+        return panel_worker().map(Some);
+    }
     if !process::geteuid().is_root() {
         verify_worker()?;
         return Ok(None);
@@ -191,6 +232,14 @@ pub(crate) fn serve() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_pipe_requires_a_bounded_token_and_newline() {
+        assert_eq!(read_token(&b"test-token\n"[..]).unwrap(), "test-token");
+        for bad in ["", "partial", "\n", "a b\n", &("a".repeat(8193) + "\n")] {
+            assert!(read_token(bad.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn owner_parser_rejects_root_sentinels_and_missing_values() {

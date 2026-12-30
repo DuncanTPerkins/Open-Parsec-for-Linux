@@ -1395,6 +1395,7 @@ async fn session_loop<S: Signaling>(
         // it (docs/07-platforms.md section 5.1).
         for (uid, said) in channel::take_said() {
             if let Some(text) = channel::is_clipboard(&said)
+                && !lowlat_common::devices::portal()
                 && seat::active_uid() == Some(uid)
             {
                 app::clipboard_to_guests(seam, settings, text.as_bytes());

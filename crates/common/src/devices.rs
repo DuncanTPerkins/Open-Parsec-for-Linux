@@ -19,6 +19,29 @@ pub fn portal() -> bool {
     std::env::var_os("OPEN_PARSEC_PORTAL_CAPTURE").is_some_and(|v| v != "0")
 }
 
+fn runtime(uid: u32, standard: bool) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Component, PathBuf};
+    let mut path = PathBuf::from(format!("/run/user/{uid}"));
+    if standard {
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            path = xdg.into();
+        }
+        path.push("app/io.github.DuncanTPerkins.OpenParsec/host");
+        if !path.is_absolute()
+            || path.components().any(|part| part == Component::ParentDir)
+            || std::env::var_os("OPEN_PARSEC_RUNTIME_DIR").as_deref() != Some(path.as_os_str())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(path)
+}
+
 /// Connect to one of the desktop companion's per-user endpoints. Only the
 /// worker's own UID is trusted, even if the named socket has been replaced.
 pub fn owner_socket(name: &str) -> io::Result<std::os::unix::net::UnixStream> {
@@ -27,7 +50,8 @@ pub fn owner_socket(name: &str) -> io::Result<std::os::unix::net::UnixStream> {
     if uid == 0 || !matches!(name, "open-parsec-portal.sock" | "open-parsec-input.sock") {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
-    let address = net::SocketAddrUnix::new(format!("/run/user/{uid}/{name}"))?;
+    let standard = std::env::var_os("OPEN_PARSEC_STANDARD").is_some_and(|s| s == "1");
+    let address = net::SocketAddrUnix::new(runtime(uid, standard)?.join(name))?;
     let fd = net::socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
@@ -35,7 +59,10 @@ pub fn owner_socket(name: &str) -> io::Result<std::os::unix::net::UnixStream> {
         None,
     )?;
     net::connect(&fd, &address)?;
-    if sockopt::socket_peercred(&fd)?.uid.as_raw() != uid {
+    let peer = sockopt::socket_peercred(&fd)?;
+    // SAFETY: getppid only reads the calling process's parent PID.
+    if peer.uid.as_raw() != uid || (standard && peer.pid.as_raw_pid() != unsafe { libc::getppid() })
+    {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     let socket = std::os::unix::net::UnixStream::from(fd);
@@ -232,6 +259,46 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_child_authenticates_its_parent_and_rejects_public_directories() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::net::UnixListener;
+        const CHILD: &str = "OPEN_PARSEC_TEST_STANDARD_CHILD";
+        if let Ok(expected) = std::env::var(CHILD) {
+            assert_eq!(
+                owner_socket("open-parsec-portal.sock").is_ok(),
+                expected == "accept"
+            );
+            return;
+        }
+        // SAFETY: query the current test user. The Standard worker refuses root.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("op-sock-{}", std::process::id()));
+        let directory = root.join("app/io.github.DuncanTPerkins.OpenParsec/host");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&directory)
+            .unwrap();
+        let listener = UnixListener::bind(directory.join("open-parsec-portal.sock")).unwrap();
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "devices::tests::standard_child_authenticates_its_parent_and_rejects_public_directories"])
+            .env("XDG_RUNTIME_DIR", &root)
+            .env("OPEN_PARSEC_STANDARD", "1")
+            .env("OPEN_PARSEC_RUNTIME_DIR", &directory);
+        assert!(run.env(CHILD, "accept").status().unwrap().success());
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(run.env(CHILD, "deny").status().unwrap().success());
+        drop(listener);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn private_pair_authenticates_the_creator_without_a_shared_path() {

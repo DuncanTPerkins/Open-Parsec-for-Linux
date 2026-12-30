@@ -1381,14 +1381,21 @@ impl Stream {
     /// The same, raising what only this loop can know: what it is capturing
     /// now, and that it cannot continue.
     pub fn announcing(config: Config, raise: Option<crate::events::Sender>) -> Self {
-        let mut config = config;
-        if crate::portal::enabled() {
-            // A portal denial must never fall through to direct screen capture.
-            config.backend = Some(Backend::Software);
+        Self::with_portal(config, raise, crate::portal::Slot::default())
+    }
+
+    fn with_portal(
+        mut config: Config,
+        raise: Option<crate::events::Sender>,
+        portal: crate::portal::Slot,
+    ) -> Self {
+        if portal.attended {
+            // OPV2 always supplies SDR NV12. Encoder selection is independent
+            // of capture, and a denial can never fall through to a KMS read.
             config.display = false;
-            config.width = 1280;
-            config.height = 720;
-            config.fps = 30;
+            config.output = None;
+            config.ten_bit = false;
+            config.chroma_444 = false;
             config.accept_microphone = false;
         }
         if config.backend == Some(Backend::Software) {
@@ -1401,7 +1408,7 @@ impl Stream {
             pool: Pool::new(POOL_SLOTS, max_frame_bytes()),
             audio: crate::audio::pool(),
             held_sound: std::sync::Mutex::new(None),
-            portal: crate::portal::Slot::default(),
+            portal,
             sound_demand: AtomicU32::new(0),
             sound_epoch: AtomicU32::new(0),
             sound_live: config.audio.as_ref().map_or_else(
@@ -1505,8 +1512,24 @@ impl Stream {
             })
     }
 
-    pub(crate) fn reserve_portal(&self) -> std::io::Result<Arc<crate::portal::Grant>> {
-        self.shared.portal.reserve()
+    pub(crate) fn reserve_portal(
+        &self,
+        config: &Config,
+    ) -> std::io::Result<Arc<crate::portal::Grant>> {
+        let grant = self.shared.portal.reserve()?;
+        self.publish_portal(&grant, config);
+        Ok(grant)
+    }
+
+    // Publish the negotiated size before the guest learns its coordinate
+    // space or receives any stream metadata. Each grant is a new source.
+    fn publish_portal(&self, grant: &crate::portal::Grant, config: &Config) {
+        let video = grant.video;
+        self.shared.publish_picture(video.width, video.height);
+        self.shared.refused.store(0, Ordering::Release);
+        grant.set_fps(config.fps);
+        let fps = grant.select_encoder(config.backend == Some(Backend::Software));
+        settle_pace(&self.shared, fps, video.refresh);
     }
 
     /// Capture a different output, without ending anybody's session.
@@ -1518,7 +1541,7 @@ impl Stream {
     /// Nothing is special-cased for two outputs of equal size, because the
     /// content is entirely different and the refresh is owed either way.
     pub fn select_output(&self, id: Option<String>) {
-        if crate::portal::enabled() {
+        if self.shared.portal.attended {
             return;
         }
         let Some(outputs) = self.outputs.as_ref() else {
@@ -1548,7 +1571,12 @@ impl Stream {
         self.shared.publish_place(place);
     }
 
-    pub fn set_video(&self, video: LiveVideo) {
+    pub fn set_video(&self, mut video: LiveVideo) {
+        if self.shared.portal.attended
+            && let Some(grant) = self.shared.portal.current()
+        {
+            video.fps = grant.set_fps(video.fps);
+        }
         let Ok(mut held) = self.shared.video.lock() else {
             return;
         };
@@ -1577,6 +1605,13 @@ impl Stream {
     /// what it was configured with describes a stream nobody is producing
     /// (docs/05-host.md section 7).
     pub fn picture(&self) -> Option<(u32, u32)> {
+        if self.shared.portal.attended {
+            return self
+                .shared
+                .portal
+                .current()
+                .map(|grant| (grant.video.width, grant.video.height));
+        }
         let packed = self.shared.picture.load(Ordering::Acquire);
         if packed == 0 {
             return None;
@@ -2150,31 +2185,6 @@ fn run(
             );
         }
 
-        // **Resolved on every rebuild, not once.** A display can move to
-        // another card while this is running, and the rebuild that follows it
-        // is the only chance to build an encoder that can take its frames.
-        let backend = match config.backend {
-            Some(chosen) => chosen,
-            None => follow_display(&config),
-        };
-
-        lowlat_common::log_info!(
-            "stream: encoding w={} h={} fps={} ceiling_mbps={:.1} codec={:?} backend={:?}",
-            config.width,
-            config.height,
-            config.fps,
-            config.configured_mbps,
-            config.codec,
-            backend
-        );
-        // **The third encoder is preferred only when asked, and never wins an
-        // argument with a named backend.** A device that cannot serve it has
-        // already logged why by the time this falls through to the pair that
-        // always could.
-        let prefer_vulkan = (config.prefer_vulkan
-            || std::env::var("LOWLAT_VULKAN_ENCODE").is_ok_and(|value| value == "1"))
-            && config.backend.is_none()
-            && config.display;
         // **What this run will produce, published before it produces it.** A
         // status read from the configuration says what was asked for; a guest
         // can move the codec and the depth underneath it, and only the loop
@@ -2186,26 +2196,10 @@ fn run(
                 | u32::from(config.chroma_444) << 9,
             Ordering::Release,
         );
-        let vulkan_exit = if prefer_vulkan {
-            run_vulkan(shared, arrivals, config.clone(), &mut roster)
+        let exit = if shared.portal.attended {
+            run_portal(shared, arrivals, &config, &mut roster)
         } else {
-            None
-        };
-        let exit = match vulkan_exit {
-            Some(exit) => exit,
-            None => match backend {
-                Backend::Software => run_software(shared, arrivals, config.clone(), &mut roster),
-                Backend::Open => run_open(shared, arrivals, config.clone(), &mut roster),
-                Backend::Vendor => run_vendor(shared, arrivals, config.clone(), &mut roster),
-            },
-        };
-        // Retry only encoder setup and only after the ordinary preference
-        // downgrade reaches the 8-bit H.264 baseline.
-        let exit = if automatic_software(&config, &exit) {
-            lowlat_common::log_warn!("stream: hardware encoding unavailable, trying CPU H.264");
-            run_software(shared, arrivals, config.clone(), &mut roster)
-        } else {
-            exit
+            run_direct(shared, arrivals, &config, &mut roster)
         };
         match exit {
             Exit::Stopped => return,
@@ -2231,7 +2225,8 @@ fn run(
                 // this. **Remembered as it goes**, because the guests keep
                 // declaring what they prefer and the loop would otherwise want
                 // it back, rebuild, and fail again on every pass.
-                if let Some((bit, dropped)) = degrade(&mut config) {
+                let revoked = shared.portal.attended && reason == status::CAPTURE_UNAVAILABLE;
+                if !revoked && let Some((bit, dropped)) = degrade(&mut config) {
                     shared.refused.fetch_or(bit, Ordering::Relaxed);
                     lowlat_common::log_warn!(
                         "stream: {} could not be configured here (reason={}), dropping {} and \
@@ -2242,7 +2237,11 @@ fn run(
                         config
                             .output
                             .as_deref()
-                            .unwrap_or("the first output that is lit")
+                            .unwrap_or(if shared.portal.attended {
+                                "the shared portal monitor"
+                            } else {
+                                "the first output that is lit"
+                            })
                     );
                     continue;
                 }
@@ -2270,17 +2269,21 @@ fn run(
                 // So the device is asked again for a while before anybody is
                 // told, at the same pace the wait below sets.
                 let since = *refused_since.get_or_insert_with(lowlat_common::clock::Time::now);
-                if lowlat_common::clock::elapsed_ms(since) < REFUSAL_GRACE_MS {
+                if !revoked && lowlat_common::clock::elapsed_ms(since) < REFUSAL_GRACE_MS {
                     std::thread::sleep(IDLE_WAIT);
                     continue;
                 }
                 {
-                    lowlat_common::log_error!(
-                        "stream: no encoder for codec={:?}, ending {} guest(s), reason={}",
-                        config.codec,
-                        occupied_seats(shared),
-                        reason
-                    );
+                    if revoked {
+                        lowlat_common::log_info!("stream: portal share ended");
+                    } else {
+                        lowlat_common::log_error!(
+                            "stream: no encoder for codec={:?}, ending {} guest(s), reason={}",
+                            config.codec,
+                            occupied_seats(shared),
+                            reason
+                        );
+                    }
                     kick_all(shared, &roster.active, reason);
                     // **Nobody could be served, and every guest was told.**
                     // The loop goes back to waiting rather than dying, but for
@@ -2959,6 +2962,133 @@ fn render_nodes(
     nodes
 }
 
+fn run_direct(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    config: &Config,
+    roster: &mut Roster,
+) -> Exit {
+    // **Resolved on every rebuild, not once.** A display can move to
+    // another card while this is running, and the rebuild that follows it
+    // is the only chance to build an encoder that can take its frames.
+    let backend = match config.backend {
+        Some(chosen) => chosen,
+        None => follow_display(config),
+    };
+
+    lowlat_common::log_info!(
+        "stream: encoding w={} h={} fps={} ceiling_mbps={:.1} codec={:?} backend={:?}",
+        config.width,
+        config.height,
+        config.fps,
+        config.configured_mbps,
+        config.codec,
+        backend
+    );
+    // **The third encoder is preferred only when asked, and never wins an
+    // argument with a named backend.** A device that cannot serve it has
+    // already logged why by the time this falls through to the pair that
+    // always could.
+    let prefer_vulkan = (config.prefer_vulkan
+        || std::env::var("LOWLAT_VULKAN_ENCODE").is_ok_and(|value| value == "1"))
+        && config.backend.is_none()
+        && config.display;
+    let vulkan_exit = if prefer_vulkan {
+        run_vulkan(shared, arrivals, config.clone(), roster)
+    } else {
+        None
+    };
+    let exit = match vulkan_exit {
+        Some(exit) => exit,
+        None => match backend {
+            Backend::Software => run_software(shared, arrivals, config.clone(), roster),
+            Backend::Open => run_open(shared, arrivals, config.clone(), roster),
+            Backend::Vendor => run_vendor(shared, arrivals, config.clone(), roster),
+        },
+    };
+    // Retry only encoder setup and only after the ordinary preference
+    // downgrade reaches the 8-bit H.264 baseline.
+    if automatic_software(config, &exit) {
+        lowlat_common::log_warn!("stream: hardware encoding unavailable, trying CPU H.264");
+        run_software(shared, arrivals, config.clone(), roster)
+    } else {
+        exit
+    }
+}
+
+// Portal buffers live in system memory, so a render node need not belong
+// to the display GPU. Auto tries the available hardware for this codec
+// before the outer loop drops HEVC and tries H.264. Only H.264 has a CPU
+// implementation. A named encoder remains a pin.
+fn portal_encoders(backend: Option<Backend>, codec: Codec, nvidia: bool) -> &'static [Backend] {
+    use Backend::{Open, Software, Vendor};
+    match backend {
+        Some(Vendor) => &[Vendor],
+        Some(Open) => &[Open],
+        Some(Software) => &[Software],
+        None => match (nvidia, codec) {
+            (true, Codec::H264) => &[Vendor, Open, Software],
+            (true, Codec::H265) => &[Vendor, Open],
+            (false, Codec::H264) => &[Open, Software],
+            (false, Codec::H265) => &[Open],
+        },
+    }
+}
+
+fn run_portal(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    config: &Config,
+    roster: &mut Roster,
+) -> Exit {
+    let nvidia = std::path::Path::new("/dev/nvidiactl").exists();
+    let mut exit = Exit::Failed(status::ENCODER_UNAVAILABLE);
+    for &backend in portal_encoders(config.backend, config.codec, nvidia) {
+        // Never keep the authorization alive across a potentially blocking
+        // encoder call. Disconnect must shut down the source immediately.
+        let Some(grant) = shared.portal.current() else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        let candidate = Config {
+            backend: Some(backend),
+            width: grant.video.width,
+            height: grant.video.height,
+            fps: grant.select_encoder(backend == Backend::Software),
+            ..config.clone()
+        };
+        drop(grant);
+        lowlat_common::log_info!(
+            "stream: portal NV12 {}x{} at {} fps, codec={:?} backend={backend:?}",
+            candidate.width,
+            candidate.height,
+            candidate.fps,
+            candidate.codec
+        );
+        exit = match backend {
+            Backend::Vendor => run_vendor(shared, arrivals, candidate, roster),
+            Backend::Open => run_open(shared, arrivals, candidate, roster),
+            Backend::Software => run_software(shared, arrivals, candidate, roster),
+        };
+        if !matches!(
+            exit,
+            Exit::Failed(
+                status::ENCODER_UNAVAILABLE | status::ENCODER_CAPABILITIES | status::ENCODE_FAILED
+            )
+        ) {
+            break;
+        }
+        if exit == Exit::Failed(status::ENCODE_FAILED) {
+            // A new encoder has no references from the previous device.
+            for guest in &mut roster.guests {
+                guest.mark_skipping();
+            }
+            shared.epoch.fetch_add(1, Ordering::Release);
+        }
+        lowlat_common::log_warn!("stream: portal encoder {backend:?} failed, {exit:?}");
+    }
+    exit
+}
+
 fn automatic_software(config: &Config, exit: &Exit) -> bool {
     config.backend.is_none()
         && config.codec == Codec::H264
@@ -3075,6 +3205,17 @@ fn run_open(
         ..config
     };
 
+    let level_idc = if shared.portal.attended {
+        let Some(level) = portal_level(config.codec, width, height, config.fps) else {
+            return Exit::Failed(status::ENCODER_CAPABILITIES);
+        };
+        level
+    } else {
+        match config.codec {
+            Codec::H264 => H264_LEVEL,
+            Codec::H265 => H265_LEVEL,
+        }
+    };
     let (codec, params) = match config.codec {
         Codec::H264 => (
             lowlat_encode::vaapi::Codec::H264,
@@ -3082,7 +3223,7 @@ fn run_open(
                 width: config.width,
                 height: config.height,
                 fps: config.fps,
-                level_idc: H264_LEVEL,
+                level_idc,
                 log2_max_frame_num_minus4: 4,
                 log2_max_poc_lsb_minus4: 4,
                 max_num_ref_frames: 1,
@@ -3094,7 +3235,7 @@ fn run_open(
                 width: config.width,
                 height: config.height,
                 fps: config.fps,
-                level_idc: H265_LEVEL,
+                level_idc,
                 log2_max_poc_lsb_minus4: 4,
                 max_num_ref_frames: 1,
                 transform_depth: lowlat_encode::h265::TRANSFORM_HIERARCHY_DEPTH,
@@ -3340,6 +3481,51 @@ fn run_vendor(
 /// what this resolution needs, and a strict decoder refuses the stream.
 const H264_LEVEL: u32 = 42;
 const H265_LEVEL: u32 = 123;
+
+// VA-API takes a host-supplied level in both the sequence headers and
+// the driver parameters. Select the minimum picture/rate level at least
+// as high as the historical 1080p60 defaults (H.264 A.3, H.265 A.4).
+fn portal_level(codec: Codec, width: u32, height: u32, fps: u32) -> Option<u32> {
+    // (level_idc, maximum picture size, maximum units per second).
+    // AVC counts 16x16 macroblocks, HEVC counts coded luma samples.
+    let (w, h, limits): (u32, u32, &[(u32, u64, u64)]) = match codec {
+        Codec::H264 => (
+            width.div_ceil(16),
+            height.div_ceil(16),
+            &[
+                (H264_LEVEL, 8_704, 522_240),
+                (50, 22_080, 589_824),
+                (51, 36_864, 983_040),
+                (52, 36_864, 2_073_600),
+                (60, 139_264, 4_177_920),
+                (61, 139_264, 8_355_840),
+                (62, 139_264, 16_711_680),
+            ],
+        ),
+        Codec::H265 => {
+            let (w, h) = lowlat_encode::h265::coded_size(width, height);
+            (
+                w,
+                h,
+                &[
+                    (H265_LEVEL, 2_228_224, 133_693_440),
+                    (150, 8_912_896, 267_386_880),
+                    (153, 8_912_896, 534_773_760),
+                    (156, 8_912_896, 1_069_547_520),
+                    (180, 35_651_584, 1_069_547_520),
+                    (183, 35_651_584, 2_139_095_040),
+                    (186, 35_651_584, 4_278_190_080),
+                ],
+            )
+        }
+    };
+    let units = u64::from(w) * u64::from(h);
+    let axis = u64::from(w.max(h));
+    limits.iter().find_map(|&(level, size, rate)| {
+        (units <= size && axis * axis <= 8 * size && units * u64::from(fps) <= rate)
+            .then_some(level)
+    })
+}
 
 /// The rate an encoder opens at, before the controller has said anything.
 fn start_bps(config: &Config) -> u32 {
@@ -3888,10 +4074,13 @@ fn encode_loop<E: Encoder + FromDevice>(
     let mut display = display;
     // A portal stream has exactly one source. Failure to obtain it must
     // never expose a physical output or send synthetic test pictures.
-    let mut portal = if crate::portal::enabled() {
+    let mut portal = if shared.portal.attended {
         let Ok(source) = shared.portal.source() else {
             return Exit::Failed(status::CAPTURE_UNAVAILABLE);
         };
+        if (source.video.width, source.video.height) != (config.width, config.height) {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        }
         Some(source)
     } else {
         None
@@ -3924,8 +4113,9 @@ fn encode_loop<E: Encoder + FromDevice>(
         Codec::H264 => Marker::BLUE,
         Codec::H265 => Marker::GREEN,
     };
-    let mut source =
-        Synthetic::with_detail(config.width, config.height, config.detail_rows).with_marker(marker);
+    let mut synthetic = (display.is_none() && portal.is_none()).then(|| {
+        Synthetic::with_detail(config.width, config.height, config.detail_rows).with_marker(marker)
+    });
     // The configuration speaks decimal megabits; the control path runs in
     // mebibits. Converted once, here and at the live change below.
     let mut budget = Budget::new(
@@ -3972,7 +4162,7 @@ fn encode_loop<E: Encoder + FromDevice>(
     let mut interval_ms = 1000.0 / f64::from(live.fps.max(1));
     let mut next_frame_ms = 0.0f64;
     let mut previous_submit: Option<lowlat_common::clock::Time> = None;
-    let mut force_keyframe = false;
+    let mut force_keyframe = portal.is_some();
     // When a picture was last actually submitted, which is what the heartbeat
     // measures from. Starts long ago, so the first frame is never suppressed.
     let mut forced_ms = f64::MIN;
@@ -4086,7 +4276,10 @@ fn encode_loop<E: Encoder + FromDevice>(
         // the encoder is rebuilt, fails the same way, drops it again, and the
         // stream spends itself rebuilding. Cleared when the output moves,
         // because the refusal belonged to a device rather than to the guests.
-        let asked = consensus(shared, active) & !shared.refused.load(Ordering::Relaxed);
+        let mut asked = consensus(shared, active) & !shared.refused.load(Ordering::Relaxed);
+        if portal.is_some() {
+            asked &= !(lowlat_core::init::FLAG_10BIT | lowlat_core::init::FLAG_COLOR444);
+        }
         let wanted = if config.backend != Some(Backend::Software)
             && asked & lowlat_core::init::FLAG_HEVC != 0
         {
@@ -4381,7 +4574,11 @@ fn encode_loop<E: Encoder + FromDevice>(
             // only when the counter moved, so an unchanged stream pays one
             // load a pass.
             if take_live_video(shared, &mut video_seen, &mut live) {
-                if config.backend == Some(Backend::Software) {
+                if let Some(source) = &portal {
+                    live.fps = source
+                        .video
+                        .fps(live.fps, config.backend == Some(Backend::Software));
+                } else if config.backend == Some(Backend::Software) {
                     live.fps = live.fps.min(config.fps);
                 }
                 interval_ms = 1000.0 / f64::from(live.fps.max(1));
@@ -4404,12 +4601,13 @@ fn encode_loop<E: Encoder + FromDevice>(
                 lowlat_common::clock::Time::now(),
             ));
 
+            let from_portal = portal.is_some();
             let (cpu_frame, changed) = if let Some(source) = portal.as_mut() {
                 match source.acquire() {
                     Ok((frame, changed)) => (Some(frame), changed),
                     Err(_) => return Exit::Failed(status::CAPTURE_UNAVAILABLE),
                 }
-            } else if display.is_none() {
+            } else if let Some(source) = synthetic.as_mut() {
                 (Some(source.acquire()), true)
             } else {
                 (None, ready.is_none_or(|got| got.changed))
@@ -4508,7 +4706,15 @@ fn encode_loop<E: Encoder + FromDevice>(
             // frame would turn a suppressed stream into a spinning one.
             let queued = match (send, &cpu_frame, display.as_deref_mut()) {
                 (false, _, _) => false,
-                (true, Some(frame), _) => encoder.submit(frame, force_keyframe).is_ok(),
+                (true, Some(frame), _) => match encoder.submit(frame, force_keyframe) {
+                    Ok(()) => true,
+                    // A refusal with an empty queue is not back pressure.
+                    // In auto mode let the next encoder try this grant.
+                    Err(_) if from_portal && in_flight.is_empty() => {
+                        return Exit::Failed(status::ENCODE_FAILED);
+                    }
+                    Err(_) => false,
+                },
                 (true, None, Some(desktop)) => {
                     match encoder.submit_display(desktop, force_keyframe) {
                         Ok(queued) => queued,
@@ -5709,6 +5915,209 @@ mod tests {
             full_fps: false,
             cg_level: 1,
         }
+    }
+
+    #[test]
+    fn portal_vaapi_levels_cover_high_resolution_and_refresh() {
+        use Codec::{H264, H265};
+        assert_eq!(portal_level(H264, 1920, 1080, 60), Some(42));
+        assert_eq!(portal_level(H265, 1920, 1080, 60), Some(123));
+        assert_eq!(portal_level(H264, 3840, 2160, 60), Some(52));
+        assert_eq!(portal_level(H265, 3840, 2160, 60), Some(153));
+        assert_eq!(portal_level(H264, 3840, 2160, 120), Some(60));
+        assert_eq!(portal_level(H265, 3840, 2160, 120), Some(156));
+        assert_eq!(portal_level(H265, 7680, 4320, 240), None);
+    }
+
+    #[test]
+    fn portal_auto_tries_hardware_before_software_and_honours_pins() {
+        use Backend::{Open, Software, Vendor};
+        assert_eq!(portal_encoders(None, Codec::H265, true), &[Vendor, Open]);
+        assert_eq!(
+            portal_encoders(None, Codec::H264, true),
+            &[Vendor, Open, Software]
+        );
+        assert_eq!(portal_encoders(None, Codec::H264, false), &[Open, Software]);
+        assert_eq!(portal_encoders(Some(Open), Codec::H264, true), &[Open]);
+        assert_eq!(portal_encoders(Some(Vendor), Codec::H265, false), &[Vendor]);
+    }
+
+    // Only the Unix socket pair and synthetic NV12 samples feed this stream.
+    // The ignored GPU checks use real upload and encode with capture disabled.
+    fn portal_session(backend: Backend, width: u32, height: u32, refresh: u32) {
+        use lowlat_core::init::{FLAG_10BIT, FLAG_BASE, FLAG_COLOR444, FLAG_HEVC};
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixStream;
+
+        let mut config = test_config(Codec::H264);
+        config.backend = Some(backend);
+        if backend == Backend::Software
+            && std::env::var("OPEN_PARSEC_TEST_AUTO_FALLBACK").as_deref() == Ok("1")
+        {
+            config.backend = None;
+            config.codec = Codec::H265;
+        }
+        config.fps = 0;
+        config.full_fps = true;
+        let mut portal = crate::portal::Slot::default();
+        portal.attended = true;
+        let stream = Stream::with_portal(config.clone(), None, portal);
+        let (host, mut agent) = UnixStream::pair().unwrap();
+        let stop = agent.try_clone().unwrap();
+        let feed = std::thread::spawn(move || {
+            let mut command = [0];
+            agent.read_exact(&mut command).unwrap();
+            assert_eq!(command, *b"S");
+            agent
+                .write_all(&crate::portal::header(5, width, height, refresh, 1))
+                .unwrap();
+            let mut full_frames = 0;
+            let pixels = vec![96; (width * height * 3 / 2) as usize];
+            while agent.read_exact(&mut command).is_ok() {
+                let response = match command {
+                    [b'K'] => {
+                        full_frames += 1;
+                        agent
+                            .write_all(b"F")
+                            .and_then(|()| agent.write_all(&pixels))
+                    }
+                    [b'F'] if full_frames > 0 => agent.write_all(b"="),
+                    _ => panic!("missing full-frame request"),
+                };
+                if response.is_err() {
+                    break;
+                }
+            }
+            full_frames
+        });
+        let grant = stream.shared.portal.attach(host).unwrap();
+        stream.publish_portal(&grant, &config);
+        let expected_fps = if backend == Backend::Software {
+            60
+        } else {
+            refresh
+        };
+        // These answers are needed by admission, before the first seat.
+        assert_eq!(stream.picture(), Some((width, height)));
+        let initial_fps = if config.backend.is_none() {
+            refresh
+        } else {
+            expected_fps
+        };
+        assert_eq!(stream.video().fps, initial_fps);
+        let wake = lowlat_net::Wake::new().unwrap();
+        let seat = stream
+            .seats()
+            .take(wake.handle().unwrap(), wake.handle().unwrap())
+            .unwrap();
+        let extra = FLAG_10BIT | FLAG_COLOR444;
+        seat.declare(FLAG_BASE | extra);
+        let receive = |codec| {
+            let mut bytes = Vec::new();
+            let mut frames = 0;
+            until("encoded portal frames", || {
+                assert_eq!(seat.kicked(), None);
+                while let Some(frame) = seat.next_frame() {
+                    if seat.colour() == Some((codec, false, false)) {
+                        assert!(frame.bytes().starts_with(&[0, 0, 0, 1]));
+                        if frames < 3 && (frame.keyframe() || frames != 0) {
+                            bytes.extend_from_slice(frame.bytes());
+                            frames += 1;
+                        }
+                    }
+                }
+                frames >= 3
+            });
+            bytes
+        };
+        let initial = receive(Codec::H264);
+        assert_eq!(stream.video().fps, expected_fps);
+        assert!(grant.clipboard());
+        let mut live = stream.video();
+        live.fps = 48;
+        stream.set_video(live);
+        assert_eq!(stream.video().fps, 48);
+        live.fps = 0;
+        stream.set_video(live);
+        assert_eq!(stream.video().fps, expected_fps);
+        seat.declare(FLAG_BASE | extra | FLAG_HEVC);
+        seat.request_reconfigure();
+        let expect = if backend == Backend::Software {
+            Codec::H264
+        } else {
+            Codec::H265
+        };
+        let changed = receive(expect);
+        assert_eq!(stream.video().fps, expected_fps);
+        stop.shutdown(Shutdown::Both).unwrap();
+        until("revoke the portal grant", || seat.kicked().is_some());
+        assert_eq!(seat.kicked(), Some(status::CAPTURE_UNAVAILABLE));
+        assert!(!grant.clipboard());
+        assert_eq!(
+            feed.join().unwrap(),
+            if backend == Backend::Software { 1 } else { 2 }
+        );
+        drop(seat);
+        drop(grant);
+        assert!(stream.picture().is_none());
+
+        // Optional independent decoder check, with synthetic bytes on stdin.
+        if std::env::var("OPEN_PARSEC_TEST_FFPROBE").as_deref() == Ok("1") {
+            use std::process::{Command, Stdio};
+            for (codec, units) in [(Codec::H264, initial), (expect, changed)] {
+                let name = if codec == Codec::H264 { "h264" } else { "hevc" };
+                let mut probe = Command::new("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-f",
+                        name,
+                        "-count_frames",
+                        "-show_entries",
+                        "stream=codec_name,width,height,pix_fmt,nb_read_frames",
+                        "-of",
+                        "csv=p=0",
+                        "pipe:0",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                probe.stdin.take().unwrap().write_all(&units).unwrap();
+                let result = probe.wait_with_output().unwrap();
+                assert!(result.status.success());
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stdout).trim(),
+                    format!("{name},{width},{height},yuv420p,3")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn portal_software_stream_uses_source_dimensions_and_releases_consent() {
+        portal_session(Backend::Software, 1920, 1080, 144);
+    }
+
+    #[test]
+    #[ignore = "large synthetic CPU encoding test"]
+    fn portal_software_4k() {
+        portal_session(Backend::Software, 3840, 2160, 60);
+    }
+
+    #[test]
+    #[ignore = "requires NVENC H.264 and HEVC"]
+    fn portal_nvenc_upload_and_codec_rebuild() {
+        portal_session(Backend::Vendor, 2560, 1440, 120);
+        portal_session(Backend::Vendor, 3840, 2160, 60);
+    }
+
+    #[test]
+    #[ignore = "requires a VA-API render node with H.264 and HEVC encoding"]
+    fn portal_vaapi_upload_and_codec_rebuild() {
+        portal_session(Backend::Open, 2560, 1440, 120);
+        portal_session(Backend::Open, 3840, 2160, 60);
     }
 
     #[test]

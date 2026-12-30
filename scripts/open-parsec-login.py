@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Sign in using the native helper. No credentials go through the control panel."""
+"""Sign in to Parsec in a separate process. Passwords stay in this process."""
 import argparse
 import getpass
 import json
@@ -126,10 +126,12 @@ def login_ui_dir():
         if runtime.is_dir():
             sys.path.insert(0, str(runtime))
         return root / "apps/control"
+    if here.parent == Path("/app/lib/openparsec"):
+        return here.parent
     return here.parents[1] / "apps/control"
 
 
-def graphical_login(no_start):
+def graphical_login(no_start, standard_fd=None):
     import threading
     ui = login_ui_dir()
     sys.path.insert(0, str(ui))
@@ -149,6 +151,10 @@ def graphical_login(no_start):
             self.pending = self.success = False
             self.message = ""
             self.finished.connect(self.done, Qt.QueuedConnection)
+
+        @Property(bool, constant=True)
+        def standard(self):
+            return standard_fd is not None
 
         @Property(bool, constant=True)
         def restart(self):
@@ -178,10 +184,15 @@ def graphical_login(no_start):
             try:
                 token = authenticate(email, password, code)
                 del password, code
-                argv = ["/usr/bin/pkexec", "--disable-internal-agent", str(Path(__file__).resolve()), "--install-stdin"]
-                if no_start:
-                    argv.append("--no-start")
-                subprocess.run(argv, input=token.encode("ascii"), check=True)
+                if standard_fd is not None:
+                    import socket
+                    with socket.socket(fileno=standard_fd) as channel:
+                        channel.sendall(token.encode("ascii"))
+                else:
+                    argv = ["/usr/bin/pkexec", "--disable-internal-agent", str(Path(__file__).resolve()), "--install-stdin"]
+                    if no_start:
+                        argv.append("--no-start")
+                    subprocess.run(argv, input=token.encode("ascii"), check=True)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.finished.emit(str(error) if isinstance(error, ValueError)
                                    else _("Approval cancelled or session installation failed."))
@@ -217,6 +228,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--standard-fd", type=int, help=argparse.SUPPRESS)
     group.add_argument("--gui", action="store_true", help="open the desktop sign-in window (default)")
     group.add_argument("--install", action="store_true", help="sign in interactively from a terminal as root")
     group.add_argument("--install-stdin", action="store_true", help=argparse.SUPPRESS)
@@ -227,6 +239,10 @@ def main():
     if not (args.install or args.install_stdin or args.logout or args.migrate):
         if not os.geteuid():
             parser.error("Run the graphical helper as your desktop user.")
+        if args.standard_fd is not None:
+            if args.standard_fd < 3:
+                parser.error("Expected a private sign-in socket.")
+            return graphical_login(True, args.standard_fd)
         return graphical_login(args.no_start)
     if os.geteuid():
         parser.error("This operation requires administrator privileges.")

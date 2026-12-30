@@ -8,7 +8,7 @@ AppPage {
         RowLayout {
             Caption { heading: true; text: t("Screen capture") }
             Toggle {
-                objectName: "portalMode"
+                objectName: "portalMode"; visible: !s.standard
                 text: t("Use the desktop sharing dialog")
                 checked: Boolean(config.portal_capture)
                 enabled: checked || s.features.includes("portal-capture")
@@ -17,7 +17,9 @@ AppPage {
         }
         Caption {
             text: !s.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
-                  config.portal_capture ? t("Apply, start hosting, then choose a screen. Each share accepts one client and uses one 720p SDR screen at up to 30 FPS with software H.264. It ends on disconnect or after two minutes without a client.") :
+                  config.portal_capture ? (s.features.includes("portal-video") ?
+                  t("Share one SDR screen at its source resolution. The desktop and encoder determine the available frame rate. Temporary shares end on disconnect or after two minutes without a client.") :
+                  t("Update the native host to stream at the source resolution and use hardware encoding.")) :
                   t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
             muted: true; compact: true
         }
@@ -28,7 +30,7 @@ AppPage {
                 text: t("Include audio")
             }
             TickBox {
-                id: remoteInput
+                id: remoteInput; objectName: "requestInput"
                 visible: s.features.includes("portal-input") && !s.sharing
                 text: t("Request keyboard and mouse")
             }
@@ -38,25 +40,48 @@ AppPage {
             text: t("Includes all applications routed to the configured audio source.")
             compact: true; muted: true
         }
+        RowLayout {
+            visible: Boolean(config.portal_capture) && !s.sharing
+            TickBox {
+                id: remember; objectName: "rememberShare"
+                visible: s.features.includes("portal-restore")
+                text: t("Remember this screen")
+            }
+            TickBox {
+                id: clip; objectName: "shareClipboard"
+                visible: remoteInput.visible && remoteInput.checked && s.features.includes("portal-clipboard")
+                text: t("Sync text clipboard with owner")
+            }
+        }
         Caption {
-            visible: remoteInput.visible && remoteInput.checked
-            text: t("With input enabled, the picture fills 16∶9 to match the pointer position.")
+            visible: remember.visible && remember.checked
+            text: t("Your desktop can save the selected screen and permissions, including input, audio and clipboard. Sharing stays ready between connections and resumes when hosting starts.")
             compact: true; muted: true
         }
+        RowLayout {
+            visible: Boolean(config.portal_capture) && s.remembered
+            Caption { text: t("Sharing permission saved"); muted: true }
+            ActionButton { text: t("Stop and forget"); onClicked: panel.forgetShare() }
+        }
+        Caption { visible: s.sharing && !!s.source; text: s.source; heading: true }
         RowLayout {
             visible: Boolean(config.portal_capture || s.sharing)
             Caption {
                 text: s.sharing ? t(s.remoteInput ? "Sharing with input" : "Sharing · view only") +
-                      (s.sharedAudio ? "  ·  " + t("Audio") : "") :
+                      (s.sharedAudio ? "  ·  " + t("Audio") : "") + (s.sharedClipboard ? "  ·  " + t("Clipboard") : "") :
                       remoteInput.checked && remoteInput.visible ? "" : t("View only")
             }
             ActionButton {
                 objectName: "portalShare"
+                primary: !s.sharing
                 enabled: s.sharing || (s.features.includes("portal-capture") && !panel.dirty && live.portal && !live.policyMismatch)
                 text: s.sharing ? t("Stop sharing") : t("Choose screen")
                 onClicked: {
                     panel.share(!s.sharing, remoteInput.checked && remoteInput.visible,
-                                shareAudio.checked && shareAudio.visible)
+                                shareAudio.checked && shareAudio.visible,
+                                remember.checked && remember.visible, clip.checked && clip.visible)
+                    remember.checked = false
+                    clip.checked = false
                     remoteInput.checked = false
                     shareAudio.checked = false
                 }
@@ -64,6 +89,7 @@ AppPage {
         }
     }
     Surface {
+        visible: !s.standard
         RowLayout {
             Caption { text: t("Connected displays"); heading: true }
             ActionButton { text: t("Reload screens"); onClicked: panel.refresh_screens() }
@@ -90,7 +116,8 @@ AppPage {
         }
     }
     Repeater {
-        model: config.portal_capture ? [] : panel.screens
+        model: config.portal_capture ? (s.features.includes("portal-video") ?
+               [{number:0, connector:"PipeWire", configurable:false, choices:[], customs:[], modes:[]}] : []) : panel.screens
         Surface {
             id: editor
             required property var modelData
@@ -111,9 +138,9 @@ AppPage {
             GridLayout {
                 columns: 2; columnSpacing: 20; rowSpacing: 12
                 Layout.fillWidth: true
-                Label { text: t("Screen"); Layout.preferredWidth: 154 }
+                Label { visible: !config.portal_capture; text: t("Screen"); Layout.preferredWidth: 154 }
                 Choice {
-                    Layout.fillWidth: true
+                    visible: !config.portal_capture; Layout.fillWidth: true
                     model: editor.screenData.choices.map(x => x || t("Automatic") + "  ·  " + editor.screenData.drm)
                     currentIndex: editor.screenData.choices.indexOf(editor.screenData.selected)
                     onActivated: panel.change(editor.second ? "output2" : "output", editor.screenData.choices[currentIndex])

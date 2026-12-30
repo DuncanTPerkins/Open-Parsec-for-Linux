@@ -99,7 +99,7 @@ outputs = [dict(name=port, connector=port, drm=port, card='card1', enabled=True,
            for i, port in enumerate(['DP-2', 'DP-3'])]
 info = dict(kind='native', boot=True, files=True, version=d.host_setup.VERSION, wayland=True,
             service='active', session='active', audio=True, input=True, outputs=2, blocked='')
-responses = {'describe': dict(major=1, minor=1, version='0.3.0-0', features=['approval', 'logout', 'app-audio'], backends={}),
+responses = {'describe': dict(major=1, minor=2, version=d.host_setup.VERSION, features=['managed-setup', 'approval', 'logout', 'app-audio'], backends={}),
              'version': info['version'], 'setup': (d.control.DEFAULT.copy(), False, True),
              'displays': outputs, 'audio-list': (['Browser'], []), 'journal': 'Visible\nsuppressed',
              'try-modes': 'trial-id', 'hardware': [('NVENC', 'H.264', '')], 'gpu': '24,1,500',
@@ -107,7 +107,7 @@ responses = {'describe': dict(major=1, minor=1, version='0.3.0-0', features=['ap
 
 
 def test_panel():
-    panel.update(sandbox=True)
+    panel.update(sandbox=True, mode='enhanced')
     d.host.side_effect = lambda key, *args: responses.get(key)
     d.bridge.manage.return_value = info.copy()
     panel.initialize()
@@ -214,15 +214,64 @@ def test_panel():
     QTest.qWait(170)
     assert not control('confirmation').property('visible')
     d.bridge.manage.assert_not_called()
-    panel.update(available=False, health=dict(kind='missing', current=False, boot=False))
+    panel.update(available=False, mode='', health={})
+    panel.reopen = Mock() # simulate restarting into the selected mode
+    QTest.qWait(80)
+    assert control('chooseStandard').isVisible() and control('chooseEnhanced').isVisible()
+    panel.render(False, {})
+    control('chooseStandard').click()
+    assert d.i18n.saved('hosting_mode') == 'standard'
+    control('chooseEnhanced').click()
+    assert d.i18n.saved('hosting_mode') == 'enhanced'
+    panel.update(mode='enhanced', health=dict(kind='missing', current=False, boot=False),
+                 installer=dict(available=True, format='pacman', package='fixture.pkg.tar.zst'))
+    panel.openInstaller = Mock()
     win.resize(760, 580)
     QTest.qWait(50)
     assert control('setupButton').isVisible()
     control('setupButton').click()
     QTest.qWait(160)
-    assert control('cancelAction').hasActiveFocus()
-    control('cancelAction').click()
+    panel.openInstaller.assert_called_once_with(False)
     d.bridge.manage.assert_not_called()
+
+    panel.update(available=True, step='configure', health=dict(info, kind='pacman'))
+    d.bridge.manage.return_value = dict(signed_in=False, running=False)
+    QTest.qWait(70)
+    assert control('configureHost').isVisible()
+    control('configureHost').click()
+    wait_for_jobs()
+    d.bridge.manage.assert_called_once_with('install', 'boot')
+    assert panel.status['step'] == 'login'
+    d.bridge.manage.return_value = info.copy()
+    control('wizardNext').click()
+    wait_for_jobs()
+    d.host.assert_any_call('setup-login')
+    assert panel.status['step'] == 'start'
+    control('wizardNext').click()
+    wait_for_jobs()
+    d.host.assert_any_call('service', 'start')
+    assert panel.status['step'] == 'verify'
+    panel.update(mode='standard', standard=True, features=['portal-video', 'portal-capture',
+                 'portal-input', 'portal-restore', 'portal-clipboard'])
+    panel.applied = panel.config = dict(d.control.DEFAULT, portal_capture=True, fps=0)
+    panel.configChanged.emit()
+    panel.render(True, dict(capture_backend='portal'))
+    QTest.qWait(60)
+    control('wizardNext').click()
+    wait_for_jobs()
+    assert panel.page == 'screens' and not control('portalMode').isVisible()
+    control('requestInput').click()
+    control('shareClipboard').click()
+    control('rememberShare').click()
+    QTest.qWait(60)
+    responses['portal-start'] = dict(active=True, input=True, audio=False, remembered=True,
+                                     clipboard=True, width=3440, height=1440, fps=144)
+    control('portalShare').click()
+    wait_for_jobs()
+    d.host.assert_any_call('portal-start', True, False, True, True)
+    assert panel.status['source'] == '3440 × 1440  ·  144 FPS'
+    assert panel.status['step'] == '' and panel.status['sharedClipboard']
+    print('Standard and Enhanced first-run wizard and ultrawide sharing controls passed.')
 
 
 def test_portal():

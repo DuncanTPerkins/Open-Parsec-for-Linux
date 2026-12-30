@@ -57,6 +57,8 @@ pub enum Error {
     /// so this is a picture that cannot be expressed rather than one that
     /// could be converted.
     ChromaMismatch,
+    /// The CPU frame does not fit the registered input surface.
+    InvalidFrame,
 }
 
 impl core::fmt::Display for Error {
@@ -71,6 +73,7 @@ impl core::fmt::Display for Error {
             Self::Status(status) => write!(f, "encoder runtime returned status {status}"),
             Self::NoContext => f.write_str("compute context could not be made current"),
             Self::QueueFull => f.write_str("encoder queue is full"),
+            Self::InvalidFrame => f.write_str("invalid NV12 frame size or layout"),
             Self::ChromaMismatch => {
                 f.write_str("a two-plane frame cannot be uploaded to a full-chroma session")
             }
@@ -1610,6 +1613,9 @@ impl Encoder<'_> {
         // registration promised.
         if self.config.chroma == Chroma::Yuv444 {
             return Err(Error::ChromaMismatch);
+        }
+        if !frame.fits_nv12(self.config.width, self.config.height) {
+            return Err(Error::InvalidFrame);
         }
         let held = self.inputs.get(slot).ok_or(Error::NoContext)?;
         let width = usize::try_from(frame.width).unwrap_or(0);

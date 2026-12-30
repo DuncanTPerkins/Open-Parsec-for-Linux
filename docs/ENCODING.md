@@ -1,0 +1,62 @@
+# Video encoding in Open Parsec 0.3.1
+
+## Portal sharing
+
+Choose **Native** to follow the selected monitor. The companion reads the physical pixel dimensions and frame rate from the PipeWire stream. This matters on a scaled desktop where the monitor's logical dimensions can be much smaller. The host receives the negotiated format before advertising the picture size or mapping pointer coordinates.
+
+A numeric FPS setting limits the requested pace. Native uses the source rate rounded to the nearest whole frame per second. If PipeWire supplies no fixed or maximum rate, Native uses 60 FPS and a numeric setting uses the requested rate. Hardware pacing tops out at 240 FPS. Capture, memory copies, encoding, network conditions and the receiving device all affect delivered FPS. An idle desktop can send fewer frames.
+
+| Encoder choice | Portal behavior |
+| --- | --- |
+| Auto | Tries NVENC when the NVIDIA device is present, then VA-API render nodes. If hardware cannot serve HEVC, the host retries H.264. CPU H.264 is the final fallback. |
+| NVENC | Uses the NVIDIA encoder for H.264 or HEVC. Requires a compatible GPU and access to its driver libraries and devices. |
+| VA-API | Uses a render node offering encode support for the codec. On hybrid systems a global `LIBVA_DRIVER_NAME=nvidia` override can hide the other GPU's encoder. |
+| Software | Uses OpenH264 at up to 60 FPS and 3840 × 2160 or the rotated equivalent. CPU performance can limit the result well below that pace. |
+
+Choosing an encoder explicitly keeps that choice. A client that only accepts H.264 can still use a hardware encoder. The selected monitor is converted to limited-range BT.709 SDR NV12 with 8-bit 4:2:0 chroma. Portal sharing currently carries neither HDR metadata nor 10-bit or 4:4:4 samples.
+
+The companion preserves the source size where possible, aligns to even pixel pairs and scales larger sources down proportionally. It never enlarges a smaller picture to meet a preset. The transport accepts at least 64 pixels per side, at most 8192 per side and at most 7680 × 4320 pixels in total. Actual codec, GPU and client limits can be lower. For a monitor wider than 3840 pixels on a machine that needs CPU encoding, choose **Software** before starting the share. An automatic fallback cannot change the dimensions already announced to the guest.
+
+A size change ends the share. Choose the new size in the desktop settings and start sharing again. Direct capture keeps its own display discovery, capture and encoder-selection path.
+
+## Local transport
+
+The worker reserves one share with the byte `S` over the per-user Unix socket. The companion replies with a 24-byte little-endian header in Python struct format `<4sB3xIIII`.
+
+| Bytes | Meaning |
+| --- | --- |
+| 0–3 | `OPV2` identifies the version and pixel format |
+| 4 | Input bit 0, audio bit 1 and clipboard bit 2. Clipboard also requires an input grant. |
+| 5–7 | Reserved, all zero |
+| 8–15 | Unsigned 32-bit width and height |
+| 16–23 | Unsigned 32-bit FPS numerator and denominator. `0/1` means unknown. |
+
+The first request and each encoder rebuild use `K` for a complete image. Subsequent requests use `F`. A complete response starts with `F` and carries exactly `width × height` luma bytes followed by half as many interleaved UV bytes. Each row has exactly `width` bytes. A repeat response `=` is valid only after a full image on the current encoder. Audio and clipboard remain gated until a valid image arrives. Invalid headers, short reads, revoked access and disconnects end the grant. The host never opens a physical display or generates replacement pictures in this path.
+
+VA-API requires host-supplied sequence parameters. The portal path selects picture and sample-rate levels using the H.264 macroblock and HEVC coded luma limits. The level tables can be checked against FFmpeg's [H.264](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_levels.c) and [HEVC](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h265_profile_level.c) implementations.
+
+## Synthetic checks
+
+The default tests use socket pairs, generated NV12 pixels and OpenH264. They check bounds, native and capped pacing, revocation, full frames after rebuild, guest metadata and interrupted reads.
+
+```sh
+cargo test --locked -p lowlat-capture -p lowlat-encode -p lowlat-host --lib -- frame_tests software::tests portal
+```
+
+The optional tests exercise 4K CPU encoding and both hardware backends. Each GPU test checks H.264 and HEVC at 2560 × 1440 with a 120 FPS target and 3840 × 2160 with a 60 FPS target. Set `OPEN_PARSEC_TEST_FFPROBE=1` to independently decode the synthetic frames and check their codec, pixel format, dimensions and count. Run only the tests for hardware available on the machine.
+
+```sh
+OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_software_4k --ignored
+OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_nvenc --ignored
+env -u LIBVA_DRIVER_NAME OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_vaapi_upload --ignored
+```
+
+To verify automatic fallback on a machine with both GPU families, hide the drivers from this test process. It starts in Auto with HEVC and must produce decodable H.264 on the CPU at both 1080p and 4K.
+
+```sh
+env CUDA_VISIBLE_DEVICES=-1 LIBVA_DRIVER_NAME=disabled \
+  OPEN_PARSEC_TEST_AUTO_FALLBACK=1 OPEN_PARSEC_TEST_FFPROBE=1 \
+  cargo test --locked -p lowlat-host --lib -- portal_software --include-ignored --test-threads=1
+```
+
+These checks never open a desktop share. They verify encoded pictures and target pacing. Sustained end-to-end performance still requires a real client and a consenting host.

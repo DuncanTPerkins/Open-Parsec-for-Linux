@@ -44,6 +44,48 @@ def _(text):
 
 
 FRENCH = {
+    'Standard': 'Standard', 'Enhanced': 'Avancé',
+    'Host from this computer': 'Héberger depuis cet ordinateur',
+    'Choose how Open Parsec can access your desktop. You can switch later from Host.':
+        'Choisissez comment Open Parsec peut accéder à votre bureau. Vous pourrez changer de mode dans Hôte.',
+    'Share a screen from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.':
+        'Partagez un écran de votre session. Vous pouvez autoriser la saisie, le son et le presse-papiers. Aucun mot de passe administrateur requis.',
+    'Host at boot, stream two monitors and change display modes. Requires a native package and administrator approval.':
+        'Hébergez dès le démarrage, diffusez deux écrans et changez les modes d’affichage. Nécessite un paquet natif et une autorisation administrateur.',
+    'Set up Standard': 'Configurer le mode standard', 'Set up Enhanced': 'Configurer le mode avancé',
+    'Switch to Standard': 'Passer au mode standard', 'Switch to Enhanced': 'Passer au mode avancé',
+    'Install Enhanced hosting': 'Installer le mode avancé', 'Configure host': 'Configurer l’hôte',
+    'Configure Enhanced hosting': 'Configurer le mode avancé', 'Standard hosting': 'Hébergement standard',
+    'Open the bundled package in your software manager, approve installation, then return here.':
+        'Ouvrez le paquet fourni dans votre gestionnaire de logiciels, autorisez son installation puis revenez ici.',
+    'Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.':
+        'Glissez le fichier dans Octopi ou Pamac, ou installez-le comme paquet local avec votre gestionnaire de logiciels.',
+    'Show package': 'Afficher le paquet', 'Open installer': 'Ouvrir le programme d’installation',
+    'Waiting for the desktop agent…': 'En attente de l’agent du bureau…',
+    'Administrator approval assigns this computer’s hosting service to your account. Leave boot hosting off to start manually.':
+        'L’autorisation administrateur attribue ce service à votre compte. Laissez le démarrage automatique désactivé pour le lancer manuellement.',
+    'Start hosting at login': 'Lancer l’hébergement à la connexion',
+    'A saved sign-in and a remembered screen permission are needed for automatic sharing. Your desktop may ask again.':
+        'Le partage automatique exige un compte et une autorisation enregistrés. Le bureau peut redemander votre accord.',
+    'Start hosting, then choose a screen in the desktop sharing dialog.':
+        'Démarrez l’hébergement puis choisissez un écran dans la fenêtre de partage du bureau.',
+    'Share one SDR screen at its source resolution. The desktop and encoder determine the available frame rate. Temporary shares end on disconnect or after two minutes without a client.':
+        'Partagez un écran SDR à sa résolution d’origine. Le bureau et l’encodeur déterminent la cadence. Un partage temporaire prend fin à la déconnexion ou après deux minutes sans client.',
+    'Remember this screen': 'Mémoriser cet écran', 'Stop and forget': 'Arrêter et oublier',
+    'Sharing permission saved': 'Autorisation de partage enregistrée',
+    'Sync text clipboard with owner': 'Synchroniser le texte du presse-papiers avec le propriétaire',
+    'Your desktop can save the selected screen and permissions, including input, audio and clipboard. Sharing stays ready between connections and resumes when hosting starts.':
+        'Votre bureau peut mémoriser l’écran et les autorisations de saisie, de son et de presse-papiers. Le partage reste disponible entre les connexions et reprend au démarrage.',
+    'The sign-in window sends your details directly to Parsec.': 'La fenêtre de connexion transmet vos identifiants directement à Parsec.',
+    'Waiting for a screen': 'En attente d’un écran', 'Apply startup settings': 'Appliquer les paramètres de démarrage',
+    'This run only': 'Cette session uniquement', 'Desktop sharing dialog': 'Fenêtre de partage du bureau',
+    'Signed in for this run. The desktop keyring is unavailable.': 'Connecté pour cette session uniquement. Le trousseau du bureau est indisponible.',
+    'Need access before login?': 'Besoin d’un accès avant la connexion ?', 'Prefer desktop sharing?': 'Préférez-vous le partage du bureau ?',
+    'Checking saved sharing permission…': 'Vérification de l’autorisation enregistrée…',
+    'Stop hosting before switching modes.': 'Arrêtez l’hébergement avant de changer de mode.',
+    'Stop hosting before changing the installation.': 'Arrêtez l’hébergement avant de modifier l’installation.',
+    'This unofficial app sends your details directly to https://kessel-api.parsec.app. Only the session is saved in the desktop keyring when available.':
+        'Cette application non officielle envoie vos identifiants directement à https://kessel-api.parsec.app. Seule la session est enregistrée dans le trousseau du bureau, si disponible.',
     'The running host has different capture or approval settings. Stop hosting and apply your settings before connecting.':
         'Les paramètres de capture ou de confirmation de l’hôte actif sont différents. Arrêtez l’hébergement et appliquez les réglages avant de vous connecter.',
     'Account #{}': 'Compte n° {}',
@@ -53,8 +95,6 @@ FRENCH = {
     'Application audio needs a running PulseAudio or PipeWire Pulse server and pactl.':
         'Le son par application nécessite un serveur PulseAudio ou PipeWire Pulse actif ainsi que pactl.',
     'Apply portal capture and start hosting before sharing.': 'Appliquez la capture par portail et démarrez l’hébergement avant de partager.',
-    'Apply, start hosting, then choose a screen. Each share accepts one client and uses one 720p SDR screen at up to 30 FPS with software H.264. It ends on disconnect or after two minutes without a client.':
-        'Appliquez les réglages, démarrez l’hébergement puis choisissez un écran. Le partage accepte un seul client, en SDR 720p à 30 images/s maximum avec H.264 logiciel. Il prend fin à la déconnexion ou après deux minutes sans client.',
     'Ask before accepting connections': 'Demander confirmation avant chaque connexion',
     'Audio drops': 'Pertes audio', 'Audio encoding': 'Encodage audio', 'Audio sent': 'Son envoyé',
     'Capture': 'Capture', 'Capture to encode': 'Capture et encodage',
@@ -320,7 +360,6 @@ FRENCH = {
     'Check PipeWire or PulseAudio': 'Vérifiez PipeWire ou PulseAudio',
     'Check again': 'Vérifier à nouveau',
     'Check required': 'À vérifier',
-    'Check that Python 3 is installed on this computer and that the Flatpak has permission to run host commands.': 'Vérifiez que Python 3 est installé sur cet ordinateur et que le Flatpak peut lancer des commandes sur l’hôte.',
     'Check the uinput module': 'Vérifiez le module uinput',
     'Checking this computer…': 'Vérification de cet ordinateur…',
     'Close': 'Fermer',
@@ -373,7 +412,6 @@ FRENCH = {
     'Stopped on demand': 'Arrêté à la demande',
     'System check': 'Vérification du système',
     'Test video hardware': 'Tester le matériel vidéo',
-    'The Flatpak can run host commands. Administrator approval lets your active local account control this service and apply settings without another password.': 'Le Flatpak peut lancer des commandes sur l’hôte. L’autorisation de l’administrateur permet au compte local actif de contrôler ce service et d’appliquer les réglages sans autre mot de passe.',
     'The local service is responding. Review the checks below before connecting from another computer.': 'Le service local répond. Vérifiez les résultats ci-dessous avant de vous connecter depuis un autre ordinateur.',
     'The native sign-in window sends your details to Parsec. Approve saving the session on this computer.': 'La fenêtre de connexion native envoie vos identifiants à Parsec. Autorisez l’enregistrement de la session sur cet ordinateur.',
     'This removes the open-parsec package with pacman.': 'Cette opération supprime le paquet open-parsec avec pacman.',

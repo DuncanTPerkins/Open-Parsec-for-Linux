@@ -34,7 +34,7 @@ from tray import Tray
 if bridge.USE_AGENT:
     def host(action, *args):
         return bridge.call(action, *args, timeout=610 if action in (
-            'apply', 'service', 'setup-login', 'login', 'logout', 'hardware', 'portal-start') else 20)
+            'apply', 'service', 'setup-login', 'login', 'logout', 'hardware', 'portal-start', 'portal-resume') else 20)
 else:
     from companion import request as host
 
@@ -121,9 +121,14 @@ class Panel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
+        mode = i18n.saved('hosting_mode') if SANDBOX else 'enhanced'
+        self.resume_pending = False
         close_to_tray = i18n.saved('close_to_tray')
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
                        closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
+                       mode=mode or '', standard=mode == 'standard', installer={}, checking=False,
+                       background=i18n.saved('start_at_login') is True, remembered=False,
+                       source='', sharedClipboard=False, waitingInstall=False, folder=False,
                        sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
                        features=[], backends={}, sharing=False, remoteInput=False, sharedAudio=False, api='', hostVersion='', busy='', message='', step=i18n.saved('host_step') if SANDBOX else '',
                        available=False, loaded=False, upgrade=False, health={}, checks=[],
@@ -299,6 +304,15 @@ class Panel(QObject):
         return _(text)
 
     def initialize(self):
+        if SANDBOX and not self.ui['mode']:
+            self.update(loaded=True)
+            self.pageRequested.emit('host')
+            return
+        if self.ui['standard']:
+            import standard
+            import resource
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            bridge.standard = standard.Host(self.directory)
         def ready(result):
             config, on_demand, plasma, api = result
             self.applied = dict(config)
@@ -317,9 +331,18 @@ class Panel(QObject):
                 self.job('mix', lambda: host('audio-start'), lambda _: self.refresh_audio())
             elif self.applied['audio_device'] == audio.MONITOR:
                 self.refresh_audio()
+            if self.ui['standard']:
+                if not bridge.standard.token:
+                    self.save_step('login')
+                elif self.ui['step'] == 'login':
+                    self.save_step('start')
+                if self.ui['background'] and bridge.standard.token and not self.ui['step']:
+                    self.service('start')
+            elif self.ui['step'] == 'install':
+                self.save_step('configure' if 'managed-setup' in api['features'] else '')
             if self.ui['step']:
                 self.pageRequested.emit('host')
-            if not plasma:
+            if not plasma and not self.ui['standard']:
                 self.job('clip', lambda: host('clipboard'), lambda value: self.update(clipboard=value))
             if not SANDBOX:
                 self.read_system()
@@ -405,6 +428,8 @@ class Panel(QObject):
         if current is not None:
             self.metrics = self.gpu | current
         self.liveChanged.emit()
+        if online and self.resume_pending:
+            self.resume_share()
         if changed and self.page == 'host':
             self.check_host()
 
@@ -494,6 +519,8 @@ class Panel(QObject):
 
         def done(_result):
             self.applied = submitted
+            if self.online and submitted.get('portal_capture'):
+                self.resume_pending = True
             self.config = dict(submitted)
             self.configChanged.emit()
             self.liveChanged.emit()
@@ -501,6 +528,8 @@ class Panel(QObject):
             self.refresh_audio()
             self.refresh_portal()
             self.tell(_('Settings applied.'))
+            if self.resume_pending:
+                self.resume_share()
         self.job('apply', work, done, _('Applying settings and restarting the service…'),
                  lambda err: self.tell(_('Could not apply: {}').format(err)))
 
@@ -521,8 +550,13 @@ class Panel(QObject):
             if quitting:
                 self.quitRequested.emit()
                 return
+            self.resume_pending = verb != 'stop' and self.applied.get('portal_capture', False)
             if self.ui['step'] and verb != 'stop':
                 self.save_step('verify')
+            if verb == 'stop':
+                self.refresh_portal()
+            elif self.online:
+                self.resume_share()
             self.tell({'start': _('Service started.'), 'stop': _('Service stopped.'),
                        'restart': _('Service restarted.')}[verb])
             if self.page == 'host':
@@ -565,8 +599,31 @@ class Panel(QObject):
         primary = displays.main_screen([m for m in self.outputs if m['enabled']])
         return displays.choose(self.config, lit, primary)
 
+    def resume_share(self):
+        if not self.resume_pending or not self.live['portal'] or self.live['policyMismatch']:
+            return
+        self.resume_pending = False
+        if 'portal-restore' in self.ui['features']:
+            self.job('resume', lambda: host('portal-resume'), self.portal_result,
+                     _('Checking saved sharing permission…'))
+
     def portal_result(self, result):
-        self.update(sharing=bool(result['active']), remoteInput=bool(result['input']), sharedAudio=bool(result.get('audio')))
+        source = ''
+        if result.get('width') and result.get('height'):
+            source = f"{result['width']} × {result['height']}"
+            if result.get('fps'):
+                source += f"  ·  {result['fps']:.2f}".rstrip('0').rstrip('.') + ' FPS'
+        self.update(sharing=bool(result['active']), remoteInput=bool(result['input']),
+                    sharedAudio=bool(result.get('audio')), sharedClipboard=bool(result.get('clipboard')),
+                    source=source, remembered=bool(result.get('remembered')))
+        if self.ui['standard'] and self.ui['step'] == 'verify' and result['active']:
+            self.save_step('')
+
+    @Slot()
+    def forgetShare(self):
+        self.resume_pending = False
+        self.job('share', lambda: host('portal-forget'), self.portal_result, _('Removing saved permission…'))
+
 
     def refresh_portal(self):
         if 'portal-capture' in self.ui['features'] and 'share' not in self.active_jobs:
@@ -574,7 +631,8 @@ class Panel(QObject):
                      failed=lambda _: self.update(sharing=False, remoteInput=False, sharedAudio=False))
 
     @Slot(bool, bool, bool)
-    def share(self, start, remote_input, share_audio):
+    @Slot(bool, bool, bool, bool, bool)
+    def share(self, start, remote_input, share_audio, remember=False, clipboard=False):
         if 'portal-capture' not in self.ui['features']:
             return
         if start:
@@ -583,19 +641,24 @@ class Panel(QObject):
                 return
             if remote_input and 'portal-input' not in self.ui['features']:
                 return
-            self.job('share', lambda: host('portal-start', remote_input, share_audio), self.portal_result,
+            extra = (remember, clipboard) if 'portal-video' in self.ui['features'] else ()
+            self.job('share', lambda: host('portal-start', remote_input, share_audio, *extra), self.portal_result,
                      _('Choose a screen in the system dialog…'))
         else:
             self.job('share', lambda: host('portal-stop'), self.portal_result, _('Stopping screen sharing…'))
 
     def watch(self):
+        if self.ui['waitingInstall'] and not self.ui['checking'] and not self.ui['busy']:
+            self.check_host()
         if not self.ui['available'] or self.mode_trial or self.ui['busy']:
             return
+        if self.resume_pending and self.online:
+            self.resume_share()
         if self.ui['sharing'] or (self.visible and self.applied.get('portal_capture')):
             self.refresh_portal()
         if self.visible and self.page == 'screens':
             self.refresh_screens()
-        elif self.visible:
+        elif self.visible and not self.ui['standard']:
             def ports(items):
                 if [tuple(x) for x in items] != [(m['card'], m['drm'], m['enabled']) for m in self.outputs if m['card']]:
                     self.refresh_screens()
@@ -902,6 +965,9 @@ class Panel(QObject):
     def reopen(self):
         if self.channel:
             self.channel.stop.set()
+        if bridge.standard:
+            with bridge.standard.lock:
+                bridge.standard.stop()
         os.execv(sys.executable, [sys.executable, '-B', str(HERE / 'desktop_app.py')])
 
     def read_system(self):
@@ -939,24 +1005,82 @@ class Panel(QObject):
                             'openparsec-clipboard.service'], timeout=30)
         self.job('install-update', work, lambda _: self.reopen(), _('Downloading and installing…'))
 
+    @Slot(str)
+    def chooseHosting(self, mode):
+        if not SANDBOX or mode not in ('standard', 'enhanced') or self.ui['busy']:
+            return
+        if self.dirty:
+            self.tell(_('Apply or discard your changes first.'))
+            return
+        if self.online:
+            self.tell(_('Stop hosting before switching modes.'))
+            return
+        if self.ui['standard'] and self.ui['background']:
+            self.tell(_('Turn off start at login before switching modes.'))
+            return
+        i18n.save('hosting_mode', mode)
+        self.save_step('start' if mode == 'standard' else 'install')
+        self.reopen()
+
+    @Slot(bool)
+    def setBackground(self, enabled):
+        if not self.ui['standard']:
+            return
+        import standard
+        def done(value):
+            i18n.save('start_at_login', value)
+            self.update(background=value)
+        self.job('background', lambda: standard.autostart(enabled), done,
+                 _('Waiting for the desktop…'), lambda reason: self.update(message=reason))
+
+    @Slot(bool)
+    def openInstaller(self, folder):
+        if not SANDBOX or self.ui['mode'] != 'enhanced' or self.online:
+            return
+        import enhanced_install
+        def done(result):
+            self.update(waitingInstall=not self.ui['available'], folder=bool(result.get('folder')))
+            self.check_host()
+        self.job('installer', lambda: enhanced_install.open_installer(show_folder=folder), done,
+                 _('Opening the desktop installer…'))
+
     @Slot()
     def check_host(self):
+        if not self.ui['mode']:
+            return
+
         def check():
-            info = bridge.manage('check')
             try:
-                companion = host('describe')['major'] == bridge.API_MAJOR
-            except (OSError, ValueError):
-                companion = False
-            return info, companion
+                api = host('describe')
+            except (ValueError, OSError):
+                if not SANDBOX or self.ui['standard']:
+                    raise
+                import enhanced_install
+                return dict(kind='missing', installer=enhanced_install.status()), False
+            if SANDBOX and api['minor'] < 2:
+                return dict(kind='legacy', version=api['version'], current=True, files=True), True
+            return bridge.manage('check'), api['major'] == bridge.API_MAJOR
+
         def done(result):
             info, companion = result
+            if info['kind'] == 'missing':
+                self.update(health=info, installer=info['installer'], checking=False)
+                return
+            if self.ui['waitingInstall'] or (not self.ui['available'] and not self.ui['message']):
+                self.update(waitingInstall=False, checking=False)
+                if companion:
+                    self.reopen()
+                return
             info['current'] = info['files'] and companion
             info['companion'] = companion
-            info['newer'] = host_setup.newer(info['version'], host_setup.VERSION)
-            info['update'] = (info['kind'] == 'native' and info['current']
-                              and host_setup.newer(host_setup.VERSION, info['version']))
+            if info['kind'] == 'standard':
+                items = host_page.standard_checks(info)
+            elif info['kind'] == 'legacy':
+                items = []
+            else:
+                items = host_page.checks(info, self.online, companion)
             checks = [dict(title=label, state='idle' if ok is None else 'ok' if ok else 'warn', value=detail)
-                      for label, ok, detail in host_page.checks(info, self.online, companion)]
+                      for label, ok, detail in items]
             self.update(health=info, checks=checks, checking=False)
         self.update(checking=True)
         self.job('health', check, done, failed=lambda err: self.update(checking=False, message=err))
@@ -976,6 +1100,9 @@ class Panel(QObject):
         if 'logout' not in self.ui['features']:
             return
         def done(_result):
+            if self.ui['standard']:
+                self.save_step('login')
+                self.pageRequested.emit('host')
             self.tell(_('Signed out. Hosting stopped.'))
             self.check_host()
         self.job('logout', lambda: host('logout'), done, _('Revoking the saved session…'),
@@ -987,7 +1114,7 @@ class Panel(QObject):
             if setup:
                 self.save_step('start')
                 self.check_host()
-            self.tell(_('Signed in.'))
+            self.tell(_('Signed in for this run. The desktop keyring is unavailable.') if self.ui['standard'] and not result else _('Signed in.'))
         self.job('login', lambda: host('setup-login' if setup else 'login'), done,
                  _('Waiting for sign-in…'), lambda err: self.tell(_('Sign-in cancelled or failed.')))
 
@@ -999,6 +1126,8 @@ class Panel(QObject):
             self.tell(_('Apply or discard your changes first.'))
             return
         def done(result):
+            if action == 'uninstall':
+                i18n.save('hosting_mode', '')
             self.save_step('removed' if action == 'uninstall' else 'login' if not result['signed_in']
                            else 'verify' if result['running'] else 'start')
             self.reopen()
@@ -1055,6 +1184,9 @@ def launch():
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(QIcon(str(LOGO)))
     app.setQuitOnLastWindowClosed(False)
+    if '--background' in sys.argv and SANDBOX and (i18n.saved('hosting_mode') != 'standard'
+                                                    or i18n.saved('start_at_login') is not True):
+        return 0
     panel = Panel(app)
     if not register(panel):
         return 0

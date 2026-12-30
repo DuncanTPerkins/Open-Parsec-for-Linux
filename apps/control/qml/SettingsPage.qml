@@ -70,6 +70,7 @@ AppPage {
             Toggle { checked: config.allow_guests; onToggled: panel.change("allow_guests",checked) }
         }
         RowLayout {
+            visible: !config.portal_capture
             Caption { text: t("Maximum guests") }
             NumberBox { to: 16; value: config.max_guests; onValueModified: panel.change("max_guests",value) }
         }
@@ -99,7 +100,7 @@ AppPage {
         }
     }
     Surface {
-        visible: !config.portal_capture
+        visible: !config.portal_capture || s.features.includes("portal-video")
         Caption { text: t("Video hardware"); heading: true }
         RowLayout {
             Caption { text: t("Encoder") }
@@ -120,11 +121,13 @@ AppPage {
             muted: true; compact: true
         }
         RowLayout {
+            visible: !config.portal_capture
             Caption { text: t("Full colour range") }
             Toggle { checked: config.full_range; onToggled: panel.change("full_range",checked) }
         }
-        Caption { text: t("Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again."); muted: true; compact: true }
+        Caption { visible: !config.portal_capture; text: t("Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again."); muted: true; compact: true }
         RowLayout {
+            visible: !config.portal_capture
             Caption { text: t("HDR tone mapping") }
             Toggle {
                 objectName: "toneMapping"
@@ -134,16 +137,17 @@ AppPage {
             }
         }
         Caption {
+            visible: !config.portal_capture
             text: t(config.hdr_tonemap === undefined ? "Update the native host to enable HDR tone mapping." :
                      "Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.")
             muted: true; compact: true
         }
         Divider {}
-        VideoTest {}
+        VideoTest { visible: !s.standard }
     }
     Surface {
         Caption { text: t("Parsec account"); heading: true }
-        Caption { text: t("The native sign-in helper sends credentials directly to Parsec."); muted: true }
+        Caption { text: t("The sign-in window sends your details directly to Parsec."); muted: true }
         RowLayout {
             ActionButton { text: t("Sign in"); onClicked: panel.login(false) }
             ActionButton {
@@ -153,10 +157,11 @@ AppPage {
                     t("Revoke this host’s saved session and stop hosting. Connected clients will be disconnected."),
                     t("Sign out"), true, () => panel.logout())
             }
-            ActionButton { text: t("Open the Parsec client"); onClicked: panel.openClient() }
+            ActionButton { visible: !s.standard; text: t("Open the Parsec client"); onClicked: panel.openClient() }
         }
     }
     Surface {
+        visible: !config.portal_capture
         Caption { text: t("Clipboard"); heading: true }
         Caption { text: t("Text only, owner only. Takes effect immediately, no restart."); muted: true }
         Caption { visible: s.plasma; text: t("Always on: the session service uses Plasma’s clipboard.") }

@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 AppPage {
     Surface {
-        visible: config.audio_backend !== undefined
+        visible: !s.standard && config.audio_backend !== undefined
         RowLayout {
             Caption { text: t("Desktop audio"); heading: true }
             Choice {

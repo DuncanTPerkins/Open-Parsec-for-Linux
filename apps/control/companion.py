@@ -104,13 +104,52 @@ trial = ModeTrial()
 apply_lock = threading.Lock()
 
 
+CONFIGURE = Path('/usr/lib/open-parsec/openparsec-configure')
+
+
+def configure_host(action, mode):
+    if action not in host_setup.ACTIONS or mode not in host_setup.MODES or not CONFIGURE.is_file():
+        raise ValueError('Invalid setup operation.')
+    info = host_setup.inspect_host()
+    if info['kind'] not in host_setup.PACKAGED or (action != 'uninstall' and info['blocked']):
+        raise ValueError(info['blocked'] or 'Install the distribution package first.')
+    removing = action == 'uninstall'
+    if not removing:
+        control.save(DIR, control.load(DIR))
+    result = command('/usr/bin/pkexec', '--disable-internal-agent', str(CONFIGURE),
+                     'uninstall' if removing else mode, timeout=550)
+    portal.stop()
+    marker = DIR / 'on-demand'
+    if mode == 'on-demand' and not removing:
+        control.atomic(marker, '')
+    else:
+        marker.unlink(missing_ok=True)
+    command('systemctl', '--user', 'daemon-reload')
+    if removing:
+        subprocess.run(['systemctl', '--user', 'stop', host_setup.SESSION, host_setup.CLIP],
+                       check=False, timeout=20)
+    else:
+        # The host and session are started together after signing in.
+        if mode == 'boot':
+            command('systemctl', '--user', 'enable', host_setup.SESSION)
+        else:
+            command('systemctl', '--user', 'disable', '--now', host_setup.SESSION)
+    return dict(signed_in='signed-in' in result.splitlines(), running=False)
+
+
 def request(action, *args):
     # Only explicit operations. No externally supplied commands, paths, units
     # or authentication material. The privileged helper validates settings again.
     if action == 'describe' and not args:
         info = backends.describe()
         return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
-                    features=backends.features(info), backends=info)
+                    features=backends.features(info) + ['portal-video'] +
+                    (['managed-setup'] if CONFIGURE.is_file() else []), backends=info)
+    if action == 'inspect-host' and not args:
+        return host_setup.inspect_host()
+    if action == 'configure-host' and len(args) == 2:
+        with apply_lock:
+            return configure_host(*args)
     if action == 'version' and not args:
         return host_setup.VERSION
     if action == 'setup' and args in ((), (1,)):
@@ -123,10 +162,14 @@ def request(action, *args):
         return config, on_demand(), displays.PLASMA
     if action == 'portal-status' and not args:
         return portal.status()
-    if action == 'portal-start' and len(args) <= 2:
-        if not control.load(DIR).get('portal_capture'):
+    if action == 'portal-forget' and not args:
+        return portal.forget()
+    if ((action == 'portal-start' and len(args) <= 4) or (action == 'portal-resume' and not args)):
+        config = control.load(DIR)
+        if not config.get('portal_capture'):
             raise ValueError('Apply portal capture before sharing.')
-        return portal.start(*args)
+        method = portal.start if action == 'portal-start' else portal.resume
+        return method(*args, fps=config['fps'], encoder=config['encoder'])
     if action == 'portal-stop' and not args:
         return portal.stop()
     if action == 'try-modes':
@@ -161,7 +204,7 @@ def request(action, *args):
             raise ValueError('Invalid service action')
         if verb in ('stop', 'restart'):
             portal.stop()
-        if on_demand() and verb != 'stop':
+        if verb != 'stop':
             command('systemctl', '--user', 'start', 'open-parsec-session.service')
         command('/usr/bin/pkexec', HELPER, verb, timeout=300)
         if on_demand() and verb == 'stop':
@@ -170,12 +213,15 @@ def request(action, *args):
     if action == 'active':
         return subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], timeout=5).returncode == 0
     if action == 'setup-login' and not args:
-        return command(LOGIN, '--gui', '--no-start', timeout=600)
+        result = command(LOGIN, '--gui', '--no-start', timeout=600)
+        portal.forget()
+        return result
     if action == 'login' and not args:
         extra = ['--no-start'] if on_demand() and not request('active') else []
+        portal.forget()
         return command(LOGIN, '--gui', *extra, timeout=600)
     if action == 'logout' and not args:
-        portal.stop()
+        portal.forget()
         return command('/usr/bin/pkexec', '--disable-internal-agent', LOGIN, '--logout', timeout=300)
     if action == 'client' and not args:
         if Path('/usr/bin/parsecd').is_file():

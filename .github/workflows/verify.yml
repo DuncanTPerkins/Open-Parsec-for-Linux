@@ -20,9 +20,10 @@ jobs:
       - name: Install desktop bindings and software graphics drivers
         run: |
           sudo apt-get install -y python3-gi gir1.2-gtk-3.0 libpulse0 libopus0 nasm dbus-x11 libglib2.0-bin \
-            python3-gst-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base libei1 \
+            python3-gst-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base libei1 gir1.2-secret-1 \
             libvulkan1 mesa-vulkan-drivers libegl1 libegl-mesa0 libgl1-mesa-dri libgbm1 libgles2
       - run: /usr/bin/python3 -m unittest discover -s tests/openparsec
+      - run: dbus-run-session -- /usr/bin/python3 packaging/flatpak/test-enhanced.py
       - run: PATH=/usr/bin:/bin sh tests/desktop-agent.sh
       - run: cargo test --locked --release --workspace --lib --bins
   flatpak:
@@ -36,16 +37,25 @@ jobs:
           desktop-file-validate packaging/flatpak/*.desktop
           appstreamcli validate --no-net packaging/flatpak/*.xml
       - run: sh scripts/build-openparsec.sh release
-      - name: Build and inspect the Wayland panel
+      - name: Build and inspect the standalone host
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive --no-related flathub org.gnome.Platform//51
-          sh scripts/build-flatpak.sh
+          sh scripts/build-flatpak.sh --standalone-only
           flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
           flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec | tee permissions.txt
           grep -Fx 'org.kde.StatusNotifierWatcher=talk' permissions.txt
+          grep -Fx 'io.github.DuncanTPerkins.OpenParsecHost=talk' permissions.txt
+          grep -F 'devices=dri;' permissions.txt
+          grep -F 'shared=network;' permissions.txt
+          if grep -Eq 'org.freedesktop.Flatpak|filesystems=|session-bus|system-bus|devices=all' permissions.txt; then exit 1; fi
           (cd dist && sha256sum -c *.flatpak.sha256)
-      - name: Exercise the packaged Qt panel and native login with a simulated host
+      - name: Run the standalone worker without network access
+        run: |
+          dbus-run-session -- flatpak run --unshare=network --user --command=python3 \
+            --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
+            io.github.DuncanTPerkins.OpenParsec -B - < packaging/flatpak/test-worker.py
+      - name: Exercise the packaged panel and private sign-in handoff with a simulated host
         run: |
           for script in tests/qt/smoke.py tests/qt/login.py; do
             dbus-run-session -- flatpak run --user --command=python3 \
@@ -54,5 +64,5 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: open-parsec-panel
+          name: standalone-only-test-build
           path: dist/*.flatpak*

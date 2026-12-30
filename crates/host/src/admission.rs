@@ -1074,7 +1074,12 @@ impl Admission {
                 .stream
                 .as_ref()
                 .ok_or(Error::PortalUnavailable)?
-                .reserve_portal()
+                .reserve_portal(
+                    self.config
+                        .stream
+                        .as_ref()
+                        .ok_or(Error::PortalUnavailable)?,
+                )
                 .map_err(|_| Error::PortalUnavailable)?;
             grant.limit(&mut attempt.peer.permissions);
             attempt.portal = Some(grant);
@@ -1179,11 +1184,12 @@ impl Admission {
         let servers = self.config.servers.clone();
         let seats = self.stream.as_ref().map(Stream::seats);
         let video = self.config.stream.as_ref().map(|s| {
-            if attempt.portal.is_some() {
-                (1280, 720)
-            } else {
-                (s.width, s.height)
-            }
+            attempt
+                .portal
+                .as_ref()
+                .map_or((s.width, s.height), |grant| {
+                    (grant.video.width, grant.video.height)
+                })
         });
         let input_allowed = attempt.portal.as_ref().is_none_or(|grant| grant.input);
         let ours = (local.ufrag.clone(), local.pwd.clone());
@@ -1488,6 +1494,25 @@ impl Admission {
     /// before then: the size is the display's to decide.
     pub fn picture(&self) -> Option<(u32, u32)> {
         self.stream.as_ref().and_then(Stream::picture)
+    }
+
+    /// Negotiated portal width, height and nominal source refresh. Zero
+    /// refresh means the compositor supplied no fixed rate.
+    pub fn portal_video(&self) -> Option<(u32, u32, u32)> {
+        self.attempts.values().find_map(|attempt| {
+            let video = attempt.portal.as_ref()?.video;
+            Some((video.width, video.height, video.refresh))
+        })
+    }
+
+    /// Clipboard consent belongs to this guest and its live capture only.
+    pub fn portal_clipboard(&self) -> bool {
+        self.attempts.values().any(|attempt| {
+            attempt
+                .portal
+                .as_ref()
+                .is_some_and(|grant| grant.clipboard())
+        })
     }
 
     /// What is being captured, as a checksum of its name.

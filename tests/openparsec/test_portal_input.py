@@ -11,6 +11,24 @@ import portal_input as portal
 
 
 class PortalInputTests(unittest.TestCase):
+    def test_standard_requires_the_current_child_pid_and_runtime(self):
+        peer = mock.Mock()
+        peer.getsockopt.return_value = portal.CRED.pack(42, 1000, 1000)
+        self.addCleanup(portal.standard_worker, None)
+        expected = '/tmp/mock/app/io.github.DuncanTPerkins.OpenParsec/host'
+        with mock.patch.dict(portal.os.environ, OPEN_PARSEC_STANDARD='1', XDG_RUNTIME_DIR='/tmp/mock',
+                             OPEN_PARSEC_RUNTIME_DIR=expected), mock.patch.object(portal.os, 'geteuid', return_value=1000):
+            portal.standard_worker(42)
+            self.assertTrue(portal.service_peer(peer))
+            self.assertEqual(portal._runtime(1000), Path(expected))
+            portal.standard_worker(43)
+            self.assertFalse(portal.service_peer(peer))
+            portal.standard_worker(None)
+            self.assertFalse(portal.service_peer(peer))
+            portal.os.environ['OPEN_PARSEC_RUNTIME_DIR'] = '/tmp/not-the-standard-app'
+            with self.assertRaises(PermissionError):
+                portal._runtime(1000)
+
     def test_only_network_worker_pid_can_take_grant(self):
         peer = mock.Mock()
         peer.getsockopt.return_value = portal.CRED.pack(42, 1000, 1000)
@@ -81,6 +99,32 @@ class PortalInputTests(unittest.TestCase):
         self.assertEqual(api.ei_device_button_button.call_args_list, [
             mock.call(portal.BUTTON, 272, True), mock.call(portal.BUTTON, 272, False)])
         api.ei_unref.assert_called_once()
+
+    def test_remembered_input_releases_device_state_between_clients(self):
+        event, notify = socket.socketpair()
+        self.addCleanup(event.close)
+        self.addCleanup(notify.close)
+        sender = mock.Mock(fd=event.fileno(), devices=portal.CAPS)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'input.sock'
+            server = socket.socket(socket.AF_UNIX)
+            self.addCleanup(server.close)
+            server.bind(str(path))
+            server.listen(1)
+            with mock.patch.object(portal, 'Sender', return_value=sender), \
+                 mock.patch.object(portal, 'listener', return_value=(server, path)), \
+                 mock.patch.object(portal, 'service_peer', return_value=True):
+                grant = portal.Grant(None, -1, {}, repeat=True)
+                try:
+                    for attempt in range(2):
+                        with socket.socket(socket.AF_UNIX) as client:
+                            client.settimeout(1)
+                            client.connect(str(path))
+                            self.assertEqual(client.recv(4), b'OEI1')
+                            self.assertEqual(sender.end.call_count, attempt)
+                    self.assertEqual(sender.begin.call_count, 2)
+                finally:
+                    grant.close()
 
     def test_revocation_closes_the_input_stream(self):
         event, notify = socket.socketpair()
