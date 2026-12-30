@@ -192,26 +192,19 @@ impl Api {
 #[cfg(test)]
 mod tests {
 
-    /// **The buffer is 3.1 frames, bounded, not one frame.**
+    /// **The buffer is 3.1 frames, not one frame.**
     ///
     /// One frame forbids any frame from exceeding its own budget, which is
     /// what quantises a scene change until it fits.
     #[test]
-    fn the_video_buffer_is_three_point_one_frames_until_it_is_capped() {
+    fn the_video_buffer_is_three_point_one_frames() {
         // 10 Mbps at 60 fps: 166_666 bits a frame, times 3.1.
         assert_eq!(super::vbv_bits(10_000_000, 60), 516_664);
         // Doubling the frame rate halves the frame and halves the buffer.
         assert_eq!(super::vbv_bits(10_000_000, 120), 258_332);
-        // **The cap binds above roughly fifteen megabits at sixty frames**, and
-        // the buffer stops growing with the rate.
-        assert_eq!(super::vbv_bits(30_000_000, 60), super::VBV_MAX_BITS);
         // A zero frame rate divides by one rather than panicking.
-        assert_eq!(
-            super::vbv_bits(1_000_000, 0),
-            1_000_000
-        );
-        // A high rate is not held under itself.
-        assert_eq!(super::vbv_bits(300_000_000, 60), 5_000_000);
+        assert_eq!(super::vbv_bits(1_000_000, 0), 3_100_000);
+        assert_eq!(super::vbv_bits(300_000_000, 60), 15_500_000);
         // And it is strictly more than the one frame this used to be.
         for (bps, fps) in [(4_900_000u32, 120u32), (10_000_000, 60), (2_000_000, 30)] {
             assert!(
@@ -219,6 +212,51 @@ mod tests {
                 "the buffer is not larger than one frame at {bps} over {fps}"
             );
         }
+    }
+
+    /// **A higher bitrate buys a larger buffer, all the way up the range a
+    /// person can set.**
+    ///
+    /// The buffer used to stop at 768 kbit, which it reached at about fifteen
+    /// megabits at sixty frames. Every setting above that coded an identical
+    /// 96 KB refresh and an identically capped scene change, so raising the
+    /// bitrate changed nothing on exactly the pictures where artifacts show.
+    #[test]
+    fn the_video_buffer_grows_with_the_rate_past_the_old_ceiling() {
+        // 30 Mbps at 60 fps: 500_000 bits a frame, times 3.1 -- double what
+        // the old ceiling allowed.
+        assert_eq!(super::vbv_bits(30_000_000, 60), 1_550_000);
+        assert!(super::vbv_bits(30_000_000, 60) > 768_000);
+        // Strictly increasing with the rate across every setting a person
+        // would plausibly use, at the common frame rates.
+        for fps in [30u32, 60, 120, 144] {
+            let mut previous = 0;
+            for mbps in (5u32..=150).step_by(5) {
+                let bits = super::vbv_bits(mbps * 1_000_000, fps);
+                assert!(
+                    bits > previous,
+                    "{mbps} Mbit/s at {fps} fps gets no more buffer than the rate below it"
+                );
+                // And it is always the multiple, which is what makes it a
+                // bound on delay in frame intervals rather than in bits.
+                let per_frame = u64::from(mbps * 1_000_000 / fps);
+                assert_eq!(u64::from(bits), per_frame * 31 / 10);
+                previous = bits;
+            }
+        }
+    }
+
+    /// **The sanity ceiling exists and stays out of the way.** It keeps a
+    /// frame under what the delivery path can carry, and it must not bind
+    /// anywhere a person streams.
+    #[test]
+    fn the_sanity_ceiling_binds_only_far_above_any_streaming_rate() {
+        assert_eq!(super::vbv_bits(u32::MAX, 1), super::VBV_MAX_BITS);
+        assert_eq!(super::vbv_bits(1_000_000_000, 60), super::VBV_MAX_BITS);
+        // Two megabytes: well under the roughly 4.7 MB a pool slot holds.
+        const { assert!(super::VBV_MAX_BITS / 8 <= 2_000_000) };
+        // 300 Mbit/s at 60 fps is still the plain multiple.
+        assert!(super::vbv_bits(300_000_000, 60) < super::VBV_MAX_BITS);
     }
     use super::*;
 
@@ -1066,16 +1104,48 @@ pub struct Encoder<'a> {
 /// rather than not at all. That argument is sound and the number was still
 /// wrong: the reference smooths across **3.1** frames and bounds the result
 /// instead, which buys the scene change its bits without unbounding the delay.
+///
+/// **Re-measured against the alternatives once the bit ceiling was gone**, on
+/// a 1080p60 desktop clip (text, scroll, window switch) and a busier one (a
+/// zooming video window, a cross-fade), HEVC, through `quality-probe`:
+///
+/// - **Two frames** lost on every figure: the refresh at 30 Mbit/s fell from
+///   44.0 to 38.2 dB and the busy clip at 10 Mbit/s from 41.8 to 41.4 dB mean.
+/// - **One frame with the driver's keyframe scale** (`lowDelayKeyFrameScale`,
+///   which it honours *only* at exactly one frame) gives the best refresh --
+///   44.0 to 45.7 dB at 30, 30.6 to 34.7 dB at 10 -- but caps every predicted
+///   picture at one frame, which costs 0.5 dB mean on motion at 10 and 30 and
+///   up to 3 dB at 1 to 3 Mbit/s, where the encoder also undershoots its
+///   target by 10 to 30 percent. The refresh is one picture; the mean is all
+///   of them.
+/// - **Five frames** gains about 0.2 dB at most. 3.1 is the knee.
 const VBV_FRAME_TENTHS: u32 = 31;
 
-/// The ceiling on that buffer, in bits.
+/// A sanity ceiling on that buffer, in bits: two megabytes.
 ///
-/// **What keeps the multiple from becoming an unbounded delay.** Above roughly
-/// fifteen megabits at sixty frames the multiple would exceed this, and the
-/// buffer stops growing with the rate.
-const VBV_MAX_BITS: u32 = 768_000;
+/// **It used to be 768 kbit, and that was the over-quantisation users saw.**
+/// A fixed ceiling in bits is not a bound on delay. A frame's time on the wire
+/// is its size over the path's rate, and the encoder runs at the rate the
+/// congestion controller says the path carries, so 3.1 frames of budget is
+/// 3.1 frame intervals of delay at *any* rate -- the multiple is already the
+/// bound. What a bit ceiling does instead is stop the buffer growing with the
+/// rate: at 768 kbit it bound from about fifteen megabits at sixty frames, so
+/// every setting above that coded the same 96 KB refresh and the same capped
+/// scene change, and raising the bitrate bought nothing on exactly the
+/// pictures where artifacts show.
+///
+/// Measured on a 1080p60 desktop clip, HEVC at 30 Mbit/s: the refresh went
+/// from 84.5 KB at quantiser 36 (34.1 dB) to 153.7 KB at quantiser 27
+/// (44.0 dB), and with a refresh forced every half second the worst picture
+/// went from 30.7 dB to 43.0 dB. H.264 moved the same way.
+///
+/// This one binds only above roughly 310 Mbit/s at sixty frames. It is there
+/// so no setting can ask for a frame the delivery path cannot carry -- a frame
+/// past the pool slot (about 4.7 MB at the top window) is dropped and costs a
+/// refresh -- not to shape the stream.
+const VBV_MAX_BITS: u32 = 16_000_000;
 
-/// `min(768 kbit, one frame's budget x 3.1)`, in bits.
+/// `min(2 MB, one frame's budget x 3.1)`, in bits.
 ///
 /// Reference-faithful; see [`VBV_FRAME_TENTHS`]. The initial delay is set to
 /// the whole buffer, which is what the reference's hundred-percent default
@@ -1083,12 +1153,7 @@ const VBV_MAX_BITS: u32 = 768_000;
 fn vbv_bits(bitrate_bps: u32, fps: u32) -> u32 {
     let per_frame = bitrate_bps / fps.max(1);
     let scaled = u64::from(per_frame) * u64::from(VBV_FRAME_TENTHS) / 10;
-    // **Never under one frame's budget**, or the buffer and not the rate is
-    // what the picture gets: 46 Mbit/s at sixty frames, whatever was asked.
-    u32::try_from(scaled)
-        .unwrap_or(u32::MAX)
-        .min(VBV_MAX_BITS)
-        .max(per_frame)
+    scaled.min(u64::from(VBV_MAX_BITS)) as u32
 }
 
 impl<'a> Session<'a> {
@@ -1191,13 +1256,17 @@ impl<'a> Session<'a> {
             match config.codec {
                 Codec::H264 => {
                     let h264 = &mut encode_config.encodeCodecConfig.h264Config;
-                    // **One reference, as every other backend here codes.**
-                    // Left to the preset the encoder may predict from
-                    // several earlier pictures, and a decoder that keeps
-                    // fewer goes on decoding from the wrong one without
-                    // reporting anything.
-                    h264.maxNumRefFrames = 1;
                     h264.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
+                    // **One reference picture, the one just before.** The
+                    // preset otherwise lets a predicted picture draw on up to
+                    // four earlier ones. The bitstream is legal either way, but
+                    // a Parsec client shows moving content as broken squares
+                    // when the stream uses more than one (measured: the same
+                    // stream decodes bit-exactly in software, NVDEC and VA-API
+                    // here). One reference is also what every low-latency
+                    // streaming host uses.
+                    h264.maxNumRefFrames = 1;
+                    h264.numRefL0 = f::NV_ENC_NUM_REF_FRAMES_1;
                     // Parameter sets on every keyframe. A guest that joins
                     // mid-stream is then decodable from the next keyframe
                     // alone, with no separate out-of-band step to get wrong.
@@ -1221,12 +1290,10 @@ impl<'a> Session<'a> {
                 }
                 Codec::H265 => {
                     let hevc = &mut encode_config.encodeCodecConfig.hevcConfig;
-                    // One reference, as above. The buffer alone is not
-                    // enough: the list the slices default to is the preset's
-                    // still, and the sequence set says so.
+                    hevc.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
+                    // One reference picture; see the other codec's note.
                     hevc.maxNumRefFramesInDPB = 1;
                     hevc.numRefL0 = f::NV_ENC_NUM_REF_FRAMES_1;
-                    hevc.idrPeriod = f::NVENC_INFINITE_GOPLENGTH;
                     hevc.set_repeatSPSPPS(1);
                     let vui = &mut hevc.hevcVUIParameters;
                     vui.videoSignalTypePresentFlag = 1;

@@ -191,7 +191,7 @@ fn must_send(
     full_fps || changed || refresh || seats_moved || refining || since_forced_ms >= HEARTBEAT_MS
 }
 
-/// How many pictures are still submitted after one stops changing.
+/// How long pictures are still submitted after one stops changing.
 ///
 /// **Suppression had no exit, and that is what made still text soft.** A
 /// settled picture keeps whatever quality the motion that drew it could
@@ -204,15 +204,100 @@ fn must_send(
 /// variable rate against an average far above what a still scene costs, so
 /// each unchanged frame is cheap, the budget goes unspent, and the quantiser
 /// walks down. That is why asking for every picture clears the blur, and this
-/// is the bounded form of the same thing: spend a fixed handful of frames on
-/// the settle, then stop, rather than a permanent stream or nothing at all.
+/// is the bounded form of the same thing: spend a bounded stretch on the
+/// settle, then stop, rather than a permanent stream or nothing at all.
 ///
-/// **A starting figure, to be replaced by a measurement.** A quarter of a
-/// second at sixty frames is enough for a quantiser to move several steps and
-/// small enough that a desk left alone costs nothing once the burst is out.
-/// What it should be is whatever approaches `full_fps`'s picture at a fraction
-/// of its frames, and the rig reproduces that comparison directly.
-const REFINE_FRAMES: u32 = 15;
+/// **Time, not a frame count, because at a low rate the settle is short of
+/// bits rather than of frames.** Each re-code can only spend what the rate
+/// allows per frame, so what a settle buys is the rate times its duration, and
+/// a count of frames buys half as much at thirty frames as at sixty. At a high
+/// rate it is the other way round -- the quantiser steps down a couple of
+/// points a frame and is done in about ten -- and a second covers that too.
+///
+/// **Measured, on the vendor encoder** (`examples/refine-probe.rs`, a
+/// 1080p desktop with a text-filled window opened over it, PSNR of the
+/// decoded picture against the source). At thirty megabits the change codes
+/// at 52 dB and the quantiser reaches the floor within ten frames, so the
+/// fifteen this used to be were enough. At the one megabit every session's
+/// controller starts from, and returns to after a cut or a live bitrate
+/// change, the change codes at 29 dB and fifteen frames left it at 39; sixty
+/// reach 51, and the heartbeat alone would take most of a minute to get there.
+/// The settle's frames cost the rate while they are refining and a few hundred
+/// bytes each once they are not, so a desk left alone still costs nothing once
+/// it is out.
+const REFINE_MS: f64 = 1000.0;
+
+/// How far the encoder's rate has to rise before a settled picture is
+/// refined again.
+///
+/// **A settled picture keeps the quality of the rate it settled at.** The
+/// controller opens every session at its floor and climbs over the following
+/// twenty seconds or so, and it returns to the floor after a cut and after a
+/// live bitrate change. A desktop nobody touches during that climb was settled
+/// at one megabit and is then only re-coded by the heartbeat, a step a second,
+/// so it stays soft long after the rate that would clear it has arrived.
+///
+/// Measured with the same probe, a guest joining a still desktop while the
+/// rate climbs from one megabit to thirty: without this the picture was at
+/// 29 dB after two seconds, 34 after five and 44 after eight; with it, 53
+/// after two and 57 (where it ends up either way) after three. It costs
+/// frames only while the rate is climbing, and those that have nothing left
+/// to refine are a few hundred bytes.
+///
+/// **A ratio, so a climb re-arms a bounded number of times**: roughly fifteen
+/// from one megabit to thirty, most of them in the first few seconds.
+const REFINE_RISE: f64 = 1.25;
+
+/// The settle after a change: when it ends, and the rate it was last armed at.
+///
+/// **Two reasons to keep re-coding an unchanged picture, and only two.** The
+/// picture moved recently, so the frame that carried the motion was coded at
+/// that instant's budget; or the encoder's rate rose since the picture last
+/// settled, so a re-code can now buy what the earlier one could not.
+#[derive(Debug)]
+struct Settle {
+    /// Unchanged pictures are re-coded until the loop's clock reaches this.
+    until_ms: f64,
+    /// The rate the encoder was at when the settle was last armed, in the
+    /// controller's mebibits, so a rise is measured against it.
+    rate: f64,
+}
+
+impl Settle {
+    /// Nothing to settle yet, against an encoder opened at `rate`.
+    fn new(rate: f64) -> Self {
+        Self {
+            until_ms: f64::NEG_INFINITY,
+            rate,
+        }
+    }
+
+    /// Whether this picture is a re-code the settle still owes.
+    ///
+    /// **A changed picture is not one**: it is sent for its own reason, and it
+    /// starts the settle over from now.
+    fn refining(&mut self, changed: bool, now_ms: f64) -> bool {
+        if changed {
+            self.until_ms = now_ms + REFINE_MS;
+            return false;
+        }
+        now_ms < self.until_ms
+    }
+
+    /// The controller moved the encoder's rate to `rate`.
+    ///
+    /// **A fall lowers the mark and refines nothing**, so a climb that
+    /// follows a cut is measured from where the cut left it rather than from
+    /// a rate the picture was never coded at.
+    fn rate_moved(&mut self, rate: f64, now_ms: f64) {
+        if rate >= self.rate * REFINE_RISE {
+            self.until_ms = self.until_ms.max(now_ms + REFINE_MS);
+            self.rate = rate;
+        } else if rate < self.rate {
+            self.rate = rate;
+        }
+    }
+}
 
 /// How long a picture may be suppressed before one is sent anyway.
 ///
@@ -448,6 +533,14 @@ pub(crate) struct Shared {
     /// also how it asks for a change; this is the only place the number it
     /// actually gets is stated.
     allowed_bits: AtomicU32,
+    /// What the encoder is actually coded at, in decimal megabits, as `f32`
+    /// bits.
+    ///
+    /// **The controller's answer, beside the ceiling it answers under.** The
+    /// two were reported as one figure, `allowed`, and a stream coded at the
+    /// one-megabit floor under a thirty-megabit ceiling read as thirty in
+    /// every log there was.
+    applied_bits: AtomicU32,
     /// The same for one sound packet, in microseconds.
     ///
     /// **One encode serves the whole room here too**, so this is a property of
@@ -1292,6 +1385,7 @@ impl Stream {
             encode_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
+            applied_bits: AtomicU32::new(0),
             timing: TimingCells::default(),
             refreshes: RefreshCells::default(),
             suppressed: AtomicU32::new(0),
@@ -1762,6 +1856,15 @@ impl SeatHold {
     pub fn allowed_mbps(&self) -> f64 {
         f64::from(f32::from_bits(
             self.shared.allowed_bits.load(Ordering::Relaxed),
+        ))
+    }
+
+    /// What the encoder is coded at, in decimal megabits: the controller's
+    /// answer under [`SeatHold::allowed_mbps`]. Zero before the rate loop has
+    /// ticked once.
+    pub fn applied_mbps(&self) -> f64 {
+        f64::from(f32::from_bits(
+            self.shared.applied_bits.load(Ordering::Relaxed),
         ))
     }
 
@@ -3676,7 +3779,10 @@ fn encode_loop<E: Encoder + FromDevice>(
     // When a picture was last actually submitted, which is what the heartbeat
     // measures from. Starts long ago, so the first frame is never suppressed.
     let mut forced_ms = f64::MIN;
-    let mut refine_left = 0u32;
+    // **Against the rate the encoder was opened at**, so the controller's first
+    // answer -- its floor -- reads as the fall it is and the climb after it
+    // is measured from there.
+    let mut settle = Settle::new(crate::rate::from_decimal_mbps(config.configured_mbps));
     let mut suppressed = 0u32;
     let mut refreshes = Refreshes::default();
     let mut since_report = 0u32;
@@ -4121,7 +4227,7 @@ fn encode_loop<E: Encoder + FromDevice>(
 
             // **The tick is the frame.** The controller counts its periods in
             // ticks, so this belongs here and not on the poll pass.
-            tick_rate(
+            if let Some(rate) = tick_rate(
                 shared,
                 active,
                 guests,
@@ -4129,7 +4235,9 @@ fn encode_loop<E: Encoder + FromDevice>(
                 &mut samples,
                 &mut budget,
                 encoder,
-            );
+            ) {
+                settle.rate_moved(rate, now_ms);
+            }
 
             // **A peer that cannot decode is the only party that knows.** Its
             // decoder has failed on something the wire delivered intact, and
@@ -4159,20 +4267,13 @@ fn encode_loop<E: Encoder + FromDevice>(
             //   the next frame is for, and an arrival has received nothing.
             // - **the heartbeat is due.** See `HEARTBEAT_MS`: it bounds how
             //   long any mistake in this reasoning can leave a screen frozen.
-            // **The settle, not a timer.** A picture that changed re-arms the
-            // burst; one that did not spends a frame of it. So the frames land
-            // where the blur is -- just after the motion that drew the picture
-            // -- and a desk nobody is touching stops costing anything once the
-            // burst is out.
-            let refining = if changed {
-                refine_left = REFINE_FRAMES;
-                false
-            } else if refine_left > 0 {
-                refine_left -= 1;
-                true
-            } else {
-                false
-            };
+            // **The settle, measured from the motion.** A picture that changed
+            // re-arms it, and so does a rate that rose enough to buy what the
+            // last settle could not (see `Settle`). So the frames land where
+            // the blur is -- just after the motion that drew the picture, or
+            // just after the budget that can clear it arrived -- and a desk
+            // nobody is touching stops costing anything once the settle is out.
+            let refining = settle.refining(changed, now_ms);
             let send = must_send(
                 live.full_fps,
                 changed,
@@ -4417,6 +4518,9 @@ fn encode_loop<E: Encoder + FromDevice>(
 
 /// One pass of the controller over every guest, and the reconfigure it asks
 /// for.
+///
+/// Answers the rate the encoder was moved to, in the controller's mebibits,
+/// when it moved; the settle reads it.
 #[allow(
     clippy::too_many_arguments,
     reason = "one call site, lifted out of the loop for legibility alone"
@@ -4429,7 +4533,7 @@ fn tick_rate<E: Encoder>(
     samples: &mut Vec<Sample>,
     budget: &mut Budget,
     encoder: &mut E,
-) {
+) -> Option<f64> {
     samples.clear();
     for entry in active {
         let Some(seat) = shared.seats.get(entry.seat) else {
@@ -4451,7 +4555,8 @@ fn tick_rate<E: Encoder>(
             guest.mark_skipping();
         }
     }
-    if let Some(rate_mbps) = budget.tick(controllers, samples) {
+    let moved = budget.tick(controllers, samples);
+    if let Some(rate_mbps) = moved {
         let bps = crate::rate::to_encoder_bps(rate_mbps);
         // A live change. It reinitialises nothing and forces no refresh, which
         // is what keeps the stream unbroken across a reconfigure.
@@ -4464,6 +4569,14 @@ fn tick_rate<E: Encoder>(
     shared
         .allowed_bits
         .store(ceiling_step(budget).to_bits(), Ordering::Relaxed);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a rate in megabits, reported to a log"
+    )]
+    shared.applied_bits.store(
+        (crate::rate::to_decimal_mbps(budget.applied_mbps()) as f32).to_bits(),
+        Ordering::Relaxed,
+    );
     // **Published after the tick, so the count includes this pass.** The
     // controllers are parallel to `active`, and each one belongs to the seat
     // at the same index.
@@ -4473,6 +4586,7 @@ fn tick_rate<E: Encoder>(
                 .store(controller.total_decreases(), Ordering::Relaxed);
         }
     }
+    moved
 }
 
 /// Take a live video change if one was asked for.
@@ -4712,6 +4826,50 @@ struct Collected {
     failed: bool,
 }
 
+/// Diagnostic: append every coded picture, exactly as it leaves the encoder,
+/// to the file named by `LOWLAT_STREAM_DUMP` (raw Annex B), plus a
+/// `<path>.idx` line per picture: `bytes keyframe`. Stops at 512 MiB. Off
+/// unless the variable is set; the variable is read once.
+fn stream_dump(bitstream: &[u8], keyframe: bool) {
+    use std::io::Write as _;
+    struct Dump {
+        data: std::fs::File,
+        index: std::fs::File,
+        written: u64,
+    }
+    static DUMP: std::sync::OnceLock<Option<std::sync::Mutex<Dump>>> = std::sync::OnceLock::new();
+    const LIMIT: u64 = 512 << 20;
+    let dump = DUMP.get_or_init(|| {
+        let path = std::env::var_os("LOWLAT_STREAM_DUMP")?;
+        let mut index_path = path.clone();
+        index_path.push(".idx");
+        let open = |p: &std::ffi::OsStr| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .map_err(|e| lowlat_common::log_error!("stream: dump {}: {e}", p.to_string_lossy()))
+                .ok()
+        };
+        let data = open(&path)?;
+        let index = open(&index_path)?;
+        lowlat_common::log_info!("stream: dumping coded pictures to {}", path.to_string_lossy());
+        Some(std::sync::Mutex::new(Dump {
+            data,
+            index,
+            written: 0,
+        }))
+    });
+    let Some(dump) = dump else { return };
+    let Ok(mut dump) = dump.lock() else { return };
+    if dump.written >= LIMIT {
+        return;
+    }
+    dump.written += bitstream.len() as u64;
+    let _ = dump.data.write_all(bitstream);
+    let _ = writeln!(dump.index, "{} {}", bitstream.len(), u8::from(keyframe));
+}
+
 /// Take whatever the encoder has finished, and deliver each picture.
 ///
 /// Returns whether a keyframe was asked for. **Never waits.** A picture that
@@ -4756,6 +4914,7 @@ fn collect<E: Encoder>(
                 keyframe,
             }) => {
                 let len = bitstream.len();
+                stream_dump(bitstream, keyframe);
                 let collected_at = lowlat_common::clock::Time::now();
                 // The oldest picture in the encoder is the one that came back.
                 let (captured_at, submitted_at) = in_flight
@@ -5104,6 +5263,7 @@ mod tests {
                 encode_us: AtomicU32::new(0),
                 audio_encode_us: AtomicU32::new(0),
                 allowed_bits: AtomicU32::new(0),
+                applied_bits: AtomicU32::new(0),
                 timing: TimingCells::default(),
                 refreshes: RefreshCells::default(),
                 suppressed: AtomicU32::new(0),
@@ -5180,6 +5340,7 @@ mod tests {
             encode_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
+            applied_bits: AtomicU32::new(0),
             timing: TimingCells::default(),
             refreshes: RefreshCells::default(),
             suppressed: AtomicU32::new(0),
@@ -5515,6 +5676,7 @@ mod tests {
             encode_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
+            applied_bits: AtomicU32::new(0),
             timing: TimingCells::default(),
             refreshes: RefreshCells::default(),
             suppressed: AtomicU32::new(0),
@@ -6848,6 +7010,134 @@ mod tests {
         assert!(
             !must_send(false, false, false, false, 0.0, false),
             "suppression stopped working for everyone else"
+        );
+    }
+
+    /// Re-codes a settle owes over `seconds` of unchanged pictures at `fps`,
+    /// after one change at time zero.
+    fn settled_frames(settle: &mut Settle, fps: u32, seconds: f64) -> usize {
+        let interval = 1000.0 / f64::from(fps);
+        assert!(!settle.refining(true, 0.0), "a change is not a re-code");
+        (1..)
+            .map(|frame| f64::from(frame) * interval)
+            .take_while(|at| *at < seconds * 1000.0)
+            .filter(|at| settle.refining(false, *at))
+            .count()
+    }
+
+    /// **The settle is a second, whatever the frame rate.**
+    ///
+    /// At a low rate the re-codes are short of bits, not of frames, so what a
+    /// settle buys is its duration. Fifteen frames was a quarter of a second at
+    /// sixty and left a window opened at the controller's one-megabit floor at
+    /// 39 dB where sixty frames reach 51 (`examples/refine-probe.rs`); at
+    /// thirty frames a second the same count was half a second.
+    #[test]
+    fn a_settle_lasts_a_second_at_any_frame_rate() {
+        for fps in [30u32, 60, 120] {
+            let mut settle = Settle::new(10.0);
+            let owed = settled_frames(&mut settle, fps, 5.0);
+            let second = usize::try_from(fps).expect("a frame rate");
+            assert!(
+                (second - 1..=second).contains(&owed),
+                "{owed} re-codes at {fps} frames a second, where a second of them is {second}"
+            );
+        }
+    }
+
+    /// **A changed picture restarts the settle, it does not extend a spent
+    /// one.** The second after the last motion is what is owed, and a desk
+    /// that stops moving stops costing frames a second later.
+    #[test]
+    fn the_settle_is_measured_from_the_last_change() {
+        let mut settle = Settle::new(10.0);
+        assert!(!settle.refining(true, 0.0));
+        assert!(settle.refining(false, 500.0));
+        assert!(!settle.refining(true, 900.0), "a change is sent as one");
+        assert!(
+            settle.refining(false, 1800.0),
+            "the settle ended a second after the first change, not the last"
+        );
+        assert!(
+            !settle.refining(false, 1900.0 + REFINE_MS),
+            "a still desk kept costing frames after the settle was out"
+        );
+    }
+
+    /// **A rate that rises refines a settled picture again.**
+    ///
+    /// The controller starts every session at its floor and climbs, so a
+    /// desktop a guest joins and then leaves alone was settled at one
+    /// megabit. Without a second settle the heartbeat is all that re-codes
+    /// it, a step a second, and the picture stays soft long after the rate
+    /// that would clear it has arrived: measured, 34 dB five seconds in where
+    /// re-arming on the climb reaches 57 within three.
+    #[test]
+    fn a_rate_that_rises_refines_a_settled_picture_again() {
+        // Opened at thirty and moved to the floor by the controller's first
+        // answer: a fall, which refines nothing.
+        let mut settle = Settle::new(30.0);
+        assert!(!settle.refining(true, 0.0));
+        settle.rate_moved(1.0, 0.0);
+        let spent = 5000.0;
+        assert!(
+            !settle.refining(false, spent),
+            "the first settle never ended"
+        );
+
+        // A step too small to buy anything visible leaves the desk alone.
+        settle.rate_moved(1.15, spent);
+        assert!(
+            !settle.refining(false, spent + 10.0),
+            "a rise of fifteen percent re-armed the settle"
+        );
+        // One that is enough re-arms it, measured from the rate it settled
+        // at rather than from the last small step.
+        settle.rate_moved(1.3, spent + 500.0);
+        assert!(
+            settle.refining(false, spent + 510.0),
+            "the picture settled at the floor was not refined when the rate rose"
+        );
+        assert!(!settle.refining(false, spent + 600.0 + REFINE_MS));
+
+        // A cut lowers the mark, so the climb after it is measured from
+        // where it left the rate and not from the rate before it.
+        settle.rate_moved(0.9, 20_000.0);
+        assert!(
+            !settle.refining(false, 20_010.0),
+            "a cut re-armed the settle"
+        );
+        settle.rate_moved(1.2, 20_500.0);
+        assert!(
+            settle.refining(false, 20_510.0),
+            "the climb after a cut was measured from the rate before it"
+        );
+    }
+
+    /// **A climb from the floor to a typical ceiling re-arms a bounded number
+    /// of times**, so the cost of refining on a rise ends when the climb does.
+    #[test]
+    fn a_whole_climb_re_arms_a_handful_of_times() {
+        let mut settle = Settle::new(1.0);
+        let mut armed = 0;
+        let mut rate = 1.0;
+        let mut at = 0.0;
+        while rate < 30.0 {
+            rate += 0.75;
+            at += 500.0;
+            let mark = settle.rate;
+            settle.rate_moved(rate, at);
+            if settle.rate > mark {
+                armed += 1;
+            }
+        }
+        assert!(
+            (5..=20).contains(&armed),
+            "a climb from one to thirty re-armed {armed} times"
+        );
+        assert!(
+            !settle.refining(false, at + REFINE_MS),
+            "the settle outlived the climb"
         );
     }
 

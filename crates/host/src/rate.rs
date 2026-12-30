@@ -433,4 +433,198 @@ mod tests {
             guests[0].rate_mbps()
         );
     }
+
+    /// The loop's own shape around the controller: a guest seated against a
+    /// configured rate, ticked once a frame at sixty, on a clean path whose
+    /// measured throughput is what a mostly still desktop sends.
+    ///
+    /// **The measured figure is the one from the report that started this**:
+    /// `mbps=0.09..1.10` on a stream suppressing 554 frames in 600. A stream
+    /// that sends a picture only when one changes is limited by the picture,
+    /// not by the path, and its throughput says nothing about what the path
+    /// would carry.
+    struct Seated {
+        budget: Budget,
+        guests: Vec<Controller>,
+        applied: f64,
+    }
+
+    const STILL_DESKTOP: Sample = Sample {
+        window: 2,
+        stale: 0,
+        measured_mbps: 0.5,
+    };
+
+    impl Seated {
+        fn new(configured: f64) -> Self {
+            let mut budget = Budget::new(from_decimal_mbps(configured), from_decimal_mbps(1.0));
+            // As `admit_and_retire` builds it, then rebinds it.
+            let mut guests = vec![Controller::new(
+                lowlat_core::congestion::DEFAULT_LEVEL,
+                1.0,
+                configured,
+            )];
+            budget.rebound(1, &mut guests);
+            Self {
+                budget,
+                guests,
+                applied: 0.0,
+            }
+        }
+
+        /// What the encoder is coded at, in decimal megabits, after `seconds`
+        /// more of `sample`.
+        fn run(&mut self, seconds: f64, sample: Sample) -> f64 {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a test duration in frames"
+            )]
+            for _ in 0..(seconds * 60.0) as u32 {
+                if let Some(rate) = self.budget.tick(&mut self.guests, &[sample]) {
+                    self.applied = rate;
+                }
+            }
+            to_decimal_mbps(self.applied)
+        }
+
+        /// The lowest rate the encoder is coded at over `seconds` of `sample`.
+        fn lowest(&mut self, seconds: f64, sample: Sample) -> f64 {
+            let mut lowest = f64::MAX;
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a test duration in frames"
+            )]
+            for _ in 0..(seconds * 60.0) as u32 {
+                if let Some(rate) = self.budget.tick(&mut self.guests, &[sample]) {
+                    self.applied = rate;
+                }
+                lowest = lowest.min(to_decimal_mbps(self.applied));
+            }
+            lowest
+        }
+    }
+
+    /// **A clean path reaches the configured rate within three seconds.** The
+    /// controller used to open every guest at the one-megabit floor and climb
+    /// about one and a half megabits a second, so a thirty-megabit stream
+    /// spent its first twenty seconds at a rate that codes a 1080p desktop at
+    /// 25 to 30 dB.
+    #[test]
+    fn a_clean_path_reaches_the_configured_rate_within_three_seconds() {
+        let mut seated = Seated::new(30.0);
+        let at = seated.run(3.0, STILL_DESKTOP);
+        assert!(
+            at > 29.0,
+            "a clean path was coded at {at:.2} Mbit/s three seconds in, against 30 configured"
+        );
+    }
+
+    /// **Raising the bitrate never lowers it.** A live change re-bounds the
+    /// controller, and re-bounding used to arm a snap to the floor, so asking
+    /// for more put a thirty-megabit stream back at one megabit for the next
+    /// twenty seconds -- which is why raising the bitrate made nothing better.
+    #[test]
+    fn raising_the_bitrate_never_lowers_the_rate() {
+        let mut seated = Seated::new(30.0);
+        seated.run(30.0, STILL_DESKTOP);
+        seated.budget.reconfigure(
+            from_decimal_mbps(50.0),
+            from_decimal_mbps(1.0),
+            &mut seated.guests,
+        );
+        let lowest = seated.lowest(30.0, STILL_DESKTOP);
+        assert!(
+            lowest > 29.0,
+            "raising the bitrate to 50 dropped the stream to {lowest:.2} Mbit/s"
+        );
+        let at = seated.run(0.0, STILL_DESKTOP);
+        assert!(at > 49.0, "the raise never arrived: {at:.2} Mbit/s");
+    }
+
+    /// **A guest arriving divides the rate; it does not reset it.** The
+    /// stream is coded at the slowest guest's rate, so it follows the
+    /// newcomer's own start for the moment that takes; the guest already
+    /// seated keeps its rate, divided, rather than starting over.
+    #[test]
+    fn a_guest_arriving_halves_the_rate_rather_than_resetting_it() {
+        let mut seated = Seated::new(30.0);
+        seated.run(30.0, STILL_DESKTOP);
+        seated.guests.push(Controller::new(
+            lowlat_core::congestion::DEFAULT_LEVEL,
+            1.0,
+            30.0,
+        ));
+        seated.budget.rebound(2, &mut seated.guests);
+        let mut lowest = f64::MAX;
+        for _ in 0..(3 * 60) {
+            if let Some(rate) = seated
+                .budget
+                .tick(&mut seated.guests, &[STILL_DESKTOP, STILL_DESKTOP])
+            {
+                seated.applied = rate;
+            }
+            lowest = lowest.min(to_decimal_mbps(seated.guests[0].rate_mbps()));
+        }
+        assert!(
+            lowest > 14.0,
+            "a second guest dropped the first one to {lowest:.2} Mbit/s, not to half of 30"
+        );
+        let at = to_decimal_mbps(seated.applied);
+        assert!(
+            at > 14.0,
+            "three seconds after a second guest arrived the stream was at {at:.2} Mbit/s"
+        );
+    }
+
+    /// **One congested moment on a still desktop costs a cut, not the
+    /// stream.** The cut used to land on seven tenths of the measured peak,
+    /// and a desktop that sends only what changes measures about a megabit,
+    /// so a single congested tick put a thirty-megabit stream on the floor.
+    /// The cut is now bounded below by the rate coded: about half of it.
+    #[test]
+    fn one_congested_moment_on_a_still_desktop_is_a_cut_and_not_the_floor() {
+        let mut seated = Seated::new(30.0);
+        seated.run(30.0, STILL_DESKTOP);
+        let congested = Sample {
+            window: 1000,
+            stale: 900,
+            measured_mbps: 0.5,
+        };
+        let after = seated.run(1.0 / 60.0, congested);
+        assert!(
+            (14.0..=22.0).contains(&after),
+            "one congested tick took 30 Mbit/s to {after:.2}, where a cut is to about half"
+        );
+    }
+
+    /// **And a path that stays congested is still backed off to the floor**,
+    /// a cut a second, whatever the measured throughput says. That is the
+    /// response the changes above must not weaken.
+    #[test]
+    fn a_path_that_stays_congested_is_backed_off_to_the_floor() {
+        for measured_mbps in [0.5, 5.0, 40.0] {
+            let mut seated = Seated::new(30.0);
+            seated.run(5.0, STILL_DESKTOP);
+            let congested = Sample {
+                window: 1000,
+                stale: 900,
+                measured_mbps,
+            };
+            let mut at = 30.0;
+            for second in 1..=10 {
+                let next = seated.run(1.0, congested);
+                assert!(
+                    next < at || next <= 1.0 + 1e-6,
+                    "second {second} of congestion did not lower {at:.2} (measured {measured_mbps})"
+                );
+                at = next;
+            }
+            assert!(
+                at <= 1.0 + 1e-6,
+                "ten seconds of congestion left the stream at {at:.2} Mbit/s (measured {measured_mbps})"
+            );
+        }
+    }
 }
