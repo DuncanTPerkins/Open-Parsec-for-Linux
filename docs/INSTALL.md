@@ -2,9 +2,15 @@
 
 Start with the [checkout and startup options](../README.md#install). Run the installer in the graphical session of the user who will host. The installer needs sudo, systemd, Python 3 and stable Rust. On KDE, install the package that provides `kscreen-doctor` for display mode changes. GNOME uses Mutter.
 
+See the [Flatpak guide](FLATPAK.md) for the sandboxed Wayland panel and matching native host.
+
+## Sign in
+
+On first use the native helper opens a masked sign-in window. This independent helper submits an email, password and optional two-factor code directly to the Parsec API. A system authorization dialog approves writing the returned session. No personal host OAuth integration is available. See the [desktop audit](DESKTOP-AUDIT.md) before entering credentials.
+
 ## Upgrade an existing installation
 
-For an existing installation under `/opt/open-parsec`, exit the tray application and run the source installer from the updated checkout. Use the same startup option you want after the upgrade. The installer preserves the host settings and asks for a Parsec sign-in. Reopen the desktop launcher, review **Screens** and **Settings**, and apply your choices. A user-local launcher may take precedence over the installed one until desktop setup runs.
+For an existing installation under `/opt/open-parsec`, exit the tray application and run the source installer from the updated checkout. Use the same startup option you want after the upgrade. The installer preserves the host settings and reuses an existing session for the same owner. Reopen the desktop launcher, review **Screens** and **Settings**, and apply your choices. A user-local launcher may take precedence over the installed one until desktop setup runs.
 
 For an existing pacman installation, rebuild and upgrade the [Arch package](../arch/README.md). Use one installation method at a time.
 
@@ -24,6 +30,7 @@ For an accepted connection with no video, check for capture or conversion errors
 systemctl status open-parsecd.service --no-pager
 systemctl --user status open-parsec-session.service --no-pager
 open-parsec doctor
+open-parsec test-hardware
 ```
 
 Read recent service messages with the journal.
@@ -35,7 +42,9 @@ journalctl --user -u open-parsec-session.service -n 100 --no-pager
 
 Before sharing logs, remove tokens, account details, hostnames, IP addresses and personal paths. Never upload `/etc/openparsec/session.env` or an unfiltered configuration directory.
 
-If sign-in expired, rerun `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. Use `--install --no-start` to sign in while leaving an on-demand service stopped.
+The hardware test needs FFmpeg. It uses synthetic frames and checks each render node separately. A failed VA-API encode on an NVIDIA node is expected when the driver only supports decoding. Use Automatic or NVENC on that GPU.
+
+If sign-in expired, choose **Settings → Sign in** or run `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. Use `--install --no-start` to sign in while leaving an on-demand service stopped.
 
 ## Remove the application
 

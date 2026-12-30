@@ -4,6 +4,10 @@ Host a Linux desktop for Parsec clients using DRM/Vulkan capture, NVENC or VA-AP
 
 This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
 
+## Flatpak preview
+
+Download [the Wayland panel and native host](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-11). The panel uses a user-session companion for display configuration, audio and service controls. The host needs native access to DRM and input devices. Follow the [Flatpak installation guide](docs/FLATPAK.md) and review the [Linux desktop audit](docs/DESKTOP-AUDIT.md) before enabling unattended access.
+
 ## Install
 
 Use an x86_64 Linux desktop with systemd, a Vulkan driver, a hardware H.264 or HEVC encoder and a recent stable Rust toolchain. Run these commands as the desktop user in a graphical session.
@@ -21,15 +25,15 @@ On Ubuntu 24–26, Fedora, Arch or an Arch derivative such as CachyOS, choose on
 | `./install.sh` | Start the service at boot and the tray at desktop login. Quitting the panel leaves the service running. |
 | `./install.sh --on-demand` | Start hosting with **Start** in the panel. **Stop** and **Quit** stop hosting. Closing the window keeps the tray available. |
 
-The source installer uses sudo for packages and system files, installs under `/opt/open-parsec`, and lets the active local installer account control the service through Polkit. Sign in from the terminal. Arch users can also build a [pacman package](arch/README.md). See [installation, upgrades and troubleshooting](docs/INSTALL.md).
+The source installer uses sudo for packages and system files, installs under `/opt/open-parsec`, and lets the active local installer account control the service through Polkit. First-time sign-in opens a separate native window. It sends the password and optional 2FA code to Parsec and asks for administrator approval to store a session. This unofficial helper still handles the password. Arch users can also build a [pacman package](arch/README.md). See [installation, upgrades and troubleshooting](docs/INSTALL.md).
 
 ## Use the panel
 
-- **Screens** detects active displays, lets you select primary and secondary outputs and controls resolution, refresh rate, stream FPS, bitrate and codec. Use **Reload screens** after changing cables. Plasma uses KScreen and GNOME uses Mutter.
+- **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen and GNOME uses Mutter.
 - **Audio** can stream selected applications through a private PulseAudio or PipeWire mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
 - **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to connect automatically. Set the limit from 1 to 16.
 - **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
-- **Settings** includes theme, colour range, Wi-Fi power saving and clipboard options. The package updater looks for compatible Arch packages published by this fork.
+- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC or VA-API. Use **Test hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
 
 The host converts supported HDR desktop formats to SDR for streaming. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
 
