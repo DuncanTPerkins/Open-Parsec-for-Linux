@@ -27,6 +27,9 @@ assert standard.LOGIN.is_file() and os.access(standard.DAEMON, os.X_OK)
 assert Secret.password_store_sync and Secret.password_lookup_sync
 assert portal_input.available(), 'libei cannot send input events'
 portal_media.plugins()
+gi.require_version('GstAllocators', '1.0')
+from gi.repository import GstAllocators, GstVideo
+assert GstAllocators.dmabuf_memory_get_fd and GstVideo.video_dma_drm_fourcc_from_string
 for library in ('libei.so.1', 'libpulse.so.0', 'libpulse-simple.so.0', 'libopus.so.0',
                 'libva.so.2', 'libva-drm.so.2', 'libvulkan.so.1', 'libEGL.so.1'):
     ctypes.CDLL(library)

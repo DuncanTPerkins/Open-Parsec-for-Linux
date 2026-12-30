@@ -1,4 +1,4 @@
-# Video encoding in Open Parsec 0.3.3
+# Video encoding in Open Parsec
 
 ## Portal sharing
 
@@ -19,6 +19,14 @@ The companion preserves the source size where possible, aligns to even pixel pai
 
 A size change ends the share. Choose the new size in the desktop settings and start sharing again. Direct capture keeps its own display discovery, capture and encoder-selection path.
 
+## DMA-BUF
+
+Standard and Enhanced portal hosting try DMA-BUF on each monitor. PipeWire must supply a single-plane SDR image in XR24, AR24, XB24 or AB24 with a supported DRM modifier. Vulkan samples the buffer and writes NV12 directly into surfaces registered with NVENC or VA-API. This removes full-frame CPU copies and uploads. The GPU still converts RGB to NV12.
+
+Check the host log for `portal DMA-BUF`. Run `open-parsec-probe portal-formats` to list the formats that local Vulkan render devices support. A compatible encoder and compositor are also required.
+
+Software encoding, scaling and unsupported imports use packed NV12 from the same selected monitor. No additional desktop permissions are required.
+
 ## Local transport
 
 The worker reserves one share with the byte `S` over the per-user Unix socket. The companion replies with a 24-byte little-endian header in Python struct format `<4sB3xIIII`.
@@ -31,7 +39,9 @@ The worker reserves one share with the byte `S` over the per-user Unix socket. T
 | 8–15 | Unsigned 32-bit width and height |
 | 16–23 | Unsigned 32-bit FPS numerator and denominator. `0/1` means unknown. |
 
-The first request and each encoder rebuild use `K` for a complete image. Subsequent requests use `F`. A complete response starts with `F` and carries exactly `width × height` luma bytes followed by half as many interleaved UV bytes. Each row has exactly `width` bytes. A repeat response `=` is valid only after a full image on the current encoder. Audio and clipboard remain gated until a valid image arrives. Invalid headers, short reads, revoked access and disconnects end the grant. The host never opens a physical display or generates replacement pictures in this path.
+When the monitor supports DMA-BUF, the header includes a Unix seqpacket socket via `SCM_RIGHTS`. The worker requests the first picture with `D` and later pictures with `d` on the control socket. The reply on the separate socket contains `D`, a `<4sQII` layout (fourcc, modifier, offset and pitch) and one buffer descriptor. The worker waits for the producer fence before reading the image. It completes the conversion before requesting another picture. The companion holds the GStreamer sample until that request. A repeat uses `=`. A `C` reply requests a switch to packed NV12.
+
+Older workers ignore the optional socket. For packed NV12, the first request and each encoder rebuild use `K` for a complete image. Subsequent requests use `F`. A complete response starts with `F` and carries exactly `width × height` luma bytes followed by half as many interleaved UV bytes. Each row has exactly `width` bytes. A repeat response `=` is valid only after a full image on the current encoder. Audio and clipboard remain gated until a valid image arrives. Invalid headers, short reads, revoked access and disconnects end the grant. The host never opens a physical display or generates replacement pictures in this path.
 
 VA-API requires host-supplied sequence parameters. The portal path selects picture and sample-rate levels using the H.264 macroblock and HEVC coded luma limits. The level tables can be checked against FFmpeg's [H.264](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_levels.c) and [HEVC](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h265_profile_level.c) implementations.
 
@@ -49,6 +59,13 @@ The optional tests exercise 4K CPU encoding and both hardware backends. Each GPU
 OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_software_4k --ignored
 OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_nvenc --ignored
 env -u LIBVA_DRIVER_NAME OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked -p lowlat-host --lib -- portal_vaapi_upload --ignored
+```
+
+The DMA-BUF check uses a generated two-tone image, GBM, GStreamer and the real encoder. FFmpeg checks the decoded pixels. Set the render node to the GPU that runs the encoder. Use `vaapi` or `nvenc`.
+
+```sh
+OPEN_PARSEC_TEST_DMA_NODE=/dev/dri/renderD128 OPEN_PARSEC_TEST_DMA_ENCODER=nvenc \
+  OPEN_PARSEC_TEST_FFPROBE=1 cargo test --locked --release -p lowlat-host --lib -- portal_dmabuf_hardware --ignored
 ```
 
 To verify automatic fallback on a machine with both GPU families, hide the drivers from this test process. It starts in Auto with HEVC and must produce decodable H.264 on the CPU at both 1080p and 4K.

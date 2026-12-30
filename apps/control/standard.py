@@ -67,6 +67,9 @@ def worker_command(config):
     argv = [DAEMON, *shlex.split(json.loads(values.pop('LOWLATD_ARGS')))]
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('KESSEL_', 'LOWLAT_', 'OPEN_PARSEC_')) and k != 'CREDENTIALS_DIRECTORY'}
+    # The worker uses headless Vulkan. An inherited game overlay can crash
+    # when its devices close during a codec change.
+    env.pop('MANGOHUD', None)
     if env.get('LIBVA_DRIVER_NAME') == 'nvidia':
         env.pop('LIBVA_DRIVER_NAME')
     env.update(values, OPEN_PARSEC_STANDARD='1', OPEN_PARSEC_RUNTIME_DIR=os.environ['OPEN_PARSEC_RUNTIME_DIR'])

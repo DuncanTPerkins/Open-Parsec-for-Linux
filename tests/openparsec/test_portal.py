@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -99,6 +100,59 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(share.finished.wait(2))
         share.video.close.assert_called_once()
         share.other.close.assert_called_once()
+
+    def test_dma_channel_only_sends_handles_and_falls_back_on_the_selected_monitor(self):
+        self.multi([(4, dict(id='left')), (7, dict(id='right'))])
+        pending = portal.start(fps=90, fps2=30)
+        portal.choose(pending['choices'][1]['id'])
+        share = portal._share
+        self.addCleanup(portal.stop)
+        original = share.video
+        with tempfile.TemporaryFile() as file:
+            layout = portal_media.DMA_LAYOUT.pack(b'XR24', 0, 0, 7680)
+            original.last = portal_media.DmaFrame(object(), file.fileno(), layout)
+            original.pull.side_effect = [original.last, None, portal_media.UnsupportedBuffer()]
+            with socket.socket(socket.AF_UNIX) as peer:
+                peer.settimeout(2)
+                peer.connect(str(share.path))
+                peer.sendall(b'S')
+                header, rights, _, _ = peer.recvmsg(24, socket.CMSG_SPACE(4))
+                self.assertEqual(portal_media.HEADER.unpack(header)[2:4], (1920, 1080))
+                self.assertEqual(rights[0][:2], (socket.SOL_SOCKET, socket.SCM_RIGHTS))
+                with socket.socket(fileno=struct.unpack('i', rights[0][2])[0]) as channel:
+                    channel.settimeout(2)
+                    peer.sendall(b'D')
+                    body, rights, _, _ = channel.recvmsg(64, socket.CMSG_SPACE(4))
+                    self.assertEqual(body, b'D' + layout)
+                    with os.fdopen(struct.unpack('i', rights[0][2])[0], 'rb') as received:
+                        self.assertTrue(os.path.sameopenfile(file.fileno(), received.fileno()))
+                    peer.sendall(b'd')
+                    self.assertEqual(channel.recv(64), b'=')
+                    peer.sendall(b'd')
+                    self.assertEqual(channel.recv(64), b'C')
+                    peer.sendall(b'K')
+                    self.assertEqual(peer.recv(2, socket.MSG_WAITALL), bytes([70, 90]))
+                    self.assertEqual(share.video.configure.call_args.args[1], 7)
+                    self.assertEqual(share.video.configure.call_args.kwargs['formats'], ())
+                    original.close.assert_called_once()
+        self.assertTrue(share.finished.wait(2))
+
+    def test_unsupported_layout_retries_only_the_same_portal_node(self):
+        share = portal.Share(False)
+        video = Mock()
+        fallback = Mock()
+        video.start.side_effect = portal_media.UnsupportedBuffer()
+        share.streams = [(81, {'pipewire-serial': 456})]
+        share.gst = Mock()
+        with patch.object(share, '_remote', side_effect=lambda: os.open('/dev/null', os.O_RDONLY)), \
+                patch.object(portal, 'Video', side_effect=[video, fallback]):
+            replacement, fd = share._capture(0, ('XR24',))
+            os.close(fd)
+            self.assertIs(replacement, fallback)
+            video.close.assert_called_once()
+            for instance in (video, fallback):
+                self.assertEqual(instance.configure.call_args.args[1:], share.streams[0])
+            self.assertEqual(fallback.configure.call_args.kwargs['formats'], ())
 
     def test_restore_follows_ids_and_refuses_a_missing_screen(self):
         streams = [(9, dict(id='left')), (18, dict(id='right'))]

@@ -3,7 +3,7 @@
 The PipeWire handle and the optional EIS handle stay in this process. Only
 the authenticated worker can request frames. Restoration is opt-in.
 """
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import os
 import secrets
 import select
@@ -15,7 +15,7 @@ from gi.repository import Gio, GLib
 import portal_input
 import portal_clipboard
 import portal_restore
-from portal_media import Video, plugins as _gst
+from portal_media import DmaFrame, UnsupportedBuffer, Video, dma_formats, plugins as _gst, send_fd
 
 DESKTOP = 'org.freedesktop.portal.Desktop'
 PATH = '/org/freedesktop/portal/desktop'
@@ -254,6 +254,46 @@ class Share:
             GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 5000, None, None)
         return files.get(result.unpack()[0])
 
+    def _open_video(self, index, formats=()):
+        fd = self._remote()
+        video = None
+        try:
+            video = Video(self.gst, self.fps2 if index else self.fps, self.encoder)
+            video.configure(fd, *self.streams[index], formats=formats)
+            video.start(self._valid)
+            return video, fd
+        except BaseException:
+            if video:
+                video.close()
+            os.close(fd)
+            raise
+
+    def _capture(self, index, formats):
+        try:
+            return self._open_video(index, formats)
+        except UnsupportedBuffer:
+            if not formats or self.cancelled.is_set():
+                raise
+            return self._open_video(index)
+
+    def _packed(self, video):
+        # A legacy worker, software encoder or failed import needs NV12.
+        # Request a fresh remote on the existing session for the same node.
+        index = int(video is self.other)
+        replacement, fd = self._open_video(index)
+        if not self._valid() or (replacement.width, replacement.height) != (video.width, video.height):
+            replacement.close()
+            os.close(fd)
+            raise ValueError('The selected monitor changed during negotiation.')
+        old = self.other_fd if index else self.fd
+        if index:
+            self.other, self.other_fd = replacement, fd
+        else:
+            self.video, self.fd = replacement, fd
+        video.close()
+        os.close(old)
+        return replacement
+
     def activate(self, streams):
         self.selected = [node for node, _ in streams]
         if self.enable_input:
@@ -265,18 +305,11 @@ class Share:
                     raise ValueError('The desktop cannot distinguish the selected input regions.')
             targets = tuple(dict(props, node_id=node) for node, props in streams)
             self.input = portal_input.start(self.bus, self.session, targets, self.repeat)
-        self.fd = self._remote()
-        self.video = Video(self.gst, self.fps, self.encoder)
-        self.video.configure(self.fd, *streams[0])
-        # Capture the first real image before a guest can reserve this share.
-        # Logical portal dimensions and requested FPS are only hints.
-        self.video.start(self._valid)
+        self.streams = streams
+        formats = dma_formats() if self.encoder != 'software' else ()
+        self.video, self.fd = self._capture(0, formats)
         if len(streams) == 2:
-            # Each pipewiresrc owns its own remote connection.
-            self.other_fd = self._remote()
-            self.other = Video(self.gst, self.fps2, self.encoder)
-            self.other.configure(self.other_fd, *streams[1])
-            self.other.start(self._valid)
+            self.other, self.other_fd = self._capture(1, formats)
         if self.want_clipboard:
             self.clipboard = portal_clipboard.Clipboard(self.bus, self.session)
         self.listener, self.path = portal_input.listener('open-parsec-portal.sock')
@@ -306,36 +339,72 @@ class Share:
         if peer.recv(1) != b'S' or not self._valid():
             return
         flags = int(bool(self.input)) | (int(self.audio) << 1) | (int(bool(self.clipboard)) << 2)
-        peer.sendall(self.video.header(flags | (8 if self.other else 0)))
-        if not self.other:
-            return self._pump({peer: self.video})
-        if not select.select([self.listener], [], [], 2)[0]:
-            return
-        other, _ = self.listener.accept()
-        with other:
-            other.settimeout(1)
-            if not portal_input.service_peer(other) or other.recv(1) != b'2' or not self._valid():
-                return
-            other.sendall(self.other.header(0))
-            self._pump({peer: self.video, other: self.other})
+        with ExitStack() as stack:
+            pipes = {}
+            channels = {}
 
-    def _pump(self, pipes):
+            def offer(connection, video, bits):
+                pipes[connection] = video
+                header = video.header(bits)
+                if not isinstance(video.last, DmaFrame):
+                    connection.sendall(header)
+                    return
+                # Legacy readers discard the ancillary fd and request K/F.
+                # New workers receive only selected frame descriptors here.
+                sender, receiver = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                channels[connection] = stack.enter_context(sender)
+                sender.settimeout(1)
+                with receiver:
+                    send_fd(connection, header, receiver.fileno())
+
+            offer(peer, self.video, flags | (8 if self.other else 0))
+            if self.other:
+                if not select.select([self.listener], [], [], 2)[0]:
+                    return
+                other = stack.enter_context(self.listener.accept()[0])
+                other.settimeout(1)
+                if not portal_input.service_peer(other) or other.recv(1) != b'2' or not self._valid():
+                    return
+                offer(other, self.other, 0)
+            self._pump(pipes, channels)
+
+    def _pump(self, pipes, channels):
         idle = time.monotonic() + IDLE_SECONDS
         while self._valid() and time.monotonic() < idle:
             for video in pipes.values():
                 video.check()
             for peer in select.select(list(pipes), [], [], .1)[0]:
                 request = peer.recv(1)
-                if request not in (b'F', b'K'):
+                video = pipes[peer]
+                dma = request in (b'D', b'd')
+                if (dma and peer not in channels) or (not dma and request not in (b'F', b'K')):
                     return
-                pixels = pipes[peer].pull(force=request == b'K')
+                if not dma and isinstance(video.last, DmaFrame):
+                    video = pipes[peer] = self._packed(video)
+                    channels.pop(peer, None)
+                try:
+                    frame = video.pull(force=request in (b'K', b'D'))
+                except UnsupportedBuffer:
+                    if not dma:
+                        raise
+                    channels[peer].sendall(b'C')
+                    continue
                 if not self._valid():
                     return
-                if pixels is None:
+                if dma:
+                    if frame is None:
+                        channels[peer].sendall(b'=')
+                    else:
+                        send_fd(channels[peer], b'D' + frame.layout, frame.fd)
+                elif frame is None:
                     peer.sendall(b'=')
                 else:
-                    peer.sendall(b'F')
-                    peer.sendall(pixels)
+                    sent = peer.sendmsg([b'F', frame])
+                    if not sent:
+                        raise OSError('Frame socket closed.')
+                    if sent < len(frame) + 1:
+                        peer.sendall(memoryview(frame)[sent - 1:])
+                del frame
                 idle = time.monotonic() + 10
 
     def _serve(self):

@@ -72,6 +72,7 @@ def check(size):
     try:
         with patch.object(portal.Share, '_authorize', return_value=nodes()), \
              patch.object(portal, 'capabilities', return_value=['portal-capture']), \
+             patch.object(portal, 'dma_formats', return_value=('XR24', 'AR24')), \
              patch.object(portal.Share, '_remote', side_effect=remote), \
              patch.object(portal_input, 'service_peer', return_value=True), \
              patch.object(portal_input, 'listener', side_effect=listen):
