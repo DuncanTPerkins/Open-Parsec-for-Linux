@@ -13,7 +13,7 @@ Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.2-1 relea
 ## Standard
 
 1. Choose **Set up Standard**, then **Sign in**. The separate sign-in window sends the account details to Parsec. This unofficial app handles your password during authentication. It does not save it.
-2. Choose **Start host**. Review keyboard and mouse, audio, clipboard and remembered access. Select **Choose screens** and approve the desktop dialog. If the desktop grants several monitors, confirm the main and optional second monitor and choose **Start sharing**.
+2. Choose **Start host**. Review keyboard and mouse, audio, clipboard and remembered access. Select **Choose screens** or **!** → **Request access**. Approve the desktop dialog. If the desktop grants several monitors, confirm the main and optional second monitor and choose **Start sharing**.
 3. Connect from another device. The owner is admitted automatically by default. Guest access starts disabled. Use **Settings → Connection approval** to require a decision for each untrusted connection.
 4. For later sessions, select **Remember sharing permissions** before sharing. To start automatically, enable **Host → Start hosting at login** and approve the desktop request. The desktop can decline either permission. If secure session storage is unavailable, you can still sign in for the current run.
 

@@ -13,7 +13,7 @@ Start hosting, then review access in the first-run wizard or **Screens**. Choose
 
 The companion waits for a real frame from each monitor before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. A change to the negotiated dimensions ends the share. Start a new one after changing modes.
 
-Select **!** in the title bar to check missing permissions and connection prerequisites. A saved permission alone does not establish that a share is active. If a selected monitor or input device disappears, open **Screens** and authorize another share.
+Select **!** in the title bar to check streaming access. Start the host if needed. Review the permissions and select **Request access**. If the desktop denies access, check the message and try again.
 
 ## Remember or revoke access
 
