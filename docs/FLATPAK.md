@@ -2,8 +2,8 @@
 
 ## Install from the desktop
 
-1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-14). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
-2. Review the setup screen. Leave **Start hosting at boot** off for manual hosting that stops when you close the Flatpak. Turn it on to keep hosting after closing the panel and to start at boot. Select **Install host** and confirm in your desktop’s administrator prompt. Setup installs missing dependencies from your distribution and the matching host from the bundle.
+1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-15). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
+2. Review the setup screen. Leave **Start hosting at boot** off for manual hosting that stops when you quit the panel. Turn it on to keep hosting after closing the panel and to start at boot. Select **Install host** and confirm in your desktop’s administrator prompt. Setup installs missing dependencies from your distribution and the matching host from the bundle.
 3. Choose **Sign in**. The separate native helper uses Parsec’s unofficial password API and sends credentials directly to Parsec. Approve saving the session on this PC. The panel can reuse a saved sign-in for the same Linux user.
 4. Choose **Start host**. Wait for **Host connected**, review the local checks and open the dashboard. Try a connection from a second device to verify remote access.
 
@@ -15,9 +15,17 @@ The panel and the separate native sign-in window use PySide6 and QML on both des
 
 The Flatpak includes Qt 6 and uses the GNOME runtime for Python, GIO and shared libraries. Software rendering for the panel keeps its Wayland permissions unchanged. The native host still handles GPU capture and encoding. On Arch and Fedora the native sign-in helper uses distribution Qt packages. On Ubuntu the installer downloads SHA-256-pinned PySide6 Essentials and Shiboken6 wheels from PyPI into a private runtime under `/opt/open-parsec/qt`. This step requires network access.
 
+## System tray
+
+The icon appears automatically on desktops with a [StatusNotifier tray](https://docs.flatpak.org/en/latest/desktop-integration.html#statusnotifier). A gray dot means offline, blue means waiting, amber means connecting and green means connected. Hover for the current connection, video format, bitrate, encode time and network round-trip time. NVENC utilization is shown when the driver reports it. During a session the panel refreshes the figures every two seconds, including while hidden.
+
+Click the icon to show the panel. Right-click for **Open app**, **Restart host**, start or stop, profiles, the Parsec client and **Quit**. Restarting the host disconnects clients. Quitting stops an on-demand host and leaves boot-time hosting running.
+
+Open **Settings → System tray** to enable **Minimize to the system tray**. This also adds **Hide to tray** in the window header for desktops that handle minimize requests themselves. A separate option keeps the panel running when you close the window. Both are off by default in the Flatpak. If there is no tray, these options are disabled. On GNOME, enable a compatible AppIndicator extension. Some shells only show details in the menu.
+
 ## Permissions
 
-**Only install a bundle you trust.** The panel requests Wayland, the session companion and `org.freedesktop.Flatpak`. The last permission enables [host commands](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-spawn) as your desktop user, even before the companion exists. Treat this app as having the same access as a native desktop app. The permission remains available after setup. Review the [desktop audit](DESKTOP-AUDIT.md).
+**Only install a bundle you trust.** The panel requests Wayland, the session companion, access to `org.kde.StatusNotifierWatcher` for the tray icon, and `org.freedesktop.Flatpak`. The last permission enables [host commands](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-spawn) as your desktop user, even before the companion exists. Treat this app as having the same access as a native desktop app. The permission remains available after setup. Review the [desktop audit](DESKTOP-AUDIT.md).
 
 The installer runs from the installed Flatpak deployment. It asks for [Polkit approval](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) for installation, replacement or removal. The payload contains the binaries, files and helpers for this version. It is checked against a SHA-256 digest embedded in the installer. This detects mismatched files. It does not establish publisher identity. The installer adds the same local rule as the source installer. This allows the active local installer account to control the Open Parsec service and apply validated settings without another password.
 

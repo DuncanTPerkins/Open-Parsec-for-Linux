@@ -37,6 +37,7 @@ test -s /opt/open-parsec/apps/control/qml/Main.qml
 test -s /opt/open-parsec/apps/control/qml/Login.qml
 test -s /opt/open-parsec/apps/control/qml/icons/home.svg
 test -s /opt/open-parsec/apps/control/qt_theme.py
+test -s /opt/open-parsec/apps/control/tray.py
 test -s /etc/systemd/system/open-parsecd.service
 test -s /etc/systemd/user/open-parsec-session.service
 test -s /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service

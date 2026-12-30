@@ -47,7 +47,7 @@ AppPage {
         Caption { text: t("Open Parsec host {}").replace("{}",s.version); heading: true }
         Caption { text: t("Includes the streaming service, session helper and desktop controls. Your software manager may install missing dependencies."); muted: true }
         TickBox { id: boot; text: t("Start hosting at boot"); checked: Boolean(info.boot) }
-        Caption { text: t("Leave this off to start manually and stop when you close the panel."); muted: true }
+        Caption { text: t("Leave this off to start manually and stop when you quit the panel."); muted: true }
         Caption { text: t("The Flatpak can run host commands. Administrator approval lets your active local account control this service and apply settings without another password."); muted: true }
         Caption { visible: !!info.blocked; color: c.warn; text: t(info.blocked || "") }
         RowLayout {

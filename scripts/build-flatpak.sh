@@ -16,7 +16,7 @@ app=$build/files
 mkdir -p dist
 flatpak build-init "$build" "$id" "$runtime" "$runtime" "$branch"
 install -d "$app/bin" "$app/lib/openparsec/assets"
-for module in audio bridge control desktop_app displays displays_kde host_channel host_setup host_page i18n system theme qt_theme; do
+for module in audio bridge control desktop_app displays displays_kde host_channel host_setup host_page i18n system theme qt_theme tray; do
     install -m644 "apps/control/$module.py" "$app/lib/openparsec/"
 done
 install -Dm644 -t "$app/lib/openparsec/qml" apps/control/qml/*.qml
@@ -36,7 +36,7 @@ install -Dm644 -t "$app/share/applications" "packaging/flatpak/$id.desktop"
 install -Dm644 -t "$app/share/metainfo" "packaging/flatpak/$id.metainfo.xml"
 install -Dm644 apps/control/assets/openparsec.png "$app/share/icons/hicolor/384x384/apps/$id.png"
 python3 scripts/bundle-host.py "$app/libexec"
-flatpak build-finish --command=open-parsec-panel --socket=wayland \
+flatpak build-finish --command=open-parsec-panel --socket=wayland --talk-name=org.kde.StatusNotifierWatcher \
     --talk-name=org.freedesktop.Flatpak --talk-name="${id}Host" "$build"
 flatpak build-export "$stage/repo" "$build" stable
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

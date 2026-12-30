@@ -13,7 +13,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.2.0-14'
+VERSION = '0.2.0-15'
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
 SESSION = 'open-parsec-session.service'
@@ -77,7 +77,7 @@ def inspect_host():
     installed = all(p.is_file() for p in (
         units / 'system' / UNIT, units / 'user' / SESSION, root / 'bin/open-parsec-probe',
         root / 'bin/open-parsecd', folder / 'companion.py', SERVICE,
-        folder / 'qt_theme.py', folder / 'qml/Main.qml', folder / 'qml/Login.qml',
+        folder / 'qt_theme.py', folder / 'tray.py', folder / 'qml/Main.qml', folder / 'qml/Login.qml',
         helper / 'openparsec-apply', Path(login, 'open-parsec-login'),
         Path('/usr/share/polkit-1/actions/org.openparsec.apply.policy')))
     enabled = run('systemctl', 'is-enabled', UNIT, check=False).stdout.strip() == 'enabled'

@@ -26,6 +26,35 @@ AppPage {
         }
     }
     Surface {
+        Caption { text: t("System tray"); heading: true }
+        RowLayout {
+            Caption { text: t("Minimize to the system tray") }
+            Toggle {
+                objectName: "minimizeToTray"
+                Accessible.name: t("Minimize to the system tray")
+                enabled: s.trayAvailable
+                checked: s.minimizeToTray
+                onToggled: panel.setTrayOption("minimizeToTray", checked)
+            }
+        }
+        RowLayout {
+            Caption { text: t("Keep running in the tray when the window closes") }
+            Toggle {
+                objectName: "closeToTray"
+                Accessible.name: t("Keep running in the tray when the window closes")
+                enabled: s.trayAvailable
+                checked: s.closeToTray
+                onToggled: panel.setTrayOption("closeToTray", checked)
+            }
+        }
+        Caption {
+            muted: true; compact: true
+            text: !s.trayAvailable ? t("No system tray detected. On GNOME, enable an AppIndicator extension to use these options.") :
+                  s.onDemand ? t("Hiding the panel keeps hosting active. Choose Quit from the tray to stop hosting.") :
+                               t("Click the icon to open the panel. Right-click for host controls or Quit. Quitting leaves hosting active.")
+        }
+    }
+    Surface {
         Caption { text: t("Host"); heading: true }
         RowLayout {
             Caption { text: t("PC name") }

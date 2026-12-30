@@ -273,7 +273,7 @@ FRENCH = {
     'Install host': 'Installer l’hôte',
     'Install the bundled host and its dependencies with administrator approval. Your active local account will be allowed to control hosting and apply settings without a password.': 'Installer l’hôte fourni et ses dépendances avec l’autorisation de l’administrateur. Votre compte local actif pourra contrôler l’hébergement et appliquer les réglages sans mot de passe.',
     'Keep your settings and saved sign-in while replacing the host and its helpers.': 'Remplacez l’hôte et ses assistants en conservant vos réglages et votre session enregistrée.',
-    'Leave this off to start manually and stop when you close the panel.': 'Laissez cette case décochée pour démarrer manuellement et arrêter à la fermeture du panneau.',
+    'Leave this off to start manually and stop when you quit the panel.': 'Laissez cette case décochée pour démarrer manuellement et arrêter en quittant le panneau.',
     'Local checks only. Connect from another device to test remote access.': 'Vérifications locales uniquement. Connectez-vous depuis un autre appareil pour tester l’accès à distance.',
     'Manage installation': 'Gérer l’installation',
     'Managed by pacman': 'Géré par pacman',
@@ -325,6 +325,18 @@ FRENCH = {
     'Activating': 'Démarrage',
     'Deactivating': 'Arrêt',
     # tray
+    'Updated every 2 seconds on the dashboard and in the tray during a stream.':
+        'Actualisé toutes les 2 secondes sur le tableau de bord et dans la zone de notification pendant la diffusion.',
+    'System tray': 'Zone de notification', 'Hide to tray': 'Masquer dans la zone de notification',
+    'Open app': 'Ouvrir l’application', 'Restart host': 'Redémarrer l’hôte',
+    'Minimize to the system tray': 'Réduire dans la zone de notification',
+    'Keep running in the tray when the window closes': 'Rester dans la zone de notification à la fermeture de la fenêtre',
+    'Hiding the panel keeps hosting active. Choose Quit from the tray to stop hosting.':
+        'Masquer le panneau laisse l’hébergement actif. Choisissez Quitter dans la zone de notification pour l’arrêter.',
+    'Click the icon to open the panel. Right-click for host controls or Quit. Quitting leaves hosting active.':
+        'Cliquez sur l’icône pour ouvrir le panneau. Un clic droit permet de gérer l’hôte ou de quitter. L’hébergement reste actif.',
+    'No system tray detected. On GNOME, enable an AppIndicator extension to use these options.':
+        'Aucune zone de notification détectée. Sous GNOME, activez une extension AppIndicator pour utiliser ces options.',
     'Show Open Parsec': 'Afficher Open Parsec', 'Quit': 'Quitter',
     'Start the service': 'Démarrer le service', 'Stop the service': 'Arrêter le service',
 }

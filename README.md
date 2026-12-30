@@ -6,7 +6,7 @@ This fork builds from the source in this checkout. The versioned tarballs at the
 
 ## Flatpak preview
 
-Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-14) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
+Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-15) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
 
 **The Flatpak can run commands as your desktop account.** System installation requires administrator approval. The native host remains installed if you remove the panel first. Read the [Flatpak guide](docs/FLATPAK.md) and [desktop audit](docs/DESKTOP-AUDIT.md).
 
@@ -35,6 +35,7 @@ The source installer uses sudo for packages and system files, installs under `/o
 
 The Flatpak and native installation use the same desktop panel. **Settings → Appearance → Follow the system** is the default. It tracks light and dark mode, desktop accents and high contrast through the desktop settings portal. Plasma can also supply custom palette colours. Light, Dark and Open Parsec purple are available as overrides. Existing profiles and language choices are preserved.
 
+- **Settings → System tray** lets you minimize to the tray and choose separately whether closing the window keeps the panel running. Hover over the icon for live stream and encoder information. Click to open the panel or right-click to restart the host, switch profiles or quit. With on-demand hosting, **Quit** stops the host.
 - **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen and GNOME uses Mutter.
 - **Audio** can stream selected applications through a private PulseAudio or PipeWire mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
 - **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to connect automatically. Set the limit from 1 to 16.
