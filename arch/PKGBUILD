@@ -6,7 +6,7 @@ pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma suppor
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
 license=('MIT' 'GPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'libayatana-appindicator' 'libglvnd'
+depends=('libgcc' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'libayatana-appindicator' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
 makedepends=('cargo' 'glslang' 'spirv-tools')
 optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
