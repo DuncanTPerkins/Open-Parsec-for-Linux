@@ -1,0 +1,327 @@
+"""One attended EIS grant. The worker never receives the EIS descriptor."""
+import ctypes as C
+from functools import cache
+import os
+from pathlib import Path
+import select
+import socket
+import stat
+import struct
+import threading
+
+# libei.so.1 public ABI. Require region mapping support (libei >= 1.1).
+REL, ABS, KEY, SCROLL, BUTTON = 1, 2, 4, 16, 32
+CAPS = (REL, ABS, KEY, SCROLL, BUTTON)
+DISCONNECTED, SEAT_ADDED, SEAT_REMOVED = 2, 3, 4
+REMOVED, PAUSED, RESUMED = 6, 7, 8
+EVENT = struct.Struct('<HHi')
+CRED = struct.Struct('3i')
+
+
+def service_peer(sock):
+    """Authenticate the worker against the root-bound control endpoint."""
+    def peer(connection):
+        return CRED.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, CRED.size))
+    try:
+        pid, uid, _ = peer(sock)
+        if not uid or uid != os.geteuid():
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+            control.settimeout(0.25)
+            control.connect('/run/lowlatd/session')
+            service_pid, owner, _ = peer(control)
+            return owner == 0 and pid == service_pid
+    except OSError:
+        return False
+
+
+@cache
+def _library():
+    api = C.CDLL('libei.so.1')
+    ptr, u, i, d, b = C.c_void_p, C.c_uint32, C.c_int, C.c_double, C.c_bool
+    for names, result, args in (
+        ('new_sender unref get_event event_unref event_get_seat event_get_device device_ref device_unref', ptr, (ptr,)),
+        ('configure_name', None, (ptr, C.c_char_p)),
+        ('setup_backend_fd', i, (ptr, i)),
+        ('get_fd event_get_type', i, (ptr,)),
+        ('now', C.c_uint64, (ptr,)),
+        ('dispatch seat_bind_capabilities device_stop_emulating', None, (ptr,)),
+        ('device_has_capability', b, (ptr, i)),
+        ('device_get_region', ptr, (ptr, C.c_size_t)),
+        ('region_get_mapping_id', C.c_char_p, (ptr,)),
+        ('region_get_x region_get_y region_get_width region_get_height', u, (ptr,)),
+        ('device_start_emulating', None, (ptr, u)),
+        ('device_frame', None, (ptr, C.c_uint64)),
+        ('device_keyboard_key device_button_button', None, (ptr, u, b)),
+        ('device_pointer_motion device_pointer_motion_absolute', None, (ptr, d, d)),
+        ('device_scroll_discrete', None, (ptr, C.c_int32, C.c_int32)),
+    ):
+        for name in names.split():
+            function = getattr(api, 'ei_' + name)
+            function.argtypes, function.restype = args, result
+    return api
+
+
+def available():
+    try:
+        _library()
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def _region(api, device, stream):
+    """Never infer which screen to control from the first device."""
+    mapping = stream.get('mapping_id')
+    for index in range(64):
+        region = api.ei_device_get_region(device, index)
+        if not region:
+            break
+        rect = (api.ei_region_get_x(region), api.ei_region_get_y(region),
+                api.ei_region_get_width(region), api.ei_region_get_height(region))
+        if not rect[2] or not rect[3]:
+            continue
+        if mapping:
+            if api.ei_region_get_mapping_id(region) == mapping.encode('utf-8'):
+                return rect
+        elif tuple(stream.get('position', ())) == rect[:2] and tuple(stream.get('size', ())) == rect[2:]:
+            return rect
+    return None
+
+
+class Sender:
+    """Thread-confined libei sender. Keep explicit device refs across events."""
+    def __init__(self, api, fd, stream):
+        self.api, self.stream = api, stream
+        self.devices, self.held = {}, set()
+        self.rect = None
+        self.active = False
+        self.revoked = set()
+        self.context = api.ei_new_sender(None)
+        if not self.context:
+            os.close(fd)
+            raise RuntimeError('Cannot create a libei sender')
+        api.ei_configure_name(self.context, b'Open Parsec')
+        # libei takes ownership, including on a failed handshake.
+        if api.ei_setup_backend_fd(self.context, fd) != 0:
+            api.ei_unref(self.context)
+            raise RuntimeError('The desktop refused the EIS connection')
+        self.fd = api.ei_get_fd(self.context)
+
+    def dispatch(self):
+        api = self.api
+        api.ei_dispatch(self.context)
+        while event := api.ei_get_event(self.context):
+            try:
+                kind = api.ei_event_get_type(event)
+                if kind == SEAT_ADDED:
+                    # The variadic ABI ends with a pointer-sized NULL.
+                    api.ei_seat_bind_capabilities(api.ei_event_get_seat(event),
+                                                  *(C.c_int(c) for c in CAPS), C.c_void_p())
+                elif kind in (DISCONNECTED, SEAT_REMOVED):
+                    self.revoked.update(self.devices.values())
+                    raise RuntimeError('The desktop revoked remote input')
+                elif kind in (REMOVED, PAUSED):
+                    device = api.ei_event_get_device(event)
+                    if device in self.devices.values():
+                        self.revoked.add(device)
+                        raise RuntimeError('The desktop paused or removed an input device')
+                elif kind == RESUMED:
+                    device = api.ei_event_get_device(event)
+                    for cap in CAPS:
+                        if cap in self.devices or not api.ei_device_has_capability(device, cap):
+                            continue
+                        if cap == ABS:
+                            self.rect = _region(api, device, self.stream)
+                            if self.rect is None:
+                                continue
+                        self.devices[cap] = api.ei_device_ref(device)
+            finally:
+                api.ei_event_unref(event)
+
+    def begin(self):
+        for serial, device in enumerate(set(self.devices.values()), 1):
+            self.api.ei_device_start_emulating(device, serial)
+        self.active = True
+
+    def key(self, cap, code, down):
+        key = (cap, code)
+        if down == (key in self.held):
+            return
+        send = self.api.ei_device_keyboard_key if cap == KEY else self.api.ei_device_button_button
+        send(self.devices[cap], code, down)
+        if down:
+            self.held.add(key)
+        else:
+            self.held.remove(key)
+
+    def emit(self, events):
+        touched, axes = set(), {}
+        api, dev = self.api, self.devices
+        for kind, code, value in events:
+            if kind == 1 and value in (0, 1):
+                if not (0 < code < 256 or 0x110 <= code <= 0x114):
+                    raise ValueError('Unknown input code')
+                cap = KEY if code < 256 else BUTTON
+                self.key(cap, code, bool(value))
+                touched.add(dev[cap])
+            elif kind in (2, 3):
+                axes[kind, code] = value
+            elif kind == 0 and code == 0:  # SYN_REPORT
+                if (3, 0) in axes or (3, 1) in axes:
+                    x, y, w, h = self.rect
+                    a, b = axes.get((3, 0), -1), axes.get((3, 1), -1)
+                    if not (0 <= a <= 65535 and 0 <= b <= 65535):
+                        raise ValueError('Invalid absolute position')
+                    api.ei_device_pointer_motion_absolute(dev[ABS], x + a * (w - 1) / 65535, y + b * (h - 1) / 65535)
+                    touched.add(dev[ABS])
+                if (2, 0) in axes or (2, 1) in axes:
+                    api.ei_device_pointer_motion(dev[REL], axes.get((2, 0), 0), axes.get((2, 1), 0))
+                    touched.add(dev[REL])
+                # The injector supplies both coarse and high-resolution wheel
+                # events. Send the high-resolution value just once.
+                if (2, 11) in axes or (2, 12) in axes:
+                    api.ei_device_scroll_discrete(dev[SCROLL], axes.get((2, 12), 0), -axes.get((2, 11), 0))
+                    touched.add(dev[SCROLL])
+                for device in touched:
+                    api.ei_device_frame(device, api.ei_now(self.context))
+                touched.clear()
+                axes.clear()
+
+    def close(self):
+        api = self.api
+        if self.active:
+            for cap, code in list(self.held):
+                if self.devices[cap] in self.revoked:
+                    continue
+                self.key(cap, code, False)
+                api.ei_device_frame(self.devices[cap], api.ei_now(self.context))
+            for device in set(self.devices.values()) - self.revoked:
+                api.ei_device_stop_emulating(device)
+        for reference in self.devices.values():
+            api.ei_device_unref(reference)
+        api.ei_unref(self.context)
+
+
+def listener(name):
+    uid = os.geteuid()
+    if not uid or name not in ('open-parsec-portal.sock', 'open-parsec-input.sock'):
+        raise PermissionError('Unexpected portal endpoint')
+    directory = Path(f'/run/user/{uid}')
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise PermissionError('The desktop runtime directory must be private')
+    path = directory / name
+    try:
+        old = path.lstat()
+        if old.st_uid != os.geteuid() or not stat.S_ISSOCK(old.st_mode):
+            raise PermissionError('Unsafe portal socket path')
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(path))
+        path.chmod(0o600)
+        listener.listen(1)
+        return listener, path
+    except Exception:
+        listener.close()
+        raise
+
+
+def _events(buffer):
+    """Decode the count-prefixed event packets from lowlat-inject."""
+    while buffer:
+        count = buffer[0]
+        if not 1 <= count <= 64:
+            raise ValueError('Invalid portal event count')
+        end = 1 + count * EVENT.size
+        if len(buffer) < end:
+            return
+        yield EVENT.iter_unpack(bytes(buffer[1:end]))
+        del buffer[:end]
+
+
+class Grant:
+    def __init__(self, api, fd, stream):
+        self.stop, self.ready = threading.Event(), threading.Event()
+        self.state = 'waiting'
+        self.thread = threading.Thread(target=self._run, args=(api, fd, stream), daemon=True)
+        self.thread.start()
+        if not self.ready.wait(4) or self.state not in ('ready', 'active'):
+            error = self.state
+            self.close()
+            raise RuntimeError(error if error.startswith('error:') else 'No matching EIS devices for the selected display')
+
+    def status(self):
+        return self.state
+
+    def cancel(self):
+        self.stop.set()
+
+    def close(self):
+        self.cancel()
+        self.thread.join(timeout=1)
+
+    def _run(self, api, fd, stream):
+        sender = server = client = path = None
+        buffer = bytearray()
+        try:
+            sender = Sender(api, fd, stream)
+            while not self.stop.is_set():
+                endpoint = client or server
+                sources = [sender.fd] + ([endpoint] if endpoint else [])
+                ready = select.select(sources, [], [], 0.05)[0]
+                if sender.fd in ready:
+                    sender.dispatch()
+                if self.stop.is_set():
+                    break
+                if not server and len(sender.devices) == len(CAPS):
+                    server, path = listener('open-parsec-input.sock')
+                    self.state = 'ready'
+                    self.ready.set()
+                if client and client in ready:
+                    data = client.recv(4096)
+                    if not data:
+                        break
+                    buffer.extend(data)
+                    for events in _events(buffer):
+                        if self.stop.is_set():
+                            break
+                        sender.emit(events)
+                elif not client and server in ready:
+                    peer, _ = server.accept()
+                    if not service_peer(peer) or self.stop.is_set():
+                        peer.close()
+                        continue
+                    client = peer
+                    client.settimeout(.25)
+                    sender.begin()
+                    client.sendall(b'OEI1')
+                    self.state = 'active'
+                    server.close()  # Only one guest can take this grant.
+            self.state = 'ended'
+        except (OSError, ValueError, RuntimeError, TypeError, C.ArgumentError) as error:
+            self.state = f'error: {error}'
+        finally:
+            self.ready.set()
+            if client:
+                client.close()
+            if server:
+                server.close()
+            if sender:
+                sender.close()
+            if path:
+                path.unlink(missing_ok=True)
+
+
+def start(bus, session_handle, stream_properties):
+    from gi.repository import Gio, GLib
+    api = _library()
+    result, files = bus.call_with_unix_fd_list_sync(
+        'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        'org.freedesktop.portal.RemoteDesktop', 'ConnectToEIS',
+        GLib.Variant('(oa{sv})', (session_handle, {})), GLib.VariantType.new('(h)'),
+        Gio.DBusCallFlags.NONE, 3000, None, None)
+    return Grant(api, files.get(result.unpack()[0]), stream_properties)

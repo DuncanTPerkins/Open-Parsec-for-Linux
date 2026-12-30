@@ -12,10 +12,12 @@ bwrap --unshare-all --uid 0 --gid 0 --die-with-parent --clearenv \
     --dir /etc --dir /var/tmp --dir /tmp --dev /dev --proc /proc --dir /run \
     --ro-bind "$stage" /bundle --setenv PATH /usr/bin:/runtime/bin --setenv PKEXEC_UID 1000 \
     /runtime/bin/sh -eu <<'SANDBOX'
-for tool in dirname sh python3 id mkdir install sed mktemp rm ln mv chmod cat grep; do
+for tool in dirname sh python3 id mkdir install sed mktemp rm ln mv chmod cat grep systemd-creds; do
     /runtime/bin/ln -s "/runtime/bin/$tool" "/usr/bin/$tool"
 done
 echo 'test:x:1000:1000:test:/home/test:/bin/sh' > /etc/passwd
+mkdir -p /var/lib/systemd
+echo 38ad79138b8c43458e3b73867eda3af4 > /etc/machine-id
 echo 'ID=arch' > /etc/os-release
 cat >/usr/bin/systemctl <<'STUB'
 #!/bin/sh
@@ -51,14 +53,19 @@ setup reinstall boot | grep -q '"signed_in": true'
 test -x /opt/open-parsec/bin/open-parsecd
 grep -qx 'enable open-parsecd.service' /actions
 grep -q '# preserved' /etc/openparsec/settings.env
+drop=/etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf
+grep -q '^LoadCredentialEncrypted=session.env:' "$drop"
+grep -qx 'KESSEL_SESSION=' /etc/openparsec/session.env
+test -s /etc/openparsec/session.cred
 setup uninstall boot
+test ! -e "$drop"
 test ! -e /opt/open-parsec
 test ! -e /usr/local/bin/open-parsec-login
 test ! -e /etc/systemd/system/open-parsecd.service
 test ! -e /etc/systemd/user/open-parsec-session.service
 test ! -e /etc/polkit-1/rules.d/49-openparsec.rules
 test ! -e /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service
-grep -qx 'KESSEL_SESSION=test-fixture' /etc/openparsec/session.env
+systemd-creds --name=session.env decrypt /etc/openparsec/session.cred - | grep -qx 'KESSEL_SESSION=test-fixture'
 grep -q '# preserved' /etc/openparsec/settings.env
 echo 'Host installation, repair and removal passed in the disposable filesystem.'
 SANDBOX

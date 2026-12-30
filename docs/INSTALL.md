@@ -8,6 +8,8 @@ See the [Flatpak guide](FLATPAK.md) for the graphical installer, system checks a
 
 On first use the native helper opens a masked sign-in window. This independent helper submits an email, password and optional two-factor code directly to the Parsec API. A system authorization dialog approves writing the returned session. No personal host OAuth integration is available. See the [desktop audit](DESKTOP-AUDIT.md) before entering credentials.
 
+The native installer migrates the previous session when the machine can encrypt and verify it. Packages use the same migration during `open-parsec-setup`. A newly saved session lives in `/etc/openparsec/session.cred`. A root-only systemd drop-in loads it into the service. Preserve the host key if you require backup recovery, or sign in again on replacement hardware. **Settings → Sign out** requires a working Parsec connection for revocation. Removing the package preserves the credential.
+
 ## Upgrade an existing installation
 
 For an existing installation under `/opt/open-parsec`, exit the tray application and run the source installer from the updated checkout. Use the same startup option you want after the upgrade. The installer preserves the host settings and reuses an existing session for the same owner. Reopen the desktop launcher, review **Screens** and **Settings**, and apply your choices. A user-local launcher may take precedence over the installed one until desktop setup runs.
@@ -46,7 +48,7 @@ journalctl -u open-parsecd.service -n 100 --no-pager
 journalctl --user -u open-parsec-session.service -n 100 --no-pager
 ```
 
-Before sharing logs, remove tokens, account details, hostnames, IP addresses and personal paths. Never upload `/etc/openparsec/session.env` or an unfiltered configuration directory.
+Before sharing logs, remove tokens, account details, hostnames, IP addresses and personal paths. Never upload either session file or an unfiltered configuration directory.
 
 The hardware test needs FFmpeg. It uses synthetic frames and checks each render node separately. A failed VA-API encode on an NVIDIA node is expected when the driver only supports decoding. Use Automatic or NVENC on that GPU.
 

@@ -27,6 +27,31 @@ class CombinedSettingsTests(unittest.TestCase):
         self.assertIn('LOWLAT_SECOND_OUTPUT=DP-3', actual)
         self.assertNotIn('--allow-guests', actual)
 
+    def test_approval_policy_parity_and_reject_invalid_trust(self):
+        config = control.checked({'require_approval': True, 'trusted_users': ['123', '456']})
+        env = helper.environment(helper.checked(config, config['owner_uid']))
+        self.assertIn('OPEN_PARSEC_REQUIRE_APPROVAL=1', env)
+        self.assertIn('OPEN_PARSEC_TRUSTED_USERS=123,456', env)
+        for value in ('123', [0], ['-1'], ['0'], ['01'], ['1,2'], ['1', '1'], [str(2**64)], ['1\nBAD=x']):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                control.checked({'trusted_users': value})
+            with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                helper.checked({'trusted_users': value}, 1000)
+
+    def test_portal_limits_do_not_erase_direct_mode_preferences(self):
+        saved = control.checked(dict(portal_capture=True, encoder='nvenc', codec='hevc', fps=144,
+                                     audio_backend='pipewire', max_guests=4, output='card0:DP-1',
+                                     dual=True, output2='DP-2', full_range=True))
+        text = helper.environment(helper.checked(saved, saved['owner_uid']))
+        self.assertEqual(control.environment(saved).splitlines()[1:], text.splitlines()[1:])
+        for item in ['--encoder software', '--codec h264', '--fps 30', '--max-guests 1',
+                     'OPEN_PARSEC_PORTAL_CAPTURE=1', 'LOWLAT_SECOND_OUTPUT=\n',
+                     'LOWLAT_FULL_RANGE=0', 'OPEN_PARSEC_AUDIO_BACKEND=pipewire']:
+            self.assertIn(item, text)
+        self.assertNotIn('--output ', text)
+        self.assertEqual(saved['fps'], 144)
+        self.assertTrue(saved['dual'])
+
     def test_settings_from_old_panels(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

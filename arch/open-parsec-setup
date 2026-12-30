@@ -42,7 +42,11 @@ read -rp 'Also let the panel change settings and restart the service without a p
 sudo install -d /etc/openparsec
 # Written again for a new owner, and when an earlier run left it unusable.
 owner=$(sudo sed -n 's/^OPEN_PARSEC_OWNER_UID=//p' /etc/openparsec/settings.env 2>/dev/null || true)
+[[ -z $owner || $owner == "$UID" ]] || die 'the configured host belongs to another user'
 if [[ $owner != "$UID" ]]; then
+  if sudo test -s /etc/openparsec/session.cred || sudo grep -qs '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+    die 'cannot confirm the owner of an existing session'
+  fi
   settings=$(python3 - "$lib/apps/control" <<'PY'
 import os, sys
 from pathlib import Path
@@ -62,6 +66,7 @@ fi
 if ! sudo test -e /etc/openparsec/session.env; then
   echo 'KESSEL_SESSION=' | sudo install -m 600 /dev/stdin /etc/openparsec/session.env
 fi
+sudo /usr/bin/open-parsec-login --migrate
 if [[ $answer == [yY]* ]]; then
   sed "s/@OWNER@/$user/g" "$lib/49-openparsec.rules" | sudo install -m 644 /dev/stdin "$rule"
 else
@@ -72,7 +77,7 @@ fi
 
 systemctl --user daemon-reload
 sign_in_if_needed() {
-  if [[ $owner == "$UID" ]] && sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; then
+  if [[ $owner == "$UID" ]] && { sudo test -s /etc/openparsec/session.cred || sudo grep -q '^KESSEL_SESSION=.' /etc/openparsec/session.env; }; then
     echo 'Using the saved host session. Use Settings to sign in again if needed.'
   else
     open-parsec-login --gui --no-start

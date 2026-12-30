@@ -99,7 +99,8 @@ outputs = [dict(name=port, connector=port, drm=port, card='card1', enabled=True,
            for i, port in enumerate(['DP-2', 'DP-3'])]
 info = dict(kind='native', boot=True, files=True, version=d.host_setup.VERSION, wayland=True,
             service='active', session='active', audio=True, input=True, outputs=2, blocked='')
-responses = {'version': info['version'], 'setup': (d.control.DEFAULT.copy(), False, True),
+responses = {'describe': dict(major=1, minor=1, version='0.3.0-0', features=['approval', 'logout', 'app-audio'], backends={}),
+             'version': info['version'], 'setup': (d.control.DEFAULT.copy(), False, True),
              'displays': outputs, 'audio-list': (['Browser'], []), 'journal': 'Visible\nsuppressed',
              'try-modes': 'trial-id', 'hardware': [('NVENC', 'H.264', '')], 'gpu': '24,1,500',
              'stats': 'guest: attempt=x stream codec=h264 mbps=22.1 encode_ms=1.2 srtt=9.6'}
@@ -163,6 +164,44 @@ def test_panel():
     panel.deleteProfile('Sample')
     assert not panel.custom_profiles()
 
+    now = int(d.time.time() * 1000)
+    request = dict(name='Test client', id='unique-id', account='12345', owner=False, expires_ms=now + 20000)
+    event = dict(timestamp_ms=now, stage='admission', event='request', message='Connection requested')
+    stats = dict(version=1, timestamp_ms=now, clients=[dict(id=17, mbps=12.5, encode_ms=1.2, rtt=20)])
+    rich = dict(state, guests=[dict(guest, account='12345')], signaling='online',
+                telemetry=stats, pending=[request], diagnostics=[event])
+    wait_for_jobs()
+    d.host.reset_mock()
+    panel.render(True, rich)
+    panel.sample()
+    wait_for_jobs()
+    QTest.qWait(300)
+    assert not any(entry.args[0] == 'stats' for entry in d.host.call_args_list)
+    assert panel.metrics['mbps'] == 12.5 and panel.page == 'sessions'
+    assert panel.events[0]['stage'] == 'admission'
+    click('acceptOnce')
+    panel.channel.request.assert_called_with({'approval': {'id': 'unique-id', 'allow': True}})
+    panel.render(True, dict(rich, pending=[]))
+    panel.channel.request.reset_mock()
+    panel.decide('unique-id', True)
+    panel.channel.request.assert_not_called()
+    panel.clearHistory()
+    panel.render(True, dict(rich, pending=[]))
+    assert not panel.events
+    panel.trustAccount('99999', True)
+    assert not panel.dirty
+    panel.trustAccount('12345', True)
+    assert panel.config['trusted_users'] == ['12345'] and panel.dirty
+    panel.trustAccount('12345', False)
+    assert not panel.dirty
+    click('nav-settings')
+    control('requireApproval').click()
+    assert panel.config['require_approval'] and panel.dirty
+    panel.discard()
+    panel.render(True, state)
+    click('nav-home')
+    wait_for_jobs()
+    test_portal()
     test_tray(state)
     click('nav-host')
     wait_for_jobs()
@@ -184,6 +223,41 @@ def test_panel():
     assert control('cancelAction').hasActiveFocus()
     control('cancelAction').click()
     d.bridge.manage.assert_not_called()
+
+
+def test_portal():
+    features = panel.ui['features']
+    panel.update(features=features + ['portal-capture', 'portal-input'])
+    responses.update({'portal-status': dict(active=False, input=False),
+                      'portal-start': dict(active=True, input=False),
+                      'portal-stop': dict(active=False, input=False)})
+    click('nav-screens')
+    wait_for_jobs()
+    control('portalMode').click()
+    QTest.qWait(50)
+    assert panel.settings['portal_capture'] and not control('portalShare').isEnabled()
+    panel.apply()
+    wait_for_jobs()
+    assert not control('portalShare').isEnabled() and panel.live['policyMismatch']
+    previous = panel.state
+    panel.render(True, dict(previous, capture_backend='portal', approval_required=False))
+    QTest.qWait(50)
+    assert control('portalShare').isEnabled()
+    click('portalShare')
+    wait_for_jobs()
+    d.host.assert_any_call('portal-start', False, False)
+    assert panel.ui['sharing'] and not panel.ui['remoteInput']
+    click('portalShare')
+    wait_for_jobs()
+    assert not panel.ui['sharing']
+    control('portalMode').click()
+    panel.apply()
+    wait_for_jobs()
+    assert not panel.config['portal_capture']
+    panel.render(True, previous)
+    panel.update(features=features)
+    click('nav-home')
+    wait_for_jobs()
 
 
 def test_tray(state):
@@ -222,7 +296,7 @@ def test_tray(state):
     d.host.reset_mock()
     panel.sample()
     wait_for_jobs()
-    d.host.assert_not_called()
+    assert not any(entry.args[0] in ('gpu', 'stats') for entry in d.host.call_args_list)
     assert tray.badge == 'idle' and 'NVENC' not in tray.icon.toolTip()
     panel.render(False, {})
     assert not tray.restart.isEnabled() and tray.badge == 'offline'

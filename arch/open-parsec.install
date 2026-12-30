@@ -11,5 +11,6 @@ post_upgrade() {
 
 pre_remove() {
   systemctl disable --now open-parsecd.service 2>/dev/null || true
+  rm -f /etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf
   echo '==> Kept: /etc/openparsec and any /etc/polkit-1/rules.d/49-openparsec.rules.'
 }

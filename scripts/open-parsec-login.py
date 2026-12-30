@@ -63,18 +63,56 @@ def authenticate(email, password, code):
     return valid_token(answer.get("session_id") if isinstance(answer, dict) else None)
 
 
-def install(token, restart):
-    lines = [line for line in ENV_FILE.read_text().splitlines() if not line.startswith("KESSEL_SESSION=")]
-    lines.append("KESSEL_SESSION=" + token)
-    fd, name = tempfile.mkstemp(dir=ENV_FILE.parent)
+DROP_IN = Path("/etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf")
+
+
+def private_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as stream:
-            stream.write("\n".join(lines) + "\n")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, ENV_FILE)
+        os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def credential(operation, data):
+    args = ["/usr/bin/systemd-creds", "--name=session.env"]
+    if operation == "encrypt":
+        args.append("--with-key=host")
+    return subprocess.run([*args, operation, "-", "-"], input=data, check=True,
+                          capture_output=True, timeout=30).stdout
+
+
+def read_session():
+    encrypted = ENV_FILE.with_suffix(".cred")
+    data = credential("decrypt", encrypted.read_bytes()).decode() if encrypted.exists() else ENV_FILE.read_text()
+    return next((line.partition("=")[2] for line in reversed(data.splitlines())
+                 if line.startswith("KESSEL_SESSION=")), "")
+
+
+def install(token, restart):
+    # Verify the host can decrypt before replacing a working login. Never
+    # write the new plaintext to disk, including during a key migration.
+    sealed = ENV_FILE.with_suffix(".cred")
+    if token:
+        data = ("KESSEL_SESSION=" + valid_token(token) + "\n").encode()
+        payload = credential("encrypt", data)
+        if not payload or credential("decrypt", payload) != data:
+            raise ValueError("Could not verify the encrypted session.")
+        private_write(sealed, payload)
+        private_write(DROP_IN, (f"[Service]\nLoadCredential=\nLoadCredentialEncrypted=session.env:{sealed}\n").encode())
+        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
+    # Keep the empty legacy path for upgrades and for the signed-out service.
+    lines = [line for line in ENV_FILE.read_text().splitlines() if not line.startswith("KESSEL_SESSION=")]
+    private_write(ENV_FILE, ("\n".join([*lines, "KESSEL_SESSION="]) + "\n").encode())
+    if not token:
+        DROP_IN.unlink(missing_ok=True)
+        sealed.unlink(missing_ok=True)
+        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
     if restart:
         subprocess.run(["/usr/bin/systemctl", "restart", UNIT], check=True)
 
@@ -82,13 +120,12 @@ def install(token, restart):
 def login_ui_dir():
     # The privileged token installation path never imports a UI module.
     here = Path(__file__).resolve()
-    if here == Path("/usr/bin/open-parsec-login"):
-        return Path("/usr/lib/open-parsec/apps/control")
-    if here == Path("/usr/local/bin/open-parsec-login"):
-        runtime = Path("/opt/open-parsec/qt")
+    if here in (Path("/usr/bin/open-parsec-login"), Path("/usr/local/bin/open-parsec-login")):
+        root = Path("/usr/lib/open-parsec" if here.parent == Path("/usr/bin") else "/opt/open-parsec")
+        runtime = root / "qt"
         if runtime.is_dir():
             sys.path.insert(0, str(runtime))
-        return Path("/opt/open-parsec/apps/control")
+        return root / "apps/control"
     return here.parents[1] / "apps/control"
 
 
@@ -145,7 +182,7 @@ def graphical_login(no_start):
                 if no_start:
                     argv.append("--no-start")
                 subprocess.run(argv, input=token.encode("ascii"), check=True)
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.finished.emit(str(error) if isinstance(error, ValueError)
                                    else _("Approval cancelled or session installation failed."))
                 return
@@ -183,21 +220,30 @@ def main():
     group.add_argument("--gui", action="store_true", help="open the desktop sign-in window (default)")
     group.add_argument("--install", action="store_true", help="sign in interactively from a terminal as root")
     group.add_argument("--install-stdin", action="store_true", help=argparse.SUPPRESS)
+    group.add_argument("--migrate", action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--logout", action="store_true", help="revoke the session and stop hosting")
     parser.add_argument("--no-start", action="store_true", help="save without restarting hosting")
     args = parser.parse_args()
-    if not (args.install or args.install_stdin or args.logout):
+    if not (args.install or args.install_stdin or args.logout or args.migrate):
         if not os.geteuid():
             parser.error("Run the graphical helper as your desktop user.")
         return graphical_login(args.no_start)
     if os.geteuid():
         parser.error("This operation requires administrator privileges.")
+    if "PKEXEC_UID" in os.environ:
+        owner = int(os.environ["PKEXEC_UID"])
+        settings = ENV_FILE.with_name("settings.env").read_text().splitlines()
+        if owner <= 0 or f"OPEN_PARSEC_OWNER_UID={owner}" not in settings:
+            raise ValueError("Only the host owner can change this session.")
+    if args.migrate:
+        token = read_session()
+        if token:
+            install(token, False)
+        return 0
     if args.logout:
-        lines = ENV_FILE.read_text().splitlines()
-        token = next((line.partition("=")[2] for line in reversed(lines) if line.startswith("KESSEL_SESSION=")), "")
-        call("DELETE", "/auth/sessions", token=valid_token(token))
-        install("", False)
+        call("DELETE", "/auth/sessions", token=valid_token(read_session()))
         subprocess.run(["/usr/bin/systemctl", "stop", UNIT], check=True)
+        install("", False)
         return 0
     if args.install_stdin:
         token = valid_token(sys.stdin.buffer.read(MAX_TOKEN + 1).decode("ascii"))
@@ -212,5 +258,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error) if isinstance(error, ValueError) else "Session installation or service operation failed.")

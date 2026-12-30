@@ -1,0 +1,24 @@
+Package: open-parsec
+Version: @VERSION@
+Architecture: amd64
+Section: net
+Priority: optional
+Maintainer: Open Parsec contributors <DuncanTPerkins@users.noreply.github.com>
+Homepage: https://github.com/DuncanTPerkins/Open-Parsec-for-Linux
+Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, ca-certificates, systemd, sudo, kmod, pkexec, polkitd,
+ python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, hicolor-icon-theme, desktop-file-utils, iw,
+ libvulkan1, libva2, libva-drm2, libegl1, libgl1, libgbm1, libopus0, libpulse0, pulseaudio-utils,
+ libbrotli1, libdbus-1-3, libfontconfig1, libfreetype6, libgssapi-krb5-2, libwayland-client0,
+ libwayland-cursor0, libwayland-egl1, libx11-xcb1, libxkbcommon0, libxkbcommon-x11-0,
+ libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0,
+ libxcb-randr0, libxcb-shape0, libxcb-shm0, libxcb-xinerama0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1,
+ libzstd1, libssl3t64, zlib1g
+Recommends: libei1, wireplumber, pipewire-bin, pipewire-pulse, xdg-desktop-portal,
+ gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gir1.2-gstreamer-1.0,
+ gir1.2-gst-plugins-base-1.0, python3-gst-1.0
+Suggests: ffmpeg, network-manager, wlr-randr
+Description: Linux host for Parsec clients with a Qt 6 desktop panel
+ Share a Wayland desktop, select video outputs and audio applications,
+ and control guest access. The package includes a system service and
+ user-session helpers. Run open-parsec-setup from a desktop session
+ to configure hosting after installation.

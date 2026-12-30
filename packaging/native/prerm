@@ -1,0 +1,12 @@
+#!/bin/sh
+# dpkg passes "remove", rpm passes the remaining package count.
+set -eu
+case "$1" in
+    remove|0)
+        if [ -d /run/systemd/system ]; then
+            systemctl disable --now open-parsecd.service
+        fi
+        rm -f /etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf \
+              /etc/polkit-1/rules.d/49-openparsec.rules
+        ;;
+esac

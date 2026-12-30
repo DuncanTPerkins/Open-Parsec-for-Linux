@@ -4,6 +4,7 @@ set -eu
 [ "$(id -u)" = 0 ] || { echo 'Run with sudo.' >&2; exit 2; }
 systemctl disable --now open-parsecd.service || true
 rm -f /usr/local/libexec/openparsec-system /etc/systemd/user/openparsec-clipboard.service /usr/share/polkit-1/rules.d/50-openparsec.rules
+rm -f /etc/systemd/system/open-parsecd.service.d/20-openparsec-credential.conf
 rm -f /etc/systemd/system/open-parsecd.service /etc/systemd/user/open-parsec-session.service
 rm -f /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service
 rm -f /usr/share/applications/org.openparsec.Desktop.desktop /usr/share/applications/open-parsec.desktop

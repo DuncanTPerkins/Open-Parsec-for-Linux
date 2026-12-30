@@ -17,7 +17,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
            "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
            "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
-           "max_guests": 1, "audio_device": "", "hdr_tonemap": True}
+           "max_guests": 1, "audio_device": "", "hdr_tonemap": True,
+           "require_approval": False, "trusted_users": [], "audio_backend": "auto", "portal_capture": False}
 # Mbit/s. The top is where the encoders' own numbers would soon run out, far past any network.
 BITRATE = (1, 2000)
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,16 +35,23 @@ def checked(value):
     for key, lo, hi in (("bitrate", *BITRATE), ("bitrate2", *BITRATE), ("max_guests", 1, 16), ("owner_uid", 0, 4294967295)):
         if type(config[key]) is not int or not lo <= config[key] <= hi:
             raise ValueError(f"{key}: integer between {lo} and {hi}")
-    if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
+    if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto", "software"):
         raise ValueError("Invalid codec/encoder")
-    if any(type(config[key]) is not bool for key in ("allow_guests", "dual", "full_range", "hdr_tonemap")):
+    if any(type(config[key]) is not bool for key in ("allow_guests", "dual", "full_range", "hdr_tonemap", "require_approval", "portal_capture")):
         raise ValueError("allow_guests/dual/full_range/hdr_tonemap: boolean required")
+    trusted = config["trusted_users"]
+    if (not isinstance(trusted, list) or len(trusted) > 64
+            or not all(isinstance(key, str) and re.fullmatch(r"[1-9][0-9]{0,19}", key)
+                       and int(key) < 2**64 for key in trusted) or len(trusted) != len(set(trusted))):
+        raise ValueError("Expected up to 64 unique Parsec account IDs")
     if not isinstance(config["name"], str) or not re.fullmatch(r"[A-Za-z0-9À-ÿ _.-]{1,60}", config["name"]):
         raise ValueError("Name: 1–60 letters, digits, spaces, dots or hyphens")
     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
         raise ValueError("Select a valid DRM card and connector")
     if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
         raise ValueError("Select a valid secondary DRM connector")
+    if config["audio_backend"] not in ("auto", "pipewire", "pulse"):
+        raise ValueError("Invalid audio backend")
     if not isinstance(config["audio_device"], str) or not re.fullmatch(r"(?:[A-Za-z0-9_@][A-Za-z0-9_.:@-]{0,254})?", config["audio_device"]):
         raise ValueError("Invalid audio device")
     return config
@@ -71,6 +79,10 @@ def atomic(path, text):
 
 def environment(config):
     config = checked(config)
+    if config['portal_capture']:
+        # Keep direct-mode preferences intact for the next switch back.
+        config = dict(config, encoder='software', codec='h264', fps=30, dual=False, output='',
+                      max_guests=1, hdr_tonemap=False, full_range=False)
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
             "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency", "--no-host-mute"]
     if config["encoder"] != "auto": args += ["--encoder", config["encoder"]]
@@ -84,12 +96,16 @@ def environment(config):
             f"OPEN_PARSEC_OWNER_UID={config['owner_uid']}\n"
             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
+            f"OPEN_PARSEC_REQUIRE_APPROVAL={int(config['require_approval'])}\n"
+            f"OPEN_PARSEC_TRUSTED_USERS={','.join(config['trusted_users'])}\n"
             f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
             f"LOWLAT_HDR_TONEMAP={int(config['hdr_tonemap'])}\n"
             f"LOWLAT_FULL_RANGE={int(config['full_range'])}\n"
+            f"OPEN_PARSEC_PORTAL_CAPTURE={int(config['portal_capture'])}\n"
+            f"OPEN_PARSEC_AUDIO_BACKEND={config['audio_backend']}\n"
             f"PULSE_SERVER=unix:/run/user/{config['owner_uid']}/pulse/native\n"
             f"LOWLATD_ARGS={json.dumps(shlex.join(args), ensure_ascii=False)}\n")
 
@@ -129,7 +145,7 @@ def network():
 def doctor(check_network=False):
     try: probe = run([binary("open-parsec-probe")], 12)
     except OSError as e: probe = {"ok":False,"error":str(e)}
-    return {"version":"0.2.0","session":os.getenv("XDG_SESSION_TYPE","unknown"),
+    return {"version":"0.3.0","session":os.getenv("XDG_SESSION_TYPE","unknown"),
         "desktop":os.getenv("XDG_CURRENT_DESKTOP","unknown"),
         "nvidia":run(["nvidia-smi","--query-gpu=name,driver_version,pci.bus_id","--format=csv,noheader"]),
         "probe":probe, "service":run(["systemctl","is-active","open-parsecd.service"]),
@@ -188,7 +204,8 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get("Content-Length","0"))
             if not 0 < length <= 4096: raise ValueError("Request body too large or empty")
             data=json.loads(self.rfile.read(length))
-            return self.reply(200,save(self.server.directory,data))
+            if not isinstance(data,dict): raise ValueError("Expected a settings object")
+            return self.reply(200,save(self.server.directory,load(self.server.directory) | data))
         except (ValueError,UnicodeError) as e: return self.reply(400,{"error":str(e)})
 
 def server(directory,port=47990,pin=None):

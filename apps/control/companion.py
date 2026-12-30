@@ -14,11 +14,13 @@ from gi.repository import Gio, GLib
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio
+import backends
 import bridge
 import control
 import displays
 import video
 import host_setup
+import portal
 
 UNIT = 'open-parsecd.service'
 DIR = Path.home() / '.config/openparsec'
@@ -27,6 +29,13 @@ if not Path(HELPER).is_file():
     HELPER = '/usr/local/libexec/openparsec-apply'
 LOGIN = '/usr/bin/open-parsec-login' if Path('/usr/bin/open-parsec-login').is_file() else '/usr/local/bin/open-parsec-login'
 XML = f"""<node><interface name="{bridge.INTERFACE}">
+    <method name="Describe">
+        <arg type="u" direction="out" name="major"/>
+        <arg type="u" direction="out" name="minor"/>
+        <arg type="s" direction="out" name="release"/>
+        <arg type="as" direction="out" name="features"/>
+        <arg type="a{{ss}}" direction="out" name="backends"/>
+    </method>
     <method name="Request">
         <arg type="s" direction="in" name="action"/>
         <arg type="s" direction="in" name="arguments"/>
@@ -92,15 +101,34 @@ class ModeTrial:
 
 
 trial = ModeTrial()
+apply_lock = threading.Lock()
 
 
 def request(action, *args):
     # Only explicit operations. No externally supplied commands, paths, units
     # or authentication material. The privileged helper validates settings again.
+    if action == 'describe' and not args:
+        info = backends.describe()
+        return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
+                    features=backends.features(info), backends=info)
     if action == 'version' and not args:
         return host_setup.VERSION
-    if action == 'setup':
-        return control.load(DIR), on_demand(), displays.PLASMA
+    if action == 'setup' and args in ((), (1,)):
+        config = control.load(DIR)
+        if not args:
+            # Keep pre-Describe panels usable without letting their old defaults
+            # overwrite new fields when they submit changes.
+            for key in ('require_approval', 'trusted_users', 'audio_backend', 'portal_capture'):
+                config.pop(key, None)
+        return config, on_demand(), displays.PLASMA
+    if action == 'portal-status' and not args:
+        return portal.status()
+    if action == 'portal-start' and len(args) <= 2:
+        if not control.load(DIR).get('portal_capture'):
+            raise ValueError('Apply portal capture before sharing.')
+        return portal.start(*args)
+    if action == 'portal-stop' and not args:
+        return portal.stop()
     if action == 'try-modes':
         return trial.begin(*args)
     if action == 'finish-modes':
@@ -111,15 +139,28 @@ def request(action, *args):
         return displays.inventory()
     if action == 'apply':
         config, = args
-        config = control.checked(config)
-        if config['owner_uid'] != os.getuid():
-            raise ValueError('Invalid owner')
-        control.save(DIR, config)
-        return command('/usr/bin/pkexec', HELPER, 'apply-if-running' if on_demand() else 'apply', timeout=300)
+        # A version 1.0 panel doesn't know the admission fields. Never let a
+        # partial update disable an existing approval policy.
+        with apply_lock:
+            previous = control.load(DIR)
+            config = control.checked(previous | config if isinstance(config, dict) else config)
+            if config['owner_uid'] != os.getuid():
+                raise ValueError('Invalid owner')
+            portal.stop()
+            try:
+                control.save(DIR, config)
+                return command('/usr/bin/pkexec', HELPER, 'apply-if-running' if on_demand() else 'apply', timeout=300)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                # Cancelling authentication must not leave an unapplied
+                # approval policy visible as the saved configuration.
+                control.save(DIR, previous)
+                raise
     if action == 'service':
         verb, = args
         if verb not in ('start', 'stop', 'restart'):
             raise ValueError('Invalid service action')
+        if verb in ('stop', 'restart'):
+            portal.stop()
         if on_demand() and verb != 'stop':
             command('systemctl', '--user', 'start', 'open-parsec-session.service')
         command('/usr/bin/pkexec', HELPER, verb, timeout=300)
@@ -133,7 +174,10 @@ def request(action, *args):
     if action == 'login' and not args:
         extra = ['--no-start'] if on_demand() and not request('active') else []
         return command(LOGIN, '--gui', *extra, timeout=600)
-    if action == 'client':
+    if action == 'logout' and not args:
+        portal.stop()
+        return command('/usr/bin/pkexec', '--disable-internal-agent', LOGIN, '--logout', timeout=300)
+    if action == 'client' and not args:
         if Path('/usr/bin/parsecd').is_file():
             subprocess.Popen(['/usr/bin/parsecd'])
         else:
@@ -196,8 +240,13 @@ def serve():
         nonlocal last
         last = time.monotonic()
         try:
+            if method == 'Describe':
+                info = request('describe')
+                invocation.return_value(GLib.Variant('(uusasa{ss})', (
+                    info['major'], info['minor'], info['version'], info['features'], info['backends'])))
+                return
             if method == 'Connect':
-                with bridge.connection() as sock:
+                with bridge.connection(agent=True) as sock:
                     fds = Gio.UnixFDList.new()
                     index = fds.append(sock.fileno())
                     invocation.return_value_with_unix_fd_list(GLib.Variant('(h)', (index,)), fds)
@@ -215,7 +264,7 @@ def serve():
             invocation.return_dbus_error(bridge.INTERFACE + '.Failed', str(error)[:512])
 
     def idle():
-        if not pending and time.monotonic() - last > 60:
+        if not pending and not trial.current and not portal.status()['active'] and time.monotonic() - last > 60:
             loop.quit()
         return True
 
@@ -224,8 +273,11 @@ def serve():
     Gio.bus_own_name_on_connection(bus, bridge.NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
                                    None, lambda *_: loop.quit())
     GLib.timeout_add_seconds(30, idle)
-    loop.run()
-    workers.shutdown()
+    try:
+        loop.run()
+    finally:
+        portal.stop()
+        workers.shutdown()
 
 
 if __name__ == '__main__':

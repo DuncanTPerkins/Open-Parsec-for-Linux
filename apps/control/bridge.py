@@ -11,6 +11,12 @@ SANDBOX = Path('/.flatpak-info').exists()
 NAME = 'io.github.DuncanTPerkins.OpenParsecHost'
 PATH = '/' + NAME.replace('.', '/')
 INTERFACE = NAME + '1'
+API_MAJOR = 1
+API_MINOR = 1
+# Native packages and Flatpak share the agent. Uninstalled source checkouts
+# can exercise the same handlers without requiring D-Bus activation files.
+USE_AGENT = SANDBOX or Path(__file__).resolve().parent in (
+    Path('/opt/open-parsec/apps/control'), Path('/usr/lib/open-parsec/apps/control'))
 SOCKET = '/run/lowlatd/session'
 MISSING = 'Install the matching Open Parsec native host and reopen this panel.'
 
@@ -38,9 +44,24 @@ def manage(action, mode='on-demand'):
     return json.loads(proc.stdout)
 
 
+def describe(bus):
+    try:
+        result = bus.call_sync(NAME, PATH, INTERFACE, 'Describe', None,
+                               GLib.VariantType.new('(uusasa{ss})'), Gio.DBusCallFlags.NONE, 12000, None)
+    except GLib.Error as error:
+        # Original agents predate Describe but already implement the Host1 transport.
+        if Gio.DBusError.get_remote_error(error) != 'org.freedesktop.DBus.Error.UnknownMethod':
+            raise
+        return dict(major=1, minor=0, version=call('version'), features=[], backends={})
+    major, minor, version, features, backends = result.unpack()
+    return dict(major=major, minor=minor, version=version, features=features, backends=backends)
+
+
 def call(action, *args, timeout=15):
     try:
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        if action == 'describe' and not args:
+            return describe(bus)
         result = bus.call_sync(NAME, PATH, INTERFACE, 'Request',
                                GLib.Variant('(ss)', (action, json.dumps(args))),
                                GLib.VariantType.new('(s)'), Gio.DBusCallFlags.NONE,
@@ -52,10 +73,10 @@ def call(action, *args, timeout=15):
         raise OSError(error.message if name == INTERFACE + '.Failed' else MISSING) from None
 
 
-def connection():
+def connection(*, agent=False):
     # Ask for a fresh connection on every reconnect. Binding /run/lowlatd into
     # a sandbox would pin a stale directory after a service restart.
-    if SANDBOX:
+    if USE_AGENT and not agent:
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             result, fds = bus.call_with_unix_fd_list_sync(

@@ -4,6 +4,66 @@ import QtQuick.Layouts
 
 AppPage {
     Surface {
+        visible: s.features.includes("portal-capture") || Boolean(config.portal_capture)
+        RowLayout {
+            Caption { heading: true; text: t("Screen capture") }
+            Toggle {
+                objectName: "portalMode"
+                text: t("Use the desktop sharing dialog")
+                checked: Boolean(config.portal_capture)
+                enabled: checked || s.features.includes("portal-capture")
+                onToggled: panel.change("portal_capture", checked)
+            }
+        }
+        Caption {
+            text: !s.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
+                  config.portal_capture ? t("Apply, start hosting, then choose a screen. Each share accepts one client and uses one 720p SDR screen at up to 30 FPS with software H.264. It ends on disconnect or after two minutes without a client.") :
+                  t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
+            muted: true; compact: true
+        }
+        RowLayout {
+            visible: Boolean(config.portal_capture) && !s.sharing
+            TickBox {
+                id: shareAudio
+                text: t("Include audio")
+            }
+            TickBox {
+                id: remoteInput
+                visible: s.features.includes("portal-input") && !s.sharing
+                text: t("Request keyboard and mouse")
+            }
+        }
+        Caption {
+            visible: shareAudio.visible && shareAudio.checked
+            text: t("Includes all applications routed to the configured audio source.")
+            compact: true; muted: true
+        }
+        Caption {
+            visible: remoteInput.visible && remoteInput.checked
+            text: t("With input enabled, the picture fills 16∶9 to match the pointer position.")
+            compact: true; muted: true
+        }
+        RowLayout {
+            visible: Boolean(config.portal_capture || s.sharing)
+            Caption {
+                text: s.sharing ? t(s.remoteInput ? "Sharing with input" : "Sharing · view only") +
+                      (s.sharedAudio ? "  ·  " + t("Audio") : "") :
+                      remoteInput.checked && remoteInput.visible ? "" : t("View only")
+            }
+            ActionButton {
+                objectName: "portalShare"
+                enabled: s.sharing || (s.features.includes("portal-capture") && !panel.dirty && live.portal && !live.policyMismatch)
+                text: s.sharing ? t("Stop sharing") : t("Choose screen")
+                onClicked: {
+                    panel.share(!s.sharing, remoteInput.checked && remoteInput.visible,
+                                shareAudio.checked && shareAudio.visible)
+                    remoteInput.checked = false
+                    shareAudio.checked = false
+                }
+            }
+        }
+    }
+    Surface {
         RowLayout {
             Caption { text: t("Connected displays"); heading: true }
             ActionButton { text: t("Reload screens"); onClicked: panel.refresh_screens() }
@@ -30,7 +90,7 @@ AppPage {
         }
     }
     Repeater {
-        model: panel.screens
+        model: config.portal_capture ? [] : panel.screens
         Surface {
             id: editor
             required property var modelData
@@ -107,7 +167,8 @@ AppPage {
                 Choice {
                     Layout.fillWidth: true
                     model: [t("H.264  (most compatible)"),t("HEVC / H.265  (better picture at the same bitrate)")]
-                    currentIndex: config[editor.codecKey] === "hevc" ? 1 : 0
+                    enabled: config.encoder !== "software"
+                    currentIndex: enabled && config[editor.codecKey] === "hevc" ? 1 : 0
                     onActivated: panel.change(editor.codecKey, currentIndex ? "hevc" : "h264")
                 }
             }

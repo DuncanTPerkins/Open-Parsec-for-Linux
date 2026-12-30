@@ -17,6 +17,12 @@ def summary(online, state, metrics, encoder):
     guests = state.get('guests', [])
     clients = [g for g in guests if g.get('connected')]
     if not clients:
+        if state.get('pending'):
+            return 'connecting', _('Connection request'), []
+        if state.get('signaling') == 'offline':
+            return 'offline', _('Host running · Parsec offline'), []
+        if state.get('signaling') == 'connecting':
+            return 'connecting', _('Connecting to Parsec…'), []
         if guests:
             return 'connecting', _('Connecting…'), []
         return 'idle', _('Online  ·  waiting for a client'), []
@@ -49,7 +55,7 @@ def summary(online, state, metrics, encoder):
             lines.append('  ·  '.join(parts))
 
     details = []
-    if 'nvenc' in metrics and encoder != 'vaapi':
+    if 'nvenc' in metrics and encoder not in ('vaapi', 'software'):
         details.append(f"NVENC {metrics['nvenc']}%")
     if 'encode_ms' in metrics:
         details.append(f"{_('Encoding')} {metrics['encode_ms']:.1f} ms")
