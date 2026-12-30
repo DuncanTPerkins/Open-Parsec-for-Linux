@@ -305,7 +305,12 @@ class App(Gtk.Application):
         try:
             if config['audio_device'] == audio.MONITOR and not self.prepare_audio():
                 return
-            config = control.save(self.directory, config)
+            if SANDBOX and 'hdr_tonemap' not in self.applied:
+                # An older native companion rejects unknown settings.
+                config = control.checked(config)
+                config.pop('hdr_tonemap')
+            else:
+                config = control.save(self.directory, config)
         except (ValueError, OSError) as error:
             self.tell(str(error)); return
         self.config = dict(config)
@@ -323,6 +328,8 @@ class App(Gtk.Application):
         if code == 0:
             previous = self.applied
             self.applied = submitted
+            if previous.get('hdr_tonemap') != submitted.get('hdr_tonemap'):
+                self.fill_screens()
             self.tell(_('Settings applied.'))
             self.hostname.set_text(submitted['name'])
             if previous['audio_device'] == audio.MONITOR and submitted['audio_device'] != audio.MONITOR:
@@ -489,8 +496,9 @@ class App(Gtk.Application):
                 status = _('Disabled')
             else:
                 status = mode_text(output['current']) if output['current'] else _('Active')
-            if output.get('hdr'):
-                status += '  ·  ' + _('HDR → SDR stream')
+            if output.get('hdr') and output['enabled'] and output['card']:
+                status += '  ·  ' + (_('HDR → SDR · Tone mapped') if self.applied.get('hdr_tonemap')
+                                     else _('HDR → SDR stream'))
             if output.get('primary') or output.get('desktop_primary'):
                 status = _('Primary') + '  ·  ' + status
             ident = f"{output['card']}:{output['drm']}" if output['card'] else output['connector']
@@ -1015,6 +1023,15 @@ class App(Gtk.Application):
         line.pack_start(encoder, True, True, 0)
         button = self.button(line, _('Test hardware'), lambda: self.test_hardware(button, report))
         report = self.text(video_card, _('Test H.264 and H.265 with synthetic frames. NVDEC tests decoding only.'), 'dim')
+
+        if 'hdr_tonemap' in self.config:
+            tone = Gtk.CheckButton(label=_('HDR tone mapping'))
+            tone.set_active(self.config['hdr_tonemap'])
+            tone.connect('toggled', lambda toggle: self.change('hdr_tonemap', toggle.get_active()))
+            video_card.pack_start(tone, False, False, 0)
+            self.text(video_card, _('Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.'), 'dim')
+        else:
+            self.text(video_card, _('Update the native host to enable HDR tone mapping.'), 'warn')
 
         account = self.card(self.settings_box, _('Parsec account'), _('The native sign-in helper sends credentials directly to Parsec.'))
         line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)

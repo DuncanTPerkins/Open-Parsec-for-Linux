@@ -1,6 +1,6 @@
 # Open Parsec Panel for Wayland
 
-The [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-11) includes a Flatpak for the GTK panel and a matching native Linux host. Both run on the computer being shared. Keep the regular Parsec client on the connecting computer.
+The [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-12) includes a Flatpak for the GTK panel and a matching native Linux host. Both run on the computer being shared. Keep the regular Parsec client on the connecting computer.
 
 ## Install the host first
 
@@ -10,8 +10,8 @@ The 0.2.0 upstream package predates the session companion. Upgrade the host even
 * **Fresh Arch or CachyOS installation** — download the matching pacman package and checksum. From the download directory, run the following commands as your desktop user.
 
 ```sh
-sha256sum -c open-parsec-0.2.0-11-x86_64.pkg.tar.zst.sha256
-sudo pacman -U ./open-parsec-0.2.0-11-x86_64.pkg.tar.zst
+sha256sum -c open-parsec-0.2.0-12-x86_64.pkg.tar.zst.sha256
+sudo pacman -U ./open-parsec-0.2.0-12-x86_64.pkg.tar.zst
 open-parsec-setup --on-demand
 ```
 
@@ -30,6 +30,10 @@ flatpak run io.github.DuncanTPerkins.OpenParsec
 The bundle identifies Flathub as the runtime source. This is a GitHub distribution. To upgrade, install the newer bundle with `flatpak install --user --reinstall ./io.github.DuncanTPerkins.OpenParsec.flatpak` and update the native host as well.
 
 Choose **Settings → Sign in** to launch the separate native helper. The desktop panel never receives passwords, 2FA codes or account sessions. The helper uses the existing unofficial password API. Only proceed if you trust the native installation. See the [desktop audit](DESKTOP-AUDIT.md) for details.
+
+## HDR streaming
+
+Update the native host and the panel together. The 0.2.0-12 host automatically tone maps detected PQ HDR displays to SDR, including with settings from older versions. Leave HDR enabled in the desktop settings. The optional **HDR tone mapping** switch in **Settings → Video hardware** affects only outgoing video. Disabling it restores the previous highlight clipping behavior. Applying changes restarts a running host.
 
 ## What runs where
 

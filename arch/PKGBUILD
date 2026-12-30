@@ -1,7 +1,7 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=11
+pkgrel=12
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'

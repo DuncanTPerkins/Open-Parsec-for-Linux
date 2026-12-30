@@ -6,7 +6,7 @@ This fork builds from the source in this checkout. The versioned tarballs at the
 
 ## Flatpak preview
 
-Download [the Wayland panel and native host](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-11). The panel uses a user-session companion for display configuration, audio and service controls. The host needs native access to DRM and input devices. Follow the [Flatpak installation guide](docs/FLATPAK.md) and review the [Linux desktop audit](docs/DESKTOP-AUDIT.md) before enabling unattended access.
+Download [the Wayland panel and native host](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-12). The panel uses a user-session companion for display configuration, audio and service controls. The host needs native access to DRM and input devices. Follow the [Flatpak installation guide](docs/FLATPAK.md) and review the [Linux desktop audit](docs/DESKTOP-AUDIT.md) before enabling unattended access.
 
 ## Install
 
@@ -35,7 +35,7 @@ The source installer uses sudo for packages and system files, installs under `/o
 - **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
 - **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC or VA-API. Use **Test hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
 
-The host converts supported HDR desktop formats to SDR for streaming. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
+**Leave HDR enabled on your monitor.** On detected HDR10/PQ displays the host automatically tone maps the stream to SDR. Highlights roll off gradually, leaving more detail in bright scenes. SDR displays pass through unchanged. To prioritize bright desktop whites, turn off **Settings → Video hardware → HDR tone mapping**. This switches the stream back to clipping highlights at SDR white. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
 
 ## Build and test
 
