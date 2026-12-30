@@ -7,6 +7,8 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 10
     property bool wizard: false
+    property bool dialog: false
+    signal dismiss()
     readonly property var state: panel.status
     readonly property var session: panel.live
     readonly property bool multi: state.features.includes("portal-multi")
@@ -19,11 +21,12 @@ ColumnLayout {
     readonly property var others: [{id:"", label:t("Do not share")}].concat(state.choices.filter(x => x.id !== main))
     readonly property string second: others.some(x => x.id === secondKey) ? secondKey : ""
     function t(text) { return panel.trText(text) }
-    function controlName(name) { return wizard ? "wizard-" + name : name }
+    function controlName(name) { return (dialog ? "access-" : wizard ? "wizard-" : "") + name }
 
     Caption {
         visible: !access.picking && !access.state.sharing
-        text: !access.state.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
+        text: access.dialog ? t("Choose the monitors to share in the desktop dialog.") :
+              !access.state.features.includes("portal-capture") ? t("The host needs the ScreenCast portal and GStreamer PipeWire support.") :
               access.multi ? t("Choose monitors in the desktop dialog. If it allows several, confirm the main screen and an optional second screen here. Only the owner can view the second screen.") :
               t("This host can share one monitor. Update the native host for multiple monitors.")
         muted: true
@@ -37,27 +40,31 @@ ColumnLayout {
             id: remoteInput
             objectName: access.controlName("requestInput")
             visible: access.state.features.includes("portal-input")
-            checked: access.state.requested.input ?? access.wizard
+            checked: win.shareOptions.input
+            onToggled: win.setShareOption("input", checked)
             text: access.t("Allow keyboard and mouse")
         }
         TickBox {
             id: shareAudio
             objectName: access.controlName("shareAudio")
-            checked: access.state.requested.audio ?? false
+            checked: win.shareOptions.audio
+            onToggled: win.setShareOption("audio", checked)
             text: access.t("Include desktop audio")
         }
         TickBox {
             id: remember
             objectName: access.controlName("rememberShare")
             visible: access.state.features.includes("portal-restore")
-            checked: access.state.requested.remember ?? access.wizard
+            checked: win.shareOptions.remember
+            onToggled: win.setShareOption("remember", checked)
             text: access.t("Remember sharing permissions")
         }
         TickBox {
             id: clip
             objectName: access.controlName("shareClipboard")
             visible: remoteInput.visible && remoteInput.checked && access.state.features.includes("portal-clipboard")
-            checked: access.state.requested.clipboard ?? false
+            checked: win.shareOptions.clipboard
+            onToggled: win.setShareOption("clipboard", checked)
             text: access.t("Sync text clipboard with owner")
         }
     }
@@ -113,6 +120,7 @@ ColumnLayout {
             }
         }
         RowLayout {
+            Layout.alignment: access.dialog ? Qt.AlignRight : Qt.AlignLeft
             ActionButton {
                 objectName: access.controlName("confirmMonitors")
                 primary: true
@@ -137,10 +145,15 @@ ColumnLayout {
                   remoteInput.checked && remoteInput.visible ? "" : access.t("View only")
         }
         ActionButton {
+            visible: access.dialog
+            text: access.t("Close")
+            onClicked: access.dismiss()
+        }
+        ActionButton {
             objectName: access.controlName("portalShare")
             primary: !access.state.sharing
             enabled: access.state.sharing || (access.state.features.includes("portal-capture") && access.ready)
-            text: access.t(access.state.sharing ? "Stop sharing" : "Choose screens")
+            text: access.t(access.state.sharing ? "Stop sharing" : access.dialog ? "Request access" : "Choose screens")
             onClicked: panel.share(!access.state.sharing, remoteInput.checked && remoteInput.visible,
                                    shareAudio.checked, remember.checked && remember.visible,
                                    clip.checked && clip.visible)

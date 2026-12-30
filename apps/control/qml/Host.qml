@@ -7,7 +7,7 @@ AppPage {
     leftPadding: !s.available ? Math.max(22, (win.width - 740) / 2) : (win.compact ? 16 : 26)
     property var info: s.health
     property bool missing: info.kind === "missing"
-    property bool wizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
+    readonly property bool wizard: win.inWizard
     property bool configuring: s.sandbox && !s.standard && s.available && s.features.includes("managed-setup")
     Surface {
         visible: s.sandbox && !s.mode

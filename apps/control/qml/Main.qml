@@ -33,6 +33,17 @@ ApplicationWindow {
     property var live: panel.live
     property var config: panel.settings
     property bool compact: width < 955
+    // The wizard, Screens and the access dialog edit the same pending request.
+    // Save it only when the user actually asks the desktop for access.
+    readonly property bool inWizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
+    property var shareDraft: ({})
+    readonly property var shareOptions: Object.assign({input: inWizard, remember: inWizard, audio: false, clipboard: false},
+                                                      s.requested, shareDraft)
+    function setShareOption(key, value) {
+        let draft = Object.assign({}, shareDraft)
+        draft[key] = value
+        shareDraft = draft
+    }
     readonly property var routes: ["home","screens","profiles","sessions","audio","journal","host","settings"]
     readonly property var titles: ["Dashboard","Screens","Profiles","Sessions","Audio","Log","Host","Settings"]
     property int current: 0
@@ -253,21 +264,64 @@ ApplicationWindow {
         objectName: "accessDetails"
         title: t("Streaming access")
         modal: true; focus: true; anchors.centerIn: parent
-        width: Math.min(466, win.width - 50)
+        width: Math.min(550, win.width - 50)
+        readonly property bool needsLogin: s.step === "login" ||
+            (!live.online && (s.health.signed_in === false || s.health.sealed === false))
+        readonly property bool canShare: Boolean(s.available && !needsLogin && panel.activeSettings.portal_capture &&
+            live.online && live.portal && !live.policyMismatch && !panel.dirty &&
+            s.features.includes("portal-capture") && s.health.portal !== false)
+        readonly property bool sharing: s.sharing
+        readonly property string progress: s.busy
+        property bool attempted: false
+        onProgressChanged: if (visible && progress) attempted = true
+        onCanShareChanged: if (canShare) attempted = false
+        onClosed: attempted = false
+        onSharingChanged: if (sharing && opened && !panel.issues.length) close()
         contentItem: ColumnLayout {
-            spacing: 14
-            Caption { text: panel.issues.length ? panel.issues.join("\n") : win.t("Ready to stream") }
+            spacing: 12
+            Caption {
+                visible: !readiness.canShare || s.sharing
+                text: panel.issues.length ? panel.issues.join("\n") : win.t("Ready to stream")
+            }
+            Caption {
+                objectName: "accessFeedback"
+                visible: Boolean(readiness.progress || (readiness.attempted && s.message))
+                text: readiness.progress || s.message
+                maximumLineCount: 4; elide: Text.ElideRight
+                color: readiness.progress ? c.text : c.warn
+            }
+            PortalAccess {
+                visible: readiness.canShare
+                enabled: !s.busy
+                dialog: true
+                onDismiss: readiness.close()
+            }
+            Caption {
+                visible: panel.dirty
+                text: win.t("Apply or discard your changes first.")
+            }
             RowLayout {
+                visible: !readiness.canShare
                 Layout.alignment: Qt.AlignRight
                 ActionButton { text: win.t("Close"); onClicked: readiness.close() }
                 ActionButton {
-                    text: win.t("Host setup")
-                    onClicked: { readiness.close(); win.navigate("host") }
+                    objectName: "accessPrerequisite"
+                    visible: s.available && !panel.dirty && (win.inWizard || !s.step) &&
+                             (readiness.needsLogin || !live.online)
+                    enabled: !s.busy
+                    text: win.t(readiness.needsLogin ? "Sign in" : "Start host")
+                    primary: true
+                    onClicked: {
+                        if (readiness.needsLogin) {
+                            readiness.close()
+                            panel.login(win.inWizard)
+                        } else panel.service("start")
+                    }
                 }
                 ActionButton {
-                    visible: Boolean(s.available && panel.activeSettings.portal_capture && !s.step)
-                    text: win.t("Screens"); primary: true
-                    onClicked: { readiness.close(); win.navigate("screens") }
+                    visible: win.routes[win.current] !== "host" && !panel.dirty
+                    text: win.t("Host setup")
+                    onClicked: { readiness.close(); win.navigate("host") }
                 }
             }
         }

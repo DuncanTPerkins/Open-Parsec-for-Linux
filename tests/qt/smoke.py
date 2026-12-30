@@ -247,8 +247,14 @@ def test_panel():
     wait_for_jobs()
     d.host.assert_any_call('setup-login')
     assert panel.status['step'] == 'start'
-    control('wizardNext').click()
+    click('permissionWarning')
     wait_for_jobs()
+    QTest.qWait(150)
+    assert not control('access-portalShare').isVisible()
+    assert control('accessPrerequisite').property('text') == 'Start host'
+    click('accessPrerequisite')
+    wait_for_jobs()
+    assert control('accessDetails').property('visible')
     d.host.assert_any_call('service', 'start')
     assert panel.status['step'] == 'verify'
     panel.update(mode='standard', standard=True, requested={}, features=['portal-video', 'portal-capture',
@@ -259,17 +265,45 @@ def test_panel():
     panel.render(True, dict(capture_backend='portal', signaling='online'))
     QTest.qWait(60)
     assert panel.page == 'host' and control('permissionWarning').isVisible()
+    assert control('access-portalShare').isVisible()
+    assert not control('accessPrerequisite').isVisible()
+    QTest.keyClick(win, Qt.Key_Escape)
+    QTest.qWait(170)
     assert control('wizard-requestInput').property('checked')
     assert control('wizard-rememberShare').property('checked')
     control('wizard-shareClipboard').click()
+    click('permissionWarning')
+    wait_for_jobs()
+    QTest.qWait(150)
+    assert control('accessDetails').property('visible')
+    assert control('access-shareClipboard').property('checked')
+    assert control('access-portalShare').property('text') == 'Request access'
+    click('access-requestInput')
+    assert not control('access-shareClipboard').isVisible()
+    assert not control('wizard-requestInput').property('checked')
+    responses['portal-status'] = dict(active=False, input=False)
+    def deny_access(key, *args):
+        if key == 'portal-start':
+            raise ValueError('Screen sharing was cancelled or denied by the desktop.')
+        return responses.get(key)
+    with patch.object(d, 'host', side_effect=deny_access) as denied:
+        click('access-portalShare')
+        wait_for_jobs()
+        denied.assert_any_call('portal-start', False, False, True, False)
+    assert control('accessDetails').property('visible') and control('accessFeedback').isVisible()
+    assert 'denied' in control('accessFeedback').property('text')
+    assert panel.status['step'] == 'verify' and not panel.status['sharing']
+    click('access-requestInput')
+    assert control('access-shareClipboard').isVisible()
     responses['portal-status'] = responses['portal-start'] = dict(active=False, input=False,
         choices=[dict(id='left', label='Portrait'), dict(id='wide', label='Ultrawide')])
-    control('wizard-portalShare').click()
+    click('access-portalShare')
     wait_for_jobs()
+    assert not control('accessFeedback').isVisible()
     d.host.assert_any_call('portal-start', True, False, True, True)
     assert panel.status['step'] == 'verify'
     assert 'Confirm which monitors' in ' '.join(panel.issues)
-    main, other = control('wizard-mainMonitor'), control('wizard-secondMonitor')
+    main, other = control('access-mainMonitor'), control('access-secondMonitor')
     assert main.isVisible() and other.isVisible()
     main.setProperty('currentIndex', 1)
     main.activated.emit(1)
@@ -282,8 +316,10 @@ def test_panel():
                dict(label='Portrait', width=1080, height=1920, fps=60)]
     responses['portal-status'] = responses['portal-select'] = dict(active=True, input=True, audio=False, remembered=True,
                                      clipboard=True, width=3440, height=1440, fps=144, screens=screens)
-    control('wizard-confirmMonitors').click()
+    click('access-confirmMonitors')
     wait_for_jobs()
+    QTest.qWait(170)
+    assert not control('accessDetails').property('visible')
     d.host.assert_any_call('portal-select', 'wide', 'left')
     assert panel.status['source'] == '3440 × 1440  ·  144 FPS'
     assert panel.status['step'] == '' and panel.status['sharedClipboard']
@@ -296,6 +332,7 @@ def test_panel():
     assert control('permissionWarning').isVisible() and '!' in win.title()
     click('permissionWarning')
     assert control('accessDetails').property('visible')
+    assert control('access-portalShare').property('text') == 'Stop sharing'
     QTest.keyClick(win, Qt.Key_Escape)
     QTest.qWait(170)
     responses['portal-status'] = dict(active=False, input=False, remembered=True)

@@ -681,8 +681,9 @@ class Panel(QObject):
     @Slot(bool, bool, bool)
     @Slot(bool, bool, bool, bool, bool)
     def share(self, start, remote_input, share_audio, remember=False, clipboard=False):
-        if 'portal-capture' not in self.ui['features']:
+        if self.ui['busy'] or 'portal-capture' not in self.ui['features']:
             return
+        self.resume_pending = False
         if start:
             if not self.applied.get('portal_capture') or not self.live['portal'] or self.live['policyMismatch'] or self.dirty:
                 self.tell(_('Apply portal capture and start hosting before sharing.'))
