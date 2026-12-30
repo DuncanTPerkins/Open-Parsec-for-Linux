@@ -44,4 +44,6 @@ python3 -B -I -m unittest discover -s tests/openparsec -p 'test_portal*.py'
 cargo test --locked -p lowlat-common devices::
 ```
 
+With Bubblewrap, WirePlumber, PipeWire and GStreamer installed, run `sh tests/portal-monitors.sh` to test two generated video sources in a private PipeWire graph. The test removes one node while streaming and checks both sockets close, including when a replacement would have the same resolution.
+
 A release check on each supported desktop should also confirm the system picker, indicator, reconnect after idle, remote input alignment, owner-only text transfer and revocation during an active guest connection.

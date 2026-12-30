@@ -108,6 +108,7 @@ class Share:
         self.repeat = False
         self.cancelled = threading.Event()
         self.ready = threading.Event()
+        self.released = threading.Event()
         self.finished = threading.Event()
         self.bus = self.session = self.video = self.input = self.clipboard = None
         self.listener = self.path = self.client = self.fd = None
@@ -393,6 +394,10 @@ class Share:
                 if signal is not None:
                     self.bus.signal_unsubscribe(signal)
             _close(self.bus, self.session, SESSION)
+            # All shared endpoints and consent are gone. A removed source
+            # can take a full GStreamer negotiation timeout to reach NULL.
+            # Its private pipeline must not block a replacement grant.
+            self.released.set()
             for video in (self.video, self.other):
                 if video:
                     video.close()
@@ -401,6 +406,7 @@ class Share:
                     with suppress(OSError):
                         os.close(fd)
         finally:
+            self.released.set()
             self.finished.set()
 
 
@@ -467,7 +473,7 @@ def _start(current, restore_only=False):
     if current.encoder not in ('auto', 'software', 'vaapi', 'nvenc'):
         raise ValueError('Invalid encoder.')
     with _lock:
-        if _share and not _share.finished.is_set():
+        if _share and not _share.released.is_set():
             if restore_only:
                 return status()
             raise ValueError('A desktop share is already in progress.')
@@ -502,13 +508,13 @@ def _start(current, restore_only=False):
 def _stop(forget_permission):
     with _lock:
         current = _share
-        if current and not current.finished.is_set():
+        if current and not current.released.is_set():
             current.cancel()
         if forget_permission:
             portal_restore.forget()
-    if current and not current.finished.is_set():
+    if current and not current.released.is_set():
         current.expire()
-        current.finished.wait(timeout=5)
+        current.released.wait(timeout=5)
     return status()
 
 

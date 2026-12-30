@@ -89,6 +89,12 @@ class Video:
         self.probe = self.pad.add_probe(gst.PadProbeType.EVENT_DOWNSTREAM, self._caps)
 
     def configure(self, fd, node, properties):
+        # A multi-monitor remote can see unselected portal nodes. Never let
+        # the session manager substitute one if the chosen output goes away.
+        props = self.gst.Structure.new_empty('props')
+        props.set_value('node.dont-fallback', True)
+        props.set_value('node.dont-reconnect', True)
+        self.source.set_property('stream-properties', props)
         self.source.set_property('fd', fd)
         if properties.get('pipewire-serial') and self.source.find_property('target-object'):
             self.source.set_property('target-object', str(properties['pipewire-serial']))
