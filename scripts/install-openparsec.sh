@@ -15,7 +15,7 @@ if [ -x /usr/lib/open-parsec/openparsec-apply ]; then
     echo 'Use pacman to update the existing Arch package.' >&2
     exit 2
 fi
-install -d /usr/local/bin /usr/local/libexec /usr/share/polkit-1/actions /etc/polkit-1/rules.d
+install -d /usr/share/applications /etc/systemd/system /etc/systemd/user /usr/local/bin /usr/local/libexec /usr/share/polkit-1/actions /etc/polkit-1/rules.d
 install -m 755 packaging/openparsec/openparsec-apply /usr/local/libexec/openparsec-apply
 install -m 755 packaging/openparsec/openparsec-system /usr/local/libexec/openparsec-system
 install -m 644 packaging/openparsec/org.openparsec.apply.policy /usr/share/polkit-1/actions/
@@ -29,6 +29,7 @@ for binary in open-parsecd open-parsec-probe; do
     mv "/opt/open-parsec/bin/$binary.new" "/opt/open-parsec/bin/$binary"
 done
 install -m 755 open-parsec /opt/open-parsec/
+install -m 644 LICENSE UPSTREAM.md /opt/open-parsec/
 install -m 644 apps/control/*.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
 install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
@@ -44,7 +45,7 @@ install -m 755 scripts/open-parsec-login.py /usr/local/bin/open-parsec-login
 install -m 644 packaging/openparsec/open-parsecd.service /etc/systemd/system/
 install -m 644 packaging/openparsec/open-parsec-session.service packaging/openparsec/openparsec-clipboard.service /etc/systemd/user/
 if [ ! -e /etc/openparsec/settings.env ]; then
-    python3 - "$owner" <<'PY'
+    python3 -I - "$owner" <<'PY'
 import importlib.util,sys,os
 from pathlib import Path
 spec=importlib.util.spec_from_file_location('c','/opt/open-parsec/apps/control/control.py')
@@ -57,4 +58,6 @@ if [ ! -e /etc/openparsec/session.env ]; then
     printf 'KESSEL_SESSION=\n' > /etc/openparsec/session.env
 fi
 systemctl daemon-reload
+sed -n "s/^VERSION = '\\(.*\\)'$/\\1/p" apps/control/host_setup.py > /opt/open-parsec/VERSION
+test -s /opt/open-parsec/VERSION
 printf 'Installed. Hosting has not started. Sign in: open-parsec-login --gui\nThen, in the user terminal: systemctl --user daemon-reload && systemctl --user enable --now open-parsec-session.service\n'

@@ -18,6 +18,7 @@ import bridge
 import control
 import displays
 import video
+import host_setup
 
 UNIT = 'open-parsecd.service'
 DIR = Path.home() / '.config/openparsec'
@@ -96,6 +97,8 @@ trial = ModeTrial()
 def request(action, *args):
     # Only explicit operations. No externally supplied commands, paths, units
     # or authentication material. The privileged helper validates settings again.
+    if action == 'version' and not args:
+        return host_setup.VERSION
     if action == 'setup':
         return control.load(DIR), on_demand(), displays.PLASMA
     if action == 'try-modes':
@@ -125,6 +128,8 @@ def request(action, *args):
         return
     if action == 'active':
         return subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], timeout=5).returncode == 0
+    if action == 'setup-login' and not args:
+        return command(LOGIN, '--gui', '--no-start', timeout=600)
     if action == 'login' and not args:
         extra = ['--no-start'] if on_demand() and not request('active') else []
         return command(LOGIN, '--gui', *extra, timeout=600)

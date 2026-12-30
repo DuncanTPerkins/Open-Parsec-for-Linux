@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import socket
 import struct
+import subprocess
+import host_setup
 from gi.repository import Gio, GLib
 
 SANDBOX = Path('/.flatpak-info').exists()
@@ -11,6 +13,29 @@ PATH = '/' + NAME.replace('.', '/')
 INTERFACE = NAME + '1'
 SOCKET = '/run/lowlatd/session'
 MISSING = 'Install the matching Open Parsec native host and reopen this panel.'
+
+
+def manage(action, mode='on-demand'):
+    """The bootstrap works even without an installed D-Bus companion."""
+    if not SANDBOX:
+        if action == 'check':
+            return host_setup.inspect_host()
+        raise ValueError('Open the Flatpak to manage the installation.')
+    if action not in ('check', *host_setup.ACTIONS) or mode not in host_setup.MODES:
+        raise ValueError('Invalid setup operation.')
+    info = GLib.KeyFile.new()
+    info.load_from_file('/.flatpak-info', GLib.KeyFileFlags.NONE)
+    deployment = Path(info.get_string('Instance', 'app-path'))
+    if not deployment.is_absolute():
+        raise ValueError('Invalid Flatpak deployment.')
+    setup = deployment / 'libexec/open-parsec-setup'
+    args = [action] if action == 'check' else [action, mode]
+    proc = subprocess.run(['/usr/bin/flatpak-spawn', '--host', '--directory=/', '/usr/bin/python3',
+                           '-I', str(setup), *args], capture_output=True, text=True, errors='replace',
+                          timeout=30 if action == 'check' else 2150)
+    if proc.returncode:
+        raise OSError(proc.stderr.strip()[-700:] or 'Check the Flatpak host permission and host Python 3 installation.')
+    return json.loads(proc.stdout)
 
 
 def call(action, *args, timeout=15):

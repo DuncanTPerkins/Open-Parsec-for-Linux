@@ -1,68 +1,43 @@
-# Open Parsec Panel for Wayland
+# Open Parsec for Wayland
 
-The [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-12) includes a Flatpak for the GTK panel and a matching native Linux host. Both run on the computer being shared. Keep the regular Parsec client on the connecting computer.
+## Install from the desktop
 
-## Install the host first
+1. On the computer you want to share, download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [GitHub prerelease](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-13). Open it in Discover or GNOME Software and choose **Install**. Open **Open Parsec Panel**. Your other device still uses the regular Parsec client.
+2. Review the setup screen. Leave **Start hosting at boot** off for manual hosting that stops when you close the Flatpak. Turn it on to keep hosting after closing the panel and to start at boot. Select **Install host** and confirm in your desktop’s administrator prompt. Setup installs missing dependencies from your distribution and the matching host from the bundle.
+3. Choose **Sign in**. The separate native helper uses Parsec’s unofficial password API and sends credentials directly to Parsec. Approve saving the session on this PC. The panel can reuse a saved sign-in for the same Linux user.
+4. Choose **Start host**. Wait for **Host connected**, review the local checks and open the dashboard. Try a connection from a second device to verify remote access.
 
-The 0.2.0 upstream package predates the session companion. Upgrade the host even if the old panel already works. Close any running panel and disconnect clients before upgrading.
+This release targets x86-64 Wayland desktops running Arch Linux or derivatives such as CachyOS, Ubuntu 24–26 and conventional Fedora Workstation. You need a working GPU driver, systemd, Python 3, Flatpak, a graphical Polkit agent and pkexec. Install missing prerequisites through the distribution’s software manager. The bundle points to Flathub for the GNOME 51 runtime and works on KDE Plasma. Open Parsec itself is distributed here on GitHub.
 
-* **Existing source installation, Ubuntu, Fedora or Arch** — use the [source installer](../README.md#install) from this fork. Use the same startup mode when updating. You can also extract the release tarball and run its installer. The installer builds the native components from source with Cargo.
-* **Fresh Arch or CachyOS installation** — download the matching pacman package and checksum. From the download directory, run the following commands as your desktop user.
+## Permissions
 
-```sh
-sha256sum -c open-parsec-0.2.0-12-x86_64.pkg.tar.zst.sha256
-sudo pacman -U ./open-parsec-0.2.0-12-x86_64.pkg.tar.zst
-open-parsec-setup --on-demand
-```
+**Only install a bundle you trust.** The panel requests Wayland, the session companion and `org.freedesktop.Flatpak`. The last permission enables [host commands](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-spawn) as your desktop user, even before the companion exists. Treat this app as having the same access as a native desktop app. The permission remains available after setup. Review the [desktop audit](DESKTOP-AUDIT.md).
 
-Keep one native installation method per PC. See the [Arch notes](../arch/README.md) before switching from an existing installation under `/opt`. Choose on-demand hosting when using the Flatpak as the main panel. Closing the Flatpak stops an on-demand host. With boot hosting the service continues after the panel closes and native setup also starts the tray at login.
+The installer runs from the installed Flatpak deployment. It asks for [Polkit approval](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) for installation, replacement or removal. The payload contains the binaries, files and helpers for this version. It is checked against a SHA-256 digest embedded in the installer. This detects mismatched files. It does not establish publisher identity. The installer adds the same local rule as the source installer. This allows the active local installer account to control the Open Parsec service and apply validated settings without another password.
 
-## Install the panel
+The host runs outside Flatpak. It needs privileged DRM capture, encoding, virtual input and networking. The session helper provides desktop integration. The D-Bus companion handles the panel’s normal service and desktop requests. The Flatpak receives no login password or session token through the setup interface.
 
-Download the Flatpak and its checksum from the same release. Use a Wayland desktop with Flatpak and the GNOME 51 runtime available. This works on KDE Plasma as well.
+## Verify, update or remove
 
-```sh
-sha256sum -c io.github.DuncanTPerkins.OpenParsec.flatpak.sha256
-flatpak install --user ./io.github.DuncanTPerkins.OpenParsec.flatpak
-flatpak run io.github.DuncanTPerkins.OpenParsec
-```
+Open **Host → Check again** to check the installed host, companion version, system and user services, local connection, active displays, Wayland, audio socket and input device. An idle on-demand host can be healthy. **Test video hardware** runs synthetic H.264 and HEVC tests with host FFmpeg if installed. Check **Log** for service errors. These checks cannot establish whether a remote client can reach this PC.
 
-The bundle identifies Flathub as the runtime source. This is a GitHub distribution. To upgrade, install the newer bundle with `flatpak install --user --reinstall ./io.github.DuncanTPerkins.OpenParsec.flatpak` and update the native host as well.
+* **Upgrade** by opening the newer Flatpak in your software manager. Close any old native tray panel before updating. If the native host needs replacing, the panel offers **Update host**. The existing startup mode is preselected.
+* **Reinstall host** restores the bundled files, helpers, permissions and services. It preserves your settings and saved session. Replacing a running host disconnects clients.
+* **Uninstall host** stops hosting and removes the native installation, user service integration and local permissions. Settings, the saved session, distribution dependencies and the Flatpak remain. To also remove the panel, uninstall it from the software manager afterward. Removing the Flatpak alone leaves the native host installed. Removing host files does not revoke the Parsec session.
+* **Pacman installations** stay under pacman’s control. Update or reinstall the package through the package manager. To switch to the bundled host, uninstall the native package from **Host** first. Setup refuses to mix the package and an installation under `/opt`.
 
-Choose **Settings → Sign in** to launch the separate native helper. The desktop panel never receives passwords, 2FA codes or account sessions. The helper uses the existing unofficial password API. Only proceed if you trust the native installation. See the [desktop audit](DESKTOP-AUDIT.md) for details.
+For HDR displays, the host automatically tone maps HDR10/PQ to SDR while leaving the desktop in HDR. See **Settings → Video hardware → HDR tone mapping**.
 
-## HDR streaming
+## Build and test
 
-Update the native host and the panel together. The 0.2.0-12 host automatically tone maps detected PQ HDR displays to SDR, including with settings from older versions. Leave HDR enabled in the desktop settings. The optional **HDR tone mapping** switch in **Settings → Video hardware** affects only outgoing video. Disabling it restores the previous highlight clipping behavior. Applying changes restarts a running host.
-
-## What runs where
-
-| Component | Responsibilities |
-| --- | --- |
-| Flatpak | Dashboard, display selection and mode confirmation, streaming profiles, app audio selection, session controls, logs and hardware tests |
-| Desktop companion | Desktop display APIs, audio routing, service operations, scoped diagnostics and verified local tray connection |
-| Native system service | DRM capture, video encoding, guest connections and virtual input |
-
-The Flatpak requests Wayland and access to `io.github.DuncanTPerkins.OpenParsecHost` on the session bus. The native service and companion are trusted. The panel can change the host through that interface. It has no direct network, input device, home directory, microphone or full session bus permission. The native UI retains custom EDID overrides, Wi-Fi changes, pacman updates and the tray. Profiles and appearance preferences live separately in each panel. Applied host settings are shared.
-
-If the panel reports **Native host required**, check the native installation, then close and reopen the panel. The session bus activates the companion when needed. These checks do not start a stream.
+From the checkout, with stable Rust, Python 3, Flatpak and the Flathub remote available, build the native binaries before bundling. The optional lifecycle test uses bubblewrap, disposable system directories and stand-ins for systemd and pacman. It never installs onto the running host.
 
 ```sh
-flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec
-test -f /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service
-systemctl status open-parsecd.service
-```
-
-To uninstall the panel, run `flatpak uninstall --user io.github.DuncanTPerkins.OpenParsec`. [Remove the native host](INSTALL.md#remove-the-application) separately if you want to stop hosting permanently.
-
-## Build the bundle
-
-From the checkout, with Flathub configured, run the following commands. The package uses the runtime's Python and GTK 3 bindings.
-
-```sh
+sh scripts/build-openparsec.sh release
+sh tests/flatpak-lifecycle.sh
 flatpak install --user flathub org.gnome.Platform//51
 sh scripts/build-flatpak.sh
 (cd dist && sha256sum -c *.flatpak.sha256)
 ```
 
-The builder stages an explicit list of modules. It excludes the native companion, login script, system service and privileged helpers. CI validates the desktop and AppStream files, builds the bundle and inspects its permissions. See the [Flatpak bundle documentation](https://docs.flatpak.org/en/latest/single-file-bundles.html).
+See the [Flatpak bundle documentation](https://docs.flatpak.org/en/latest/single-file-bundles.html).

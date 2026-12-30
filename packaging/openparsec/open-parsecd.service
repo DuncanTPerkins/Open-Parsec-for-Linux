@@ -10,8 +10,8 @@ Wants=network-online.target
 # whole life, and every guest after the first login was ended with the encoder
 # unavailable (measured across a reboot). Wanted rather than required, so a
 # machine without the vendor's driver starts as before.
-Wants=modprobe@nvidia_uvm.service
-After=modprobe@nvidia_uvm.service
+Wants=modprobe@uinput.service modprobe@nvidia_uvm.service
+After=modprobe@uinput.service modprobe@nvidia_uvm.service
 
 [Service]
 # **The flags are configuration, so they come from the file below** rather
