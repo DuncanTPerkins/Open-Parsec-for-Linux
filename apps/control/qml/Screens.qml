@@ -6,7 +6,7 @@ AppPage {
     Surface {
         visible: s.features.includes("portal-capture") || Boolean(config.portal_capture)
         RowLayout {
-            Caption { heading: true; text: t("Screen capture") }
+            Caption { heading: true; text: t(win.phase === "confirm" ? "Confirm monitors" : s.standard ? "Screen sharing" : "Screen capture") }
             Toggle {
                 objectName: "portalMode"; visible: !s.standard
                 text: t("Use the desktop sharing dialog")
@@ -20,7 +20,19 @@ AppPage {
             text: t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
             muted: true; compact: true
         }
-        PortalAccess { visible: Boolean(config.portal_capture || s.sharing || s.choices.length) }
+        PortalAccess { visible: Boolean(config.portal_capture && win.portalStep) }
+        RowLayout {
+            visible: Boolean(config.portal_capture && !win.portalStep)
+            Caption {
+                text: panel.dirty ? t("Apply the new capture settings before sharing.") : panel.issues.join("\n")
+                muted: true
+            }
+            ActionButton {
+                visible: !panel.dirty
+                text: t("Check access")
+                onClicked: win.showAccess()
+            }
+        }
     }
     Surface {
         visible: !s.standard

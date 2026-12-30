@@ -123,6 +123,10 @@ class Panel(QObject):
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
         mode = i18n.saved('hosting_mode') if SANDBOX else 'enhanced'
         self.resume_pending = False
+        self.share_on_connect = None
+        self.start_timeout = QTimer(self, singleShot=True, interval=15000)
+        self.start_timeout.timeout.connect(self.finish_share_start)
+        self.share_draft = {}
         requested = i18n.saved('share_' + (mode or ''))
         close_to_tray = i18n.saved('close_to_tray')
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
@@ -250,9 +254,31 @@ class Panel(QObject):
 
     readinessChanged = Signal()
 
+    @Property('QVariantMap', notify=readinessChanged)
+    def access(self):
+        return host_page.streaming_access(self.ui, self.live, self.applied, self.dirty)
+
     @Property('QStringList', notify=readinessChanged)
     def issues(self):
-        return host_page.stream_issues(self.ui, self.live, self.applied)
+        return self.access['issues']
+
+    @Property('QVariantMap', notify=uiChanged)
+    def shareOptions(self):
+        wizard = self.ui['sandbox'] and self.ui['step'] in ('start', 'verify')
+        choices = dict(input=wizard, audio=False, remember=wizard, clipboard=False)
+        choices.update(self.ui['requested'])
+        choices.update(self.share_draft)
+        features = self.ui['features']
+        remote = bool(choices['input'] and 'portal-input' in features)
+        return dict(input=remote, audio=bool(choices['audio']),
+                    remember=bool(choices['remember'] and 'portal-restore' in features),
+                    clipboard=bool(remote and choices['clipboard'] and 'portal-clipboard' in features))
+
+    @Slot(str, bool)
+    def setShareOption(self, name, value):
+        if not self.ui['busy'] and name in ('input', 'audio', 'remember', 'clipboard'):
+            self.share_draft[name] = value
+            self.uiChanged.emit()
 
     @Property('QVariantMap', notify=liveChanged)
     def live(self):
@@ -442,7 +468,9 @@ class Panel(QObject):
         if current is not None:
             self.metrics = self.gpu | current
         self.liveChanged.emit()
-        if online and self.resume_pending:
+        if online and self.share_on_connect is not None:
+            self.finish_share_start()
+        elif online and self.resume_pending:
             self.resume_share()
         if changed and self.page == 'host':
             self.check_host()
@@ -560,7 +588,7 @@ class Panel(QObject):
             self.save_step('verify')
 
     @Slot(str)
-    def service(self, verb, quitting=False):
+    def service(self, verb, quitting=False, share_request=None):
         if verb not in ('start', 'stop', 'restart') or not self.ui['available']:
             return
 
@@ -576,9 +604,19 @@ class Panel(QObject):
             if quitting:
                 self.quitRequested.emit()
                 return
-            self.resume_pending = verb != 'stop' and self.applied.get('portal_capture', False)
             if self.ui['step'] and verb != 'stop':
                 self.save_step('verify')
+            if share_request is not None:
+                # The worker and its first state update can arrive in either order.
+                # Continue this one explicit request instead of also restoring a grant.
+                self.share_on_connect = share_request
+                if self.online:
+                    self.finish_share_start()
+                else:
+                    self.update(busy=_('Starting host…'))
+                    self.start_timeout.start()
+                return
+            self.resume_pending = verb != 'stop' and self.applied.get('portal_capture', False)
             if verb == 'stop':
                 self.refresh_portal()
             elif self.online:
@@ -590,7 +628,7 @@ class Panel(QObject):
         def error(reason):
             self.focusRequested.emit()
             self.tell(_('Service not changed: {}').format(reason))
-        self.job('service', work, done, _('Please wait…'), error)
+        self.job('service', work, done, _('Starting host…') if share_request else _('Please wait…'), error)
 
     @Slot(str, bool)
     def setTrayOption(self, option, enabled):
@@ -624,8 +662,21 @@ class Panel(QObject):
         primary = displays.main_screen([m for m in self.outputs if m['enabled']])
         return displays.choose(self.config, lit, primary)
 
+    def finish_share_start(self):
+        request, self.share_on_connect = self.share_on_connect, None
+        if request is None:
+            return
+        self.start_timeout.stop()
+        self.update(busy='')
+        if not self.online:
+            self.tell(_('The host did not connect. Check the host and try again.'))
+        elif self.access['phase'] != 'request' or request != self.shareOptions:
+            self.tell(_('Sharing settings changed. Review access and try again.'))
+        else:
+            self.start_share(request)
+
     def resume_share(self):
-        if not self.resume_pending or not self.live['portal'] or self.live['policyMismatch']:
+        if self.ui['busy'] or not self.resume_pending or not self.live['portal'] or self.live['policyMismatch']:
             return
         self.resume_pending = False
         if 'portal-restore' in self.ui['features'] and not self.ui['choices']:
@@ -651,6 +702,8 @@ class Panel(QObject):
                     source=source, remembered=bool(result.get('remembered')))
         if self.ui['step'] in ('start', 'verify') and result['active'] and self.live['portal']:
             self.save_step('')
+            if self.page == 'host':
+                self.pageRequested.emit('home')
             self.check_host()
 
     @Slot(str, str)
@@ -673,31 +726,37 @@ class Panel(QObject):
     def refresh_portal(self):
         if 'portal-capture' in self.ui['features'] and self.active_jobs.isdisjoint(('share', 'resume', 'portal-check')):
             def result(value):
-                if self.active_jobs.isdisjoint(('share', 'resume')):
+                if not self.ui['busy'] and self.active_jobs.isdisjoint(('share', 'resume')):
                     self.portal_result(value)
             self.job('portal-check', lambda: host('portal-status'), result,
                      failed=lambda _: result(dict(active=False, input=False)))
 
-    @Slot(bool, bool, bool)
-    @Slot(bool, bool, bool, bool, bool)
-    def share(self, start, remote_input, share_audio, remember=False, clipboard=False):
-        if self.ui['busy'] or 'portal-capture' not in self.ui['features']:
+    @Slot()
+    def requestAccess(self):
+        if self.ui['busy'] or self.access['phase'] != 'request':
             return
         self.resume_pending = False
-        if start:
-            if not self.applied.get('portal_capture') or not self.live['portal'] or self.live['policyMismatch'] or self.dirty:
-                self.tell(_('Apply portal capture and start hosting before sharing.'))
-                return
-            if remote_input and 'portal-input' not in self.ui['features']:
-                return
-            request = dict(input=remote_input, audio=share_audio, remember=remember, clipboard=clipboard)
-            i18n.save('share_' + self.ui['mode'], request)
-            self.update(requested=request)
-            extra = (remember, clipboard) if 'portal-video' in self.ui['features'] else ()
-            self.job('share', lambda: host('portal-start', remote_input, share_audio, *extra), self.portal_result,
-                     _('Choose the monitors in the desktop sharing dialog…'), self.share_error)
+        if self.online:
+            self.start_share(self.shareOptions)
         else:
-            self.job('share', lambda: host('portal-stop'), self.portal_result, _('Stopping screen sharing…'))
+            self.service('start', share_request=self.shareOptions)
+
+    def start_share(self, request):
+        try:
+            i18n.save('share_' + self.ui['mode'], request)
+        except OSError as error:
+            self.tell(error)
+            return
+        self.share_draft.clear()
+        self.update(requested=request)
+        extra = (request['remember'], request['clipboard']) if 'portal-video' in self.ui['features'] else ()
+        self.job('share', lambda: host('portal-start', request['input'], request['audio'], *extra),
+                 self.portal_result, _('Choose screens in the desktop dialog…'), self.share_error)
+
+    @Slot()
+    def stopShare(self):
+        self.resume_pending = False
+        self.job('share', lambda: host('portal-stop'), self.portal_result, _('Stopping screen sharing…'))
 
     def watch(self):
         if self.ui['waitingInstall'] and not self.ui['checking'] and not self.ui['busy']:

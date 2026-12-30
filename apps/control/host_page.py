@@ -27,6 +27,8 @@ def checks(info, connected, companion, portal=False):
     yield _('Active displays'), info['outputs'] > 0, str(info['outputs'])
     yield _('Desktop audio'), info['audio'], _('Socket available') if info['audio'] else _('Check PipeWire or PulseAudio')
     yield _('Remote input'), info['input'], _('Device present') if info['input'] else _('Check the uinput module')
+
+
 def standard_checks(info):
     yield _('Host files'), info['files'], info['version']
     yield _('Sign in'), info['signed_in'], (_('Encrypted') if info['saved'] else
@@ -34,46 +36,58 @@ def standard_checks(info):
     yield _('Desktop sharing dialog'), info['portal'], _('Available') if info['portal'] else _('Unavailable')
     yield _('Hosting service'), True if info['running'] else None, _('Active') if info['running'] else _('Stopped on demand')
     yield _('Shared screen'), True if info['sharing'] else None, _('Active') if info['sharing'] else _('Choose screen')
-def stream_issues(ui, live, config):
-    """Only require the capabilities selected for this hosting mode."""
+
+
+def streaming_access(ui, live, config, dirty=False):
+    """One next step for the wizard, dashboard, Screens and title bar."""
+    def state(phase, *issues):
+        return dict(phase=phase, issues=list(issues))
+
     if not ui['loaded']:
-        return []
+        return state('loading')
     if not ui['available'] or ui['step'] in ('install', 'configure', 'removed'):
-        return [_('Finish host setup.')]
+        return state('setup', _('Finish host setup.'))
     health = ui['health']
-    issues = []
-    if ui.get('healthFailed') or health.get('kind') == 'missing' or health.get('files') is False:
-        issues.append(_('Check the host installation.'))
+    if health.get('kind') == 'missing' or health.get('files') is False:
+        return state('setup', _('Check the host installation.'))
     if ui['step'] == 'login' or (not live['online'] and
             (health.get('signed_in') is False or health.get('sealed') is False)):
-        issues.append(_('Sign in to Parsec.'))
-    elif not live['online']:
-        issues.append(_('Start hosting.'))
-    elif live['policyMismatch']:
-        issues.append(_('Restart the host to apply capture and approval settings.'))
-    elif live['signaling'] and live['signaling'] != 'online':
+        return state('login', _('Sign in to Parsec.'))
+    if live['policyMismatch']:
+        return state('restart', _('Restart the host to apply capture and approval settings.'))
+    issues = []
+    if ui.get('healthFailed'):
+        issues.append(_('Check the host installation.'))
+    if live['online'] and live['signaling'] and live['signaling'] != 'online':
         issues.append(_('Waiting for a connection to Parsec.'))
     if not config.get('portal_capture'):
+        if not live['online']:
+            return state('start', _('Start hosting.'))
         if health.get('outputs') == 0:
             issues.append(_('Enable a display.'))
         if health.get('input') is False:
             issues.append(_('Check the uinput device for remote input.'))
-        return issues
+        return state('direct', *issues)
+
+    if ui['sharing']:
+        request = ui['requested']
+        if request.get('input') and not ui['remoteInput']:
+            issues.append(_('Grant keyboard and mouse access.'))
+        if request.get('audio') and (not ui['sharedAudio'] or health.get('audio') is False):
+            issues.append(_('Check desktop audio access.'))
+        if request.get('clipboard') and not ui['sharedClipboard']:
+            issues.append(_('Grant text clipboard access.'))
+        if (request.get('remember') or (ui['standard'] and ui['background'])) and not ui['remembered']:
+            issues.append(_('Sharing permission is temporary. The desktop may ask again.'))
+        if ui['standard'] and ui['background'] and health.get('saved') is False:
+            issues.append(_('Save your sign-in to host at login.'))
+        return state('sharing', *issues)
+    if dirty:
+        return state('pending', _('Apply or discard your changes first.'))
     if 'portal-capture' not in ui['features'] or health.get('portal') is False:
-        issues.append(_('The screen sharing portal is unavailable.'))
-    elif ui['choices']:
-        issues.append(_('Confirm which monitors to share.'))
-    elif not ui['sharing']:
-        issues.append(_('Grant screen sharing access.'))
-    request = ui['requested']
-    if request.get('input') and not ui['remoteInput']:
-        issues.append(_('Grant keyboard and mouse access.'))
-    if request.get('audio') and (not ui['sharedAudio'] or health.get('audio') is False):
-        issues.append(_('Check desktop audio access.'))
-    if request.get('clipboard') and not ui['sharedClipboard']:
-        issues.append(_('Grant text clipboard access.'))
-    if (request.get('remember') or (ui['standard'] and ui['background'])) and not ui['remembered'] and ui['sharing']:
-        issues.append(_('Sharing permission is temporary. The desktop may ask again.'))
-    if ui['standard'] and ui['background'] and health.get('saved') is False:
-        issues.append(_('Save your sign-in to host at login.'))
-    return issues
+        return state('unavailable', _('The screen sharing portal is unavailable.'))
+    if ui['choices']:
+        return state('confirm', _('Confirm which monitors to share.'))
+    if not live['online']:
+        return state('request', _('Start hosting and choose screens.'))
+    return state('request', _('Grant screen sharing access.'), *issues)
