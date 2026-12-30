@@ -1,12 +1,12 @@
 # Open Parsec for Linux
 
-Host a Linux desktop for Parsec clients using DRM/Vulkan capture, NVENC or VA-API encoding, and a GTK control panel for KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
+Host a Linux desktop for Parsec clients using DRM/Vulkan capture, NVENC or VA-API encoding, and a Qt 6 control panel built with PySide6 and QML for KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
 
 This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
 
 ## Flatpak preview
 
-Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-13) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
+Download the [Flatpak with built-in host setup](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.2.0-14) and open it in Discover or GNOME Software. The **Host** page guides installation and sign-in, checks local services and devices, and lets you reinstall or uninstall the host. No terminal or compiler is needed for this path.
 
 **The Flatpak can run commands as your desktop account.** System installation requires administrator approval. The native host remains installed if you remove the panel first. Read the [Flatpak guide](docs/FLATPAK.md) and [desktop audit](docs/DESKTOP-AUDIT.md).
 
@@ -33,11 +33,13 @@ The source installer uses sudo for packages and system files, installs under `/o
 
 ## Use the panel
 
+The Flatpak and native installation use the same desktop panel. **Settings → Appearance → Follow the system** is the default. It tracks light and dark mode, desktop accents and high contrast through the desktop settings portal. Plasma can also supply custom palette colours. Light, Dark and Open Parsec purple are available as overrides. Existing profiles and language choices are preserved.
+
 - **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen and GNOME uses Mutter.
 - **Audio** can stream selected applications through a private PulseAudio or PipeWire mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
 - **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to connect automatically. Set the limit from 1 to 16.
 - **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
-- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC or VA-API. Use **Test hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
+- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC or VA-API. Use **Test video hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
 
 **Leave HDR enabled on your monitor.** On detected HDR10/PQ displays the host automatically tone maps the stream to SDR. Highlights roll off gradually, leaving more detail in bright scenes. SDR displays pass through unchanged. To prioritize bright desktop whites, turn off **Settings → Video hardware → HDR tone mapping**. This switches the stream back to clipping highlights at SDR white. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
 
@@ -48,9 +50,11 @@ sh scripts/build-openparsec.sh release
 cargo test --locked --release --workspace
 python3 -m unittest discover -s tests/openparsec
 python3 -m unittest discover -s tests
+PYTHONPATH=apps/control python3 tests/qt/smoke.py
+python3 tests/qt/login.py
 ```
 
-The desktop tests use system Python with PyGObject and GTK 3. For shader edits, run `bash scripts/build-shaders.sh` with glslang and SPIR-V tools and commit the generated shaders. The native panel starts with `python3 apps/control/desktop_app.py`. The optional local web panel starts with `./open-parsec web --port 47990` and uses the PIN displayed in the terminal.
+Desktop integration uses PyGObject for D-Bus and settings. The two Qt tests require PySide6 with Qt Quick Controls and Qt SVG. They run offscreen with a simulated host and account. The separate GNOME clipboard service still uses GTK 3. For shader edits, run `bash scripts/build-shaders.sh` with glslang and SPIR-V tools and commit the generated shaders. The native panel starts with `python3 apps/control/desktop_app.py`. The optional local web panel starts with `./open-parsec web --port 47990` and uses the PIN displayed in the terminal.
 
 ## Source history
 

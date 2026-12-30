@@ -1,12 +1,12 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.2.0
-pkgrel=13
-pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
+pkgrel=14
+pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
 license=('MIT' 'GPL-3.0-only')
-depends=('libgcc' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'libayatana-appindicator' 'libglvnd'
+depends=('libgcc' 'glibc' 'gtk3' 'hicolor-icon-theme' 'iw' 'pyside6' 'qt6-declarative' 'qt6-svg' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
 makedepends=('cargo' 'glslang' 'spirv-tools')
 optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
@@ -51,6 +51,8 @@ build() {
 check() {
   cd "$pkgname-$pkgver"
   python -W ignore -m unittest discover -s tests/openparsec
+  PYTHONPATH=apps/control python tests/qt/smoke.py
+  python tests/qt/login.py
 }
 
 package() {
@@ -63,6 +65,8 @@ package() {
   printf "%s-%s\n" "$pkgver" "$pkgrel" > "$lib/VERSION"
   install -Dm644 -t "$lib/apps/control" apps/control/{*.py,index.html,app.js,style.css}
   install -Dm644 -t "$lib/apps/control/assets" apps/control/assets/*
+  install -Dm644 -t "$lib/apps/control/qml" apps/control/qml/*.qml
+  install -Dm644 -t "$lib/apps/control/qml/icons" apps/control/qml/icons/*.svg
   python -m compileall -q -s "$pkgdir" "$lib/apps/control"
 
   install -d "$pkgdir/usr/bin"

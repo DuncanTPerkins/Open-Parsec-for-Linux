@@ -14,7 +14,7 @@ jobs:
         shell: bash
         run: |
           pacman -Syu --noconfirm --needed libgcc rust glslang spirv-tools gtk3 hicolor-icon-theme iw \
-            libayatana-appindicator libglvnd libpulse libva mesa polkit python python-gobject sudo systemd vulkan-icd-loader
+            pyside6 qt6-declarative qt6-svg libglvnd libpulse libva mesa polkit python python-gobject sudo systemd vulkan-icd-loader
           useradd -m builder
           cp -a . /home/builder/source
           chown -R builder:builder /home/builder/source

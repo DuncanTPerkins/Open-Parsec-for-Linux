@@ -134,7 +134,11 @@ def request(action, *args):
         extra = ['--no-start'] if on_demand() and not request('active') else []
         return command(LOGIN, '--gui', *extra, timeout=600)
     if action == 'client':
-        subprocess.Popen(['/usr/bin/parsecd'])
+        if Path('/usr/bin/parsecd').is_file():
+            subprocess.Popen(['/usr/bin/parsecd'])
+        else:
+            command('/usr/bin/flatpak', 'info', 'com.parsecgaming.parsec')
+            subprocess.Popen(['/usr/bin/flatpak', 'run', 'com.parsecgaming.parsec'])
         return
     if action == 'clipboard':
         if not args:

@@ -31,7 +31,7 @@ if [ "$check" = 1 ]; then
     echo "Platform: $PRETTY_NAME / $(uname -m)"
     command -v cargo >/dev/null || echo 'Install stable Rust and Cargo before building.'
     if [ "$distro" = arch ]; then
-        pacman -T python-gobject gtk3 libayatana-appindicator libpulse polkit libkscreen || true
+        pacman -T python-gobject gtk3 pyside6 qt6-declarative qt6-svg libpulse polkit libkscreen || true
     fi
     echo 'Preflight passed. No changes made.'; exit 0
 fi
@@ -40,13 +40,13 @@ printf '\nOpen Parsec setup\nDependencies, application launcher and hosting will
 sudo -v
 if [ "$distro" = ubuntu ]; then
     sudo apt-get update
-    sudo apt-get install -y pkexec polkitd pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libayatana-appindicator3-1 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xterm
+    sudo apt-get install -y pkexec polkitd pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libgl1 libdbus-1-3 libfontconfig1 libgssapi-krb5-2 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xterm
 elif [ "$distro" = arch ]; then
-    sudo pacman -S --needed base-devel pkgconf python python-gobject gtk3 libayatana-appindicator \
+    sudo pacman -S --needed base-devel pkgconf python python-gobject gtk3 pyside6 qt6-declarative qt6-svg \
         desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates \
         libva polkit libkscreen iw
 else
-    sudo dnf install -y polkit pulseaudio-utils iw python3-gobject gtk3 libayatana-appindicator-gtk3 desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates
+    sudo dnf install -y polkit pulseaudio-utils iw python3-gobject gtk3 python3-pyside6 qt6-qtdeclarative qt6-qtsvg desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates
 fi
 if [ "$distro" = fedora ] && [ "$freeworld" = 1 ]; then
     # Optional: Fedora's stock Mesa does not always expose H.264/HEVC hardware

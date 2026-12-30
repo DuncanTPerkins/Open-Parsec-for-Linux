@@ -79,53 +79,101 @@ def install(token, restart):
         subprocess.run(["/usr/bin/systemctl", "restart", UNIT], check=True)
 
 
-def graphical_login(no_start):
-    import gi
-    gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+def login_ui_dir():
+    # The privileged token installation path never imports a UI module.
+    here = Path(__file__).resolve()
+    if here == Path("/usr/bin/open-parsec-login"):
+        return Path("/usr/lib/open-parsec/apps/control")
+    if here == Path("/usr/local/bin/open-parsec-login"):
+        runtime = Path("/opt/open-parsec/qt")
+        if runtime.is_dir():
+            sys.path.insert(0, str(runtime))
+        return Path("/opt/open-parsec/apps/control")
+    return here.parents[1] / "apps/control"
 
-    dialog = Gtk.Dialog(title="Open Parsec • Sign in", modal=True)
-    dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Sign in", Gtk.ResponseType.OK)
-    dialog.set_default_response(Gtk.ResponseType.OK)
-    grid = Gtk.Grid(column_spacing=14, row_spacing=12, margin=20)
-    dialog.get_content_area().add(grid)
-    note = Gtk.Label(xalign=0, wrap=True, max_width_chars=52, label=(
-        "This unofficial native helper sends your details directly to " + API +
-        ". It saves only a session on this PC. You will need administrator approval."
-        + ("" if no_start else " Signing in restarts hosting and disconnects clients.")))
-    grid.attach(note, 0, 0, 2, 1)
-    entries = []
-    for row, label in enumerate(("Email", "Password", "2FA code (optional)"), 1):
-        field = Gtk.Entry(visibility=row == 1, activates_default=True, hexpand=True)
-        if row != 1:
-            field.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
-        grid.attach(field, 1, row, 1, 1)
-        entries.append(field)
-    dialog.show_all()
-    if dialog.run() != Gtk.ResponseType.OK:
-        dialog.destroy()
+
+def graphical_login(no_start):
+    import threading
+    ui = login_ui_dir()
+    sys.path.insert(0, str(ui))
+    from PySide6.QtCore import QObject, Property, Signal, Slot, Qt
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuickControls2 import QQuickStyle
+    from qt_theme import Appearance
+    from i18n import _
+
+    class Login(QObject):
+        changed = Signal()
+        finished = Signal(str)
+
+        def __init__(self):
+            super().__init__()
+            self.pending = self.success = False
+            self.message = ""
+            self.finished.connect(self.done, Qt.QueuedConnection)
+
+        @Property(bool, constant=True)
+        def restart(self):
+            return not no_start
+
+        @Property(bool, notify=changed)
+        def busy(self):
+            return self.pending
+
+        @Property(str, notify=changed)
+        def error(self):
+            return self.message
+
+        @Slot(str, result=str)
+        def trText(self, text):
+            return _(text)
+
+        @Slot(str, str, str)
+        def submit(self, email, password, code):
+            if not self.pending:
+                self.pending = True
+                self.message = ""
+                self.changed.emit()
+                threading.Thread(target=self.sign_in, args=(email, password, code), daemon=True).start()
+
+        def sign_in(self, email, password, code):
+            try:
+                token = authenticate(email, password, code)
+                del password, code
+                argv = ["/usr/bin/pkexec", "--disable-internal-agent", str(Path(__file__).resolve()), "--install-stdin"]
+                if no_start:
+                    argv.append("--no-start")
+                subprocess.run(argv, input=token.encode("ascii"), check=True)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                self.finished.emit(str(error) if isinstance(error, ValueError)
+                                   else _("Approval cancelled or session installation failed."))
+                return
+            self.finished.emit("")
+
+        @Slot(str)
+        def done(self, error):
+            self.pending = False
+            self.message = error
+            self.changed.emit()
+            if not error:
+                self.success = True
+                QApplication.quit()
+
+    QQuickStyle.setStyle("Fusion")
+    app = QApplication([sys.argv[0]])
+    app.setApplicationName("Open Parsec")
+    login = Login()
+    look = Appearance(app, "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("login", login)
+    engine.rootContext().setContextProperty("look", look)
+    engine.load(str(ui / "qml/Login.qml"))
+    if not engine.rootObjects():
         return 1
-    values = [entry.get_text() for entry in entries]
-    for entry in entries:
-        entry.set_text("")
-    dialog.destroy()
-    while Gtk.events_pending():
-        Gtk.main_iteration_do(False)
-    try:
-        token = authenticate(*values)
-        values.clear()
-        argv = ["/usr/bin/pkexec", "--disable-internal-agent", str(Path(__file__).resolve()), "--install-stdin"]
-        if no_start:
-            argv.append("--no-start")
-        subprocess.run(argv, input=token.encode("ascii"), check=True)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        reason = str(error) if isinstance(error, ValueError) else "Approval cancelled or session installation failed."
-        alert = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=reason)
-        alert.run()
-        alert.destroy()
-        return 1
-    return 0
+    engine.rootObjects()[0].show()
+    app.exec()
+    return 0 if login.success else 1
 
 
 def main():

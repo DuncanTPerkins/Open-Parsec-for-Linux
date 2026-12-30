@@ -48,9 +48,37 @@ class KdeTests(unittest.TestCase):
         found = self.read(OLED % '1,2,3', '[General]\nColorScheme=BreezeDarkOLED\n[Colors:Selection]\nBackgroundNormal=200,0,0\n')
         self.assertEqual((found['window'], found['accent']), ('#000000', '#c80000'))
 
-    def test_an_unreadable_scheme_is_left_to_the_gtk_theme(self):
+    def test_an_unreadable_scheme_is_left_to_the_portal(self):
         for text in ('', 'nonsense', OLED % 'a,b,c', OLED % '1,2'):
             with self.subTest(text=text[-30:]): self.assertIsNone(self.read(None, text))
+
+
+class PortalTests(unittest.TestCase):
+    def test_gnome_light_dark_contrast_and_accent(self):
+        data = {theme.APPEARANCE: {'color-scheme': 1, 'accent-color': (1., 0.5, 0.), 'contrast': 1}}
+        dark = theme.colours(data)
+        self.assertEqual(dark['accent'], '#ff8000')
+        self.assertEqual(dark['text'], dark['dim'])
+        self.assertEqual(theme.ink(dark['window']), '#ffffff')
+        data[theme.APPEARANCE]['color-scheme'] = 2
+        light = theme.colours(data, fallback_dark=True)
+        self.assertNotEqual(light['window'], dark['window'])
+        self.assertEqual(theme.colours(data, 'dark'), dark)
+        self.assertEqual(theme.colours(data, 'purple'), theme.PURPLE)
+
+    def test_plasma_palette_and_invalid_accent(self):
+        data = {theme.KDE+'Window': {'BackgroundNormal': '20,21,23'},
+                theme.KDE+'Selection': {'BackgroundNormal': '0,22,90'},
+                theme.APPEARANCE: {'accent-color': (-1., -1., -1.)}}
+        dark = theme.colours(data)
+        self.assertEqual(dark['window'], '#141517')
+        self.assertEqual(dark['accent'], '#00165a')
+        self.assertEqual(dark['on_accent'], '#ffffff')
+        self.assertNotEqual(theme.colours(data, 'light')['window'], dark['window'])
+
+    def test_qt_hint_without_portal(self):
+        for preference, dark in [('light', False), ('dark', True)]:
+            self.assertEqual(theme.colours({}, preference), theme.colours({}, fallback_dark=dark))
 
 
 if __name__ == '__main__':
