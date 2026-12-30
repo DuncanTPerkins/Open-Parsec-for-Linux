@@ -2,7 +2,22 @@
 
 Host a Linux desktop for Parsec clients using direct DRM capture or the desktop sharing portal. The Qt 6 control panel uses PySide6 and QML on KDE Plasma and GNOME. Hosting uses a Parsec account. The panel manages incoming connections.
 
+Install Open Parsec on the x86-64 Linux computer you want to control. Use a Parsec client on the other device.
+
 This fork builds from the source in this checkout. The versioned tarballs at the repository root are historical upstream releases. Use the checkout for the combined features.
+
+## Changes from cottarts 0.2.0
+
+| Feature | [Original project 0.2.0](https://github.com/cottarts/Open-Parsec-for-Linux/tree/f6d1ab2783205b5a1372e0d8d72d70405910c8f8) | This fork 0.3.2 |
+| --- | --- | --- |
+| Installation | Ubuntu archive and terminal installer | Flatpak with a setup wizard. Optional native packages for Ubuntu, Debian, Fedora and Arch Linux. |
+| Sign-in | Terminal prompts | Separate sign-in window with support for two-factor authentication. |
+| Control panel | GTK with GNOME integration | Qt 6 on GNOME and KDE Plasma. The default theme matches the desktop. |
+| Monitor selection | Fixed outputs for dual streaming (`DP-1` and `HDMI-A-1`) | Select up to two detected monitors. Pointer coordinates use the position and scale of each monitor. |
+| Screen capture | Direct DRM capture | Direct DRM capture or PipeWire capture through the desktop portal on Wayland. |
+| Video | Hardware H.264 and HEVC encoding | Hardware H.264 and HEVC or software H.264. Direct capture supports HDR-to-SDR tone mapping. |
+| Audio | Desktop audio | Stream all desktop audio or select individual applications. |
+| Remote access | View and disconnect clients | Approve connections, trust accounts and set input permissions for each client. |
 
 ## Install the 0.3.2 Flatpak
 
