@@ -1,16 +1,9 @@
 # Contributing
 
-Please report reproducible bugs with Ubuntu version, desktop/session type (Wayland or X11), GPU and driver, archive version, expected behavior and actual behavior. Include only relevant, sanitized diagnostic output. Do not upload credentials, account responses, configuration directories or private screenshots.
+Please report reproducible bugs with distribution and version, desktop/session type (Wayland or X11), GPU and driver, commit or package version, expected behavior and actual behavior. Include only relevant, sanitized diagnostic output. Do not upload credentials, account responses, configuration directories or private screenshots.
 
-The repository currently distributes source and binaries together in an archive. Documentation and packaging changes can be proposed directly here. Application changes must identify the affected source files inside the archive and describe how a replacement archive was built and tested. Do not label a binary as validated without testing it on the stated hardware.
+Edit the checked-out source directly and run the [build and tests](README.md#build-and-test). Include the desktop, GPU and client used for any live streaming checks. Preserve upstream license notices and the separate logo license.
 
-Before a packaging change, run:
-
-```sh
-python3 scripts/verify_archive.py
-python3 -m unittest discover -s tests
-```
-
-Update `SHA256SUMS` whenever the archive changes. Preserve upstream license notices and the logo's separate license. Packaging checks verify integrity and structure; they do not execute or validate the host, installer or streaming compatibility.
+The historical archive checks use `python3 scripts/verify_archive.py` and `python3 -m unittest discover -s tests`. New application changes belong in the source tree.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reports.

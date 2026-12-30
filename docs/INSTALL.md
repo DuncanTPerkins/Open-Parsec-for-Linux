@@ -1,18 +1,22 @@
 # Installation and troubleshooting
 
-Follow the [README](../README.md#install) to download and verify the archive. Run installer commands from the extracted `open-parsec-0.2.0` directory, as a normal user in an active graphical session.
+Start with the [checkout and startup options](../README.md#install). Run the installer in the graphical session of the user who will host. The installer needs sudo, systemd, Python 3 and stable Rust. On KDE, install the package that provides `kscreen-doctor` for display mode changes. GNOME uses Mutter.
 
-## Before installing
+## Upgrade an existing installation
 
-```sh
-./install.sh --check
-```
+For an existing installation under `/opt/open-parsec`, exit the tray application and run the source installer from the updated checkout. Use the same startup option you want after the upgrade. The installer preserves the host settings and asks for a Parsec sign-in. Reopen the desktop launcher, review **Screens** and **Settings**, and apply your choices. A user-local launcher may take precedence over the installed one until desktop setup runs.
 
-This check reports platform and bundled-binary availability without installing dependencies or changing services. It is not a full GPU or streaming test. The installer requires Ubuntu 24.04–26.x, x86_64, sudo, apt, systemd, Python 3 and a desktop D-Bus session. Other distributions need manual adaptation.
+For an existing pacman installation, rebuild and upgrade the [Arch package](../arch/README.md). Use one installation method at a time.
 
-The installation uses system-wide paths and sudo: it installs packages and helpers, stores host configuration under `/etc/openparsec`, enables `open-parsecd.service`, and adds a per-user session service and desktop integration. Sign-in happens in a terminal. Do not run the complete installer as root or from a headless SSH session.
+## Fedora hardware encoding
 
-Keep your existing GPU drivers. Vulkan and hardware encoding must work on the host. GNOME display-mode integration relies on Mutter; custom EDID installation is outside this guide. Remote access still depends on the host being awake and network connectivity.
+Use `vainfo` to check whether the driver exposes H.264 or HEVC encoding. If the host reports no encoder for the selected codec on an AMD or Intel GPU, Fedora users with RPM Fusion configured can opt in to `./install.sh --freeworld`. This requests `mesa-va-drivers-freeworld.x86_64` and can be combined with `--on-demand`. Matching Mesa versions may delay driver updates. To revert, remove that package and run `sudo dnf distro-sync`.
+
+## Audio and video
+
+Per-app audio needs `pactl` and a PulseAudio-compatible session server. Select a physical output before enabling it. The panel creates `openparsec_mix` and loops it back to the physical output. Turn selection off and apply to restore whole-output capture. The on-demand panel also removes its mix when hosting stops.
+
+For an accepted connection with no video, check for capture or conversion errors and verify that the selected display is awake. A synthetic encoder test exercises the GPU encoder separately from screen capture. KuraiKitsune’s quality and rate probes live under `crates/encode/examples` and `crates/host/examples`. The optional `LOWLAT_STREAM_DUMP` diagnostic writes encoded screen contents and an index to the configured host path. It is off by default.
 
 ## Diagnose without changing configuration
 
@@ -22,29 +26,25 @@ systemctl --user status open-parsec-session.service --no-pager
 open-parsec doctor
 ```
 
-For recent service messages:
+Read recent service messages with the journal.
 
 ```sh
 journalctl -u open-parsecd.service -n 100 --no-pager
 journalctl --user -u open-parsec-session.service -n 100 --no-pager
 ```
 
-Inspect output locally before sharing: remove tokens, account details, hostnames, IP addresses and personal paths. Never upload `/etc/openparsec/session.env` or an unfiltered configuration directory.
+Before sharing logs, remove tokens, account details, hostnames, IP addresses and personal paths. Never upload `/etc/openparsec/session.env` or an unfiltered configuration directory.
 
-If sign-in expired, rerun `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. If the panel closes but hosting continues, that is expected: the service runs separately from the interface.
+If sign-in expired, rerun `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. Use `--install --no-start` to sign in while leaving an on-demand service stopped.
 
 ## Remove the application
 
-These commands modify the installation. Run them from the extracted archive only when you intend to uninstall:
+For the source installer, run these commands from your checkout.
 
 ```sh
+systemctl --user disable --now open-parsec-session.service openparsec-clipboard.service
 sudo sh scripts/uninstall-openparsec.sh
-systemctl --user disable --now open-parsec-session.service
 rm -f ~/.config/autostart/org.openparsec.Desktop.desktop
 ```
 
-Configuration and authentication files may remain under `/etc/openparsec` and `~/.config/openparsec`. Review them before removing them separately. Uninstalling the application does not revoke a session on Parsec's servers.
-
-## Source builds
-
-Source is included in the archive. Read its `README.lowlat.md`, `Cargo.toml`, `rust-toolchain.toml` and `scripts/build-openparsec.sh` before building. A source build needs Rust and native build dependencies; the bundled binary installation does not.
+Settings and credentials remain in `/etc/openparsec` and `~/.config/openparsec`. To revoke the stored session, run `sudo open-parsec-login --logout` before removal.
