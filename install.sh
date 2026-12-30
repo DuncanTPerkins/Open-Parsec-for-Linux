@@ -2,34 +2,84 @@
 # Interactive installer for an extracted Linux x86_64 release or source checkout.
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in --check) check=1;; '') check=0;; *) echo 'Usage: ./install.sh [--check]' >&2; exit 2;; esac
+on_demand=0
+check=0
+freeworld=0
+for arg in "$@"; do
+    case "$arg" in
+        --on-demand) on_demand=1 ;;
+        --check) check=1 ;;
+        --freeworld) freeworld=1 ;;
+        *) echo 'Usage: ./install.sh [--check] [--on-demand] [--freeworld]' >&2; exit 2 ;;
+    esac
+done
 [ "$(id -u)" != 0 ] || { echo 'Run this as your normal desktop user, not with sudo.' >&2; exit 2; }
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || { echo 'This installer supports Linux x86_64 only.' >&2; exit 2; }
 . /etc/os-release
-case "${ID:-}:${VERSION_ID:-}" in ubuntu:24.*|ubuntu:25.*|ubuntu:26.*) ;; *) echo 'This installer currently supports Ubuntu 24.04 or later (24–26). Other distributions require manual installation.' >&2; exit 2;; esac
-for cmd in sudo apt-get systemctl python3; do command -v "$cmd" >/dev/null || { echo "Missing required command: $cmd" >&2; exit 2; }; done
+case "${ID:-}:${VERSION_ID:-}" in
+    ubuntu:24.*|ubuntu:25.*|ubuntu:26.*) distro=ubuntu; pkg=apt-get ;;
+    fedora:*) distro=fedora; pkg=dnf ;;
+    *)
+        case " $ID ${ID_LIKE:-} " in
+            *" arch "*) distro=arch; pkg=pacman ;;
+            *) echo 'Supported distributions: Ubuntu 24–26, Fedora and Arch Linux derivatives.' >&2; exit 2 ;;
+        esac ;;
+esac
+for cmd in sudo "$pkg" systemctl python3; do command -v "$cmd" >/dev/null || { echo "Missing required command: $cmd" >&2; exit 2; }; done
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || { echo 'Run from a terminal in your graphical desktop session.' >&2; exit 2; }
 if [ "$check" = 1 ]; then
     echo "Platform: $PRETTY_NAME / $(uname -m)"
-    if [ -x bin/open-parsecd ] && [ -x bin/open-parsec-probe ]; then echo 'Release binaries: available'; else echo 'Source checkout: Cargo is required to build the host'; fi
+    command -v cargo >/dev/null || echo 'Install stable Rust and Cargo before building.'
+    if [ "$distro" = arch ]; then
+        pacman -T python-gobject gtk3 libayatana-appindicator libpulse polkit libkscreen || true
+    fi
     echo 'Preflight passed. No changes made.'; exit 0
 fi
-printf '\nOpen Parsec setup\nDependencies, application launcher and automatic hosting will be installed.\nThe active local installer account can apply settings, change display modes and restart hosting without a password via polkit.\nDrivers, display modes and desktop automatic login are not changed.\n\n'
+command -v cargo >/dev/null || { echo 'Install stable Rust and Cargo first.' >&2; exit 2; }
+printf '\nOpen Parsec setup\nDependencies, application launcher and hosting will be installed.\nDrivers, display modes and desktop automatic login are not changed.\n\n'
 sudo -v
-sudo apt-get update
-sudo apt-get install -y pkexec polkitd python3-gi gir1.2-gtk-3.0 libayatana-appindicator3-1 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xterm
-if [ ! -x bin/open-parsecd ] || [ ! -x bin/open-parsec-probe ]; then
-    command -v cargo >/dev/null || { echo 'Install Rust with https://rustup.rs, then run ./install.sh again. Release archives include binaries and do not need Rust.' >&2; exit 2; }
-    sudo apt-get install -y build-essential pkg-config
-    sh scripts/build-openparsec.sh release
+if [ "$distro" = ubuntu ]; then
+    sudo apt-get update
+    sudo apt-get install -y pkexec polkitd pulseaudio-utils iw python3-gi gir1.2-gtk-3.0 libayatana-appindicator3-1 desktop-file-utils libvulkan1 libegl1 libgbm1 libpulse0 libopus0 libssl3t64 ca-certificates xterm
+elif [ "$distro" = arch ]; then
+    sudo pacman -S --needed base-devel pkgconf python python-gobject gtk3 libayatana-appindicator \
+        desktop-file-utils vulkan-icd-loader libglvnd mesa libpulse opus openssl ca-certificates \
+        libva polkit libkscreen iw
+else
+    sudo dnf install -y polkit pulseaudio-utils iw python3-gobject gtk3 libayatana-appindicator-gtk3 desktop-file-utils vulkan-loader mesa-libEGL mesa-libgbm pulseaudio-libs opus openssl-libs ca-certificates
 fi
+if [ "$distro" = fedora ] && [ "$freeworld" = 1 ]; then
+    # Optional: Fedora's stock Mesa does not always expose H.264/HEVC hardware
+    # encoding on AMD/Intel GPUs (for example RDNA4, which offers AV1 encode
+    # only); RPM Fusion's freeworld build adds those codecs. It provides only
+    # the VA-API media driver, not the OpenGL/Vulkan drivers used by games.
+    # See docs/INSTALL.md for the tradeoff and how to revert.
+    echo 'Installing the optional freeworld VA-API driver for hardware H.264/HEVC encoding...'
+    sudo dnf install -y mesa-va-drivers-freeworld.x86_64 || \
+        echo 'warning: could not install mesa-va-drivers-freeworld; enable the RPM Fusion freeworld repository, or skip this optional step.' >&2
+fi
+case "$distro" in
+    ubuntu) sudo apt-get install -y build-essential pkg-config ;;
+    fedora) sudo dnf install -y @development-tools pkgconf-pkg-config ;;
+esac
+sh scripts/build-openparsec.sh release
 sudo sh scripts/install-openparsec.sh
 systemctl --user daemon-reload
-systemctl --user enable open-parsec-session.service
-systemctl --user restart open-parsec-session.service
-python3 scripts/setup-desktop.py
-printf '\nSign in to your Parsec account. Credentials are entered only in this terminal.\n'
-sudo open-parsec-login --install
-sudo systemctl enable --now open-parsecd.service
-printf '\nSetup complete. Hosting starts at boot; the panel indicator starts at desktop login.\nFor unattended desktop access, enable automatic login in your desktop settings.\n'
-python3 /opt/open-parsec/apps/control/desktop_app.py --background >/dev/null 2>&1 &
+if [ "$on_demand" = 1 ]; then
+    sudo systemctl disable --now open-parsecd.service
+    systemctl --user disable --now open-parsec-session.service
+    python3 scripts/setup-desktop.py --on-demand
+    sudo /usr/local/bin/open-parsec-login --install --no-start
+    echo 'Open the panel and choose Start to host.'
+else
+    systemctl --user enable open-parsec-session.service
+    systemctl --user restart open-parsec-session.service
+    python3 scripts/setup-desktop.py
+    sudo /usr/local/bin/open-parsec-login --install
+    sudo systemctl enable --now open-parsecd.service
+    python3 /opt/open-parsec/apps/control/desktop_app.py --background >/dev/null 2>&1 &
+    echo 'Hosting enabled at boot. The panel starts at desktop login.'
+fi
+if [ "$distro" = fedora ] && [ "$freeworld" = 0 ]; then
+    printf 'Optional: for hardware H.264/HEVC encoding on AMD/Intel GPUs, rerun with --freeworld\nor see docs/INSTALL.md. NVIDIA does not need this.\n'
+fi

@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
            "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
-           "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False}
+           "bitrate2": 15, "dual": False, "codec2": "h264", "output2": "", "full_range": False,
+           "max_guests": 1, "audio_device": ""}
 # Mbit/s. The top is where the encoders' own numbers would soon run out, far past any network.
 BITRATE = (1, 2000)
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +31,7 @@ def checked(value):
     for key in ("fps", "fps2"):
         if type(config[key]) is not int or not (config[key] == 0 or 15 <= config[key] <= 240):
             raise ValueError(f"{key}: 0 (native) or an integer between 15 and 240")
-    for key, lo, hi in (("bitrate", *BITRATE), ("bitrate2", *BITRATE), ("owner_uid", 0, 4294967295)):
+    for key, lo, hi in (("bitrate", *BITRATE), ("bitrate2", *BITRATE), ("max_guests", 1, 16), ("owner_uid", 0, 4294967295)):
         if type(config[key]) is not int or not lo <= config[key] <= hi:
             raise ValueError(f"{key}: integer between {lo} and {hi}")
     if config["codec"] not in ("h264", "hevc") or config["codec2"] not in ("h264", "hevc") or config["encoder"] not in ("nvenc", "vaapi", "auto"):
@@ -43,11 +44,18 @@ def checked(value):
         raise ValueError("Display: empty or a DRM connector such as card0:DP-1")
     if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
         raise ValueError("Second display: empty or a connector such as HDMI-A-1")
+    if not isinstance(config["audio_device"], str) or not re.fullmatch(r"(?:[A-Za-z0-9_@][A-Za-z0-9_.:@-]{0,254})?", config["audio_device"]):
+        raise ValueError("Invalid audio device")
     return config
 
 def load(directory):
     path = directory / "settings.json"
-    return checked(json.loads(path.read_text())) if path.exists() else DEFAULT.copy()
+    if not path.exists():
+        return DEFAULT.copy()
+    value = json.loads(path.read_text())
+    if isinstance(value, dict) and "second_output" in value:
+        value.setdefault("output2", value.pop("second_output"))
+    return checked(value)
 
 def atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -64,9 +72,11 @@ def atomic(path, text):
 def environment(config):
     config = checked(config)
     args = ["--name", config["name"], "--codec", config["codec"], "--fps", str(config["fps"]),
-            "--bitrate", str(config["bitrate"]), "--max-guests", "1", "--quality", "latency", "--no-host-mute"]
+            "--bitrate", str(config["bitrate"]), "--max-guests", str(config["max_guests"]), "--quality", "latency", "--no-host-mute"]
     if config["encoder"] != "auto": args += ["--encoder", config["encoder"]]
     if config["output"]: args += ["--output", config["output"]]
+    if config["audio_device"]:
+        args += ["--audio-device", config["audio_device"]]
     if config["allow_guests"]: args += ["--allow-guests"]
     # EnvironmentFile syntax, not shell source. Token is in a separate root-only file.
     return ("# Open Parsec — install to /etc/openparsec/settings.env\n"

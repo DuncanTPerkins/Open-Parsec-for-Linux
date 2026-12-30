@@ -112,7 +112,7 @@ def read_env():
         sys.exit("kessel-login: cannot read %s: %s" % (ENV_FILE, error))
 
 
-def install(token):
+def install(token, restart=True):
     """Put the token on the KESSEL_SESSION line, keeping everything else."""
     lines = read_env().splitlines()
     replaced = False
@@ -124,7 +124,8 @@ def install(token):
         lines.append("KESSEL_SESSION=" + token)
     with open(ENV_FILE, "w") as handle:
         handle.write("\n".join(lines) + "\n")
-    subprocess.run(["systemctl", "restart", UNIT], check=True)
+    if restart:
+        subprocess.run(["systemctl", "restart", UNIT], check=True)
 
 
 def installed_token():
@@ -142,6 +143,7 @@ def need_root(what):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--install", action="store_true", help="write the session into %s and restart %s" % (ENV_FILE, UNIT))
+    parser.add_argument("--no-start", action="store_true", help="save the session without starting the service")
     parser.add_argument("--logout", action="store_true", help="revoke the session %s carries" % ENV_FILE)
     args = parser.parse_args()
 
@@ -164,8 +166,8 @@ def main():
     name = account_name(token)
     print("kessel-login: logged in as %s, host peer %s" % (name or "?", session.get("host_peer_id", "?")))
     if args.install:
-        install(token)
-        print("kessel-login: written to %s, %s restarted" % (ENV_FILE, UNIT))
+        install(token, restart=not args.no_start)
+        print("kessel-login: written to %s" % ENV_FILE)
     else:
         print("KESSEL_SESSION=" + token)
 

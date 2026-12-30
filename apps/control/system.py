@@ -3,6 +3,8 @@ import json, re, subprocess, urllib.request
 from pathlib import Path
 
 HELPER = Path('/usr/lib/open-parsec/openparsec-system')
+if not HELPER.exists():
+    HELPER = Path('/usr/local/libexec/openparsec-system')
 NET = Path('/sys/class/net')
 RELEASES = 'https://api.github.com/repos/DuncanTPerkins/Open-Parsec-for-Linux/releases?per_page=30'
 TAG = re.compile(r'v(\d{1,4}(?:\.\d{1,4}){2}-\d{1,4})')

@@ -44,6 +44,17 @@ def _(text):
 
 
 FRENCH = {
+    'Tray indicator unavailable.': 'Icône de notification indisponible.',
+    'No second display connected.': 'Aucun deuxième écran connecté.',
+    'Audio': 'Audio', 'Keyboard': 'Clavier', 'Mouse': 'Souris', 'Gamepad': 'Manette',
+    'Stream only selected applications': 'Diffuser uniquement les applications sélectionnées',
+    'Select apps while they are playing audio. You still hear them locally.':
+        'Sélectionnez les applications pendant la lecture audio. Vous les entendez aussi sur ce PC.',
+    'Audio unavailable: {}': 'Audio indisponible : {}',
+    'No applications are playing audio.': 'Aucune application ne joue de son.',
+    'Refresh app list': 'Actualiser la liste des applications',
+    'Maximum guests': 'Nombre maximal de clients',
+    'Settings applied.': 'Paramètres appliqués.',
     # window and service
     'Connecting to the service…': 'Connexion au service…',
     'Start': 'Démarrer', 'Stop': 'Arrêter', 'Restart': 'Redémarrer',

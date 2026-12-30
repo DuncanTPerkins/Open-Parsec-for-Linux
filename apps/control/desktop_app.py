@@ -5,7 +5,7 @@ from pathlib import Path
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango
-import control, displays, i18n, system, theme
+import audio, control, displays, i18n, system, theme
 from i18n import _
 from host_channel import Channel
 
@@ -142,6 +142,7 @@ class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.directory = Path(GLib.get_user_config_dir()) / 'openparsec'
+        self.on_demand = (self.directory / 'on-demand').exists()
         self.state = {}; self.online = False; self.stats = {}
         self.config = control.load(self.directory); self.applied = dict(self.config)
         self.loading = False; self.wifi_saving = None; self.wifi_loading = self.wifi_busy = self.update_busy = False; self.update_found = self.update_text = None
@@ -162,7 +163,7 @@ class App(Gtk.Application):
         show = Gio.SimpleAction.new('show', None); show.connect('activate', lambda *_a: self.activate()); self.add_action(show)
         self.window = Gtk.ApplicationWindow(application=self, title='Open Parsec')
         self.window.set_icon_from_file(str(LOGO)); self.window.set_default_size(1060, 760)
-        self.window.connect('delete-event', lambda w, e: (w.hide() or True))
+        self.window.connect('delete-event', self.close_window)
         self.window.connect('notify::visible', lambda *_a: self.watch_stats())
         self.theme = theme.Theme(self.window.get_screen(), displays.PLASMA)
 
@@ -189,7 +190,9 @@ class App(Gtk.Application):
         outer.pack_end(self.message, False, False, 0)
 
         self.dashboard_page(); self.screens_page(); self.profiles_page()
-        self.sessions_page(); self.journal_page(); self.settings_page()
+        self.sessions_page(); self.audio_page(); self.journal_page(); self.settings_page()
+        if self.applied['audio_device'] == audio.MONITOR and not self.on_demand:
+            self.prepare_audio()
         self.tray()
         self.stats_reader = Stats(self.render_stats)
         self.channel = Channel(lambda online, state: GLib.idle_add(self.render, online, state))
@@ -247,6 +250,7 @@ class App(Gtk.Application):
 
     def discard(self):
         self.config = dict(self.applied); self.fill_screens(); self.fill_settings(); self.refresh_dirty()
+        self.audio_enable.set_active(self.config['audio_device'] == audio.MONITOR)
         self.tell(_('Changes discarded.'))
 
     def apply(self, config=None):
@@ -254,36 +258,74 @@ class App(Gtk.Application):
         # The host is told a connector, so "the other screen" is settled here.
         config['output2'] = self.connectors()[1] or ''
         try:
+            if config['audio_device'] == audio.MONITOR and not self.prepare_audio():
+                return
             config = control.save(self.directory, config)
         except (ValueError, OSError) as error:
             self.tell(str(error)); return
         self.config = dict(config)
         if Path(HELPER).exists():
             self.tell(_('Applying settings and restarting the service…'))
-            background(['pkexec', HELPER, 'apply'], self.applied_done, PASSWORD_WAIT)
+            verb = 'apply-if-running' if self.on_demand else 'apply'
+            background(['pkexec', HELPER, verb], lambda code, out: self.applied_done(config, code, out), PASSWORD_WAIT)
         else:
-            source = self.directory / 'settings.env'
-            self.terminal(['/bin/sh', '-c', f"sudo install -m 600 '{source}' /etc/openparsec/settings.env && sudo systemctl restart {UNIT}"])
-            self.applied = dict(self.config); self.refresh_dirty()
+            self.tell(_('Needs the one-time install (Settings page).'))
 
-    def applied_done(self, code, output):
+    def applied_done(self, submitted, code, output):
         if code == 0:
-            self.applied = dict(self.config); self.tell(_('Settings applied, service restarted.'))
-            self.hostname.set_text(self.config['name'])
+            previous = self.applied
+            self.applied = submitted
+            self.tell(_('Settings applied.'))
+            self.hostname.set_text(submitted['name'])
+            if previous['audio_device'] == audio.MONITOR and submitted['audio_device'] != audio.MONITOR:
+                self.release_audio()
+            self.refresh_audio()
         else:
             self.tell(_('Could not apply: {}').format(last_line(output)))
         self.refresh_dirty(); self.update_dashboard_screens(); self.render(self.online, self.state)
 
-    def service(self, verb):
+    def service(self, verb, quitting=False):
+        if verb != 'stop':
+            if self.applied['audio_device'] == audio.MONITOR and not self.prepare_audio():
+                return
+            if self.on_demand:
+                code, output = run(['systemctl', '--user', 'start', 'open-parsec-session.service'])
+                if code:
+                    self.tell(last_line(output))
+                    return
+
         def done(code, output):
             if code != 0 and helper:
                 self.tell(_('Service not changed: {}').format(last_line(output))); return
             if code != 0:
                 self.terminal(['sudo', 'systemctl', verb, UNIT]); return
+            if self.on_demand and verb == 'stop':
+                run(['systemctl', '--user', 'stop', 'open-parsec-session.service'])
+                self.release_audio()
+                if quitting:
+                    self.quit()
+                    return
             self.tell({'start': _('Service started.'), 'stop': _('Service stopped.'), 'restart': _('Service restarted.')}[verb])
         helper = Path(HELPER).exists()
         argv = ['pkexec', HELPER, verb] if helper else ['systemctl', '--no-ask-password', verb, UNIT]
         background(argv, done, PASSWORD_WAIT)
+
+    def close_window(self, window, _event):
+        if self.indicator:
+            window.hide()
+        else:
+            self.quit_panel()
+        return True
+
+    def quit_panel(self):
+        if self.on_demand:
+            if run(['systemctl', 'is-active', UNIT])[1].strip() == 'inactive':
+                self.release_audio()
+                self.quit()
+                return
+            self.service('stop', quitting=True)
+        else:
+            self.quit()
 
     def toggle_service(self): self.service('stop' if self.online else 'start')
 
@@ -393,6 +435,9 @@ class App(Gtk.Application):
             monitor = found.get(connector)
             card = self.card(self.screens_box)
             head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
+            if not drm and fps_key == 'fps2':
+                self.text(head, _('No second display connected.'), 'dim')
+                continue
             title = Gtk.Label(label=f"{_(role)}  ·  {connector}  ·  " + (monitor['name'] if monitor else _('not detected')), xalign=0)
             title.get_style_context().add_class('heading'); head.pack_start(title, True, True, 0)
             if fps_key == 'fps2':
@@ -459,7 +504,8 @@ class App(Gtk.Application):
             for name in names: combo.append(name, name)
             combo.set_active_id(drm or ''); combo.set_sensitive(bool(names))
         else:
-            combo.append('', _('Automatic'))
+            automatic = _('Automatic') + (f'  ·  {drm}' if drm and not self.config['output'] else '')
+            combo.append('', automatic)
             idents = [f'{card}:{name}' for card, name in lit]
             if self.config['output'] and self.config['output'] not in idents: idents.append(self.config['output'])
             for ident in idents: combo.append(ident, ident)
@@ -691,9 +737,87 @@ class App(Gtk.Application):
             title = Gtk.Label(label=name, xalign=0); title.get_style_context().add_class('heading'); texts.pack_start(title, False, False, 0)
             self.text(texts, (_('Owner') if guest.get('owner') else _('Guest')) + '   ·   ' + (_('connected') if guest.get('connected') else _('connecting…')),
                       'ok' if guest.get('connected') else 'warn')
+            if 'perms' in guest:
+                self.guest_input(card, guest)
             self.button(card, _('Disconnect'), lambda ident=guest.get('id'): self.request({'kick': ident}), 'danger').set_valign(Gtk.Align.CENTER)
             self.guests.pack_start(card, False, False, 0)
         self.guests.show_all()
+
+    def guest_input(self, row, guest):
+        switches = {}
+
+        def send_permissions(_widget):
+            self.request({'permissions': {
+                'guest': guest['id'],
+                'keyboard': switches['keyboard'].get_active(),
+                'pointer': switches['mouse'].get_active(),
+                'gamepad': switches['gamepad'].get_active(),
+            }})
+
+        for label, key in ((_('Keyboard'), 'keyboard'), (_('Mouse'), 'mouse'), (_('Gamepad'), 'gamepad')):
+            toggle = Gtk.CheckButton(label=label)
+            toggle.set_active(bool(guest['perms'].get(key)))
+            switches[key] = toggle
+            toggle.connect('toggled', send_permissions)
+            row.pack_start(toggle, False, False, 0)
+
+    def prepare_audio(self):
+        try:
+            audio.ensure()
+        except (OSError, RuntimeError) as error:
+            self.tell(_('Audio unavailable: {}').format(error))
+            return False
+        return True
+
+    def release_audio(self):
+        if audio.RUNTIME.exists():
+            try:
+                audio.teardown()
+            except (OSError, RuntimeError) as error:
+                self.tell(_('Audio unavailable: {}').format(error))
+
+    def audio_page(self):
+        box = self.page(_('Audio'), 'audio')
+        self.audio_enable = Gtk.CheckButton(label=_('Stream only selected applications'))
+        self.audio_enable.set_active(self.config['audio_device'] == audio.MONITOR)
+        self.audio_enable.connect('toggled', self.set_audio_mode)
+        box.pack_start(self.audio_enable, False, False, 0)
+        self.text(box, _('Select apps while they are playing audio. You still hear them locally.'), 'dim')
+        self.button(box, _('Refresh app list'), self.refresh_audio).set_halign(Gtk.Align.START)
+        self.audio_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.pack_start(self.audio_list, False, False, 0)
+        self.refresh_audio()
+
+    def set_audio_mode(self, toggle):
+        self.change('audio_device', audio.MONITOR if toggle.get_active() else '')
+        self.refresh_audio()
+
+    def refresh_audio(self):
+        self.clear(self.audio_list)
+        if not self.audio_enable.get_active():
+            return
+        try:
+            if self.applied['audio_device'] == audio.MONITOR:
+                audio.apply()
+            names = {audio.plain(name) for _ident, name, _sink in audio.apps()}
+            chosen = set(audio.selected())
+            if not names and not chosen:
+                self.text(self.audio_list, _('No applications are playing audio.'), 'dim')
+            for name in sorted(names | chosen):
+                toggle = Gtk.CheckButton(label=name)
+                toggle.set_active(name in chosen)
+                toggle.connect('toggled', self.toggle_app, name)
+                self.audio_list.pack_start(toggle, False, False, 0)
+        except (OSError, RuntimeError) as error:
+            self.text(self.audio_list, _('Audio unavailable: {}').format(error), 'warn')
+        self.audio_list.show_all()
+
+    def toggle_app(self, widget, name):
+        try:
+            audio.toggle(name, widget.get_active())
+        except (OSError, RuntimeError) as error:
+            self.tell(_('Audio unavailable: {}').format(error))
+            self.refresh_audio()
 
     def notify_guests(self, guests):
         now = {g.get('id'): str(g.get('name') or _('Remote client')) for g in guests if g.get('connected')}
@@ -772,6 +896,11 @@ class App(Gtk.Application):
         full.connect('notify::active', lambda s, _p: self.change('full_range', s.get_active()))
         self.row(grid, 2, _('Full colour range'), full, _('Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again.'))
 
+        limit = Gtk.SpinButton.new_with_range(1, 16, 1)
+        limit.set_value(self.config['max_guests'])
+        limit.connect('value-changed', lambda spin: self.change('max_guests', spin.get_value_as_int()))
+        self.row(grid, 4, _('Maximum guests'), limit)
+
         clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
         if displays.PLASMA:
             self.text(clip, _('Always on: the session service uses Plasma’s clipboard.'), 'ok')
@@ -797,7 +926,7 @@ class App(Gtk.Application):
 
         account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
         line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
-        self.button(line, _('Sign in'), lambda: self.terminal(['sudo', 'open-parsec-login', '--install']))
+        self.button(line, _('Sign in'), self.sign_in)
         self.button(line, _('Open the Parsec client'), self.open_parsec)
 
         rights = self.card(self.settings_box, _('Password-free actions'))
@@ -808,6 +937,12 @@ class App(Gtk.Application):
         else:
             self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
         self.settings_box.show_all(); self.loading = False
+
+    def sign_in(self):
+        login = ['sudo', 'open-parsec-login', '--install']
+        if self.on_demand and not self.online:
+            login.append('--no-start')
+        self.terminal(login)
 
     def switch_language(self, code):
         if self.loading or not code or code == i18n.LANGUAGE: return
@@ -909,13 +1044,21 @@ class App(Gtk.Application):
         self.fill_sessions(guests)
         if online and self.seen_state: self.notify_guests(guests)
         elif online: self.connected = {g.get('id') for g in guests if g.get('connected')}; self.seen_state = True
+        if not self.indicator:
+            return
         self.tray_status.set_label(text + (_('  ·  dual screen') if second and owner else ''))
         self.tray_service.set_label(_('Stop the service') if online else _('Start the service'))
         self.lib.app_indicator_set_icon_full(self.indicator, os.fsencode(LOGO), text.encode())
 
     # ---------- tray ----------
     def tray(self):
-        self.lib = ctypes.CDLL('libayatana-appindicator3.so.1')
+        self.indicator = None
+        try:
+            self.lib = ctypes.CDLL('libayatana-appindicator3.so.1')
+        except OSError:
+            self.background = False
+            self.tell(_('Tray indicator unavailable.'))
+            return
         self.lib.app_indicator_new.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]; self.lib.app_indicator_new.restype = ctypes.c_void_p
         self.lib.app_indicator_set_status.argtypes = [ctypes.c_void_p, ctypes.c_int]
         self.lib.app_indicator_set_menu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -929,7 +1072,7 @@ class App(Gtk.Application):
         self.fill_profile_menu()
         self.tray_service = Gtk.MenuItem(label=_('Start the service')); self.tray_service.connect('activate', lambda *_a: self.toggle_service()); self.menu.append(self.tray_service)
         self.menu.append(Gtk.SeparatorMenuItem())
-        for title, callback in [(_('Show Open Parsec'), lambda: self.activate()), (_('Parsec client'), self.open_parsec), (_('Quit'), self.quit)]:
+        for title, callback in [(_('Show Open Parsec'), lambda: self.activate()), (_('Parsec client'), self.open_parsec), (_('Quit'), self.quit_panel)]:
             item = Gtk.MenuItem(label=title); item.connect('activate', lambda _i, fn=callback: fn()); self.menu.append(item)
         self.menu.show_all()
         self.lib.app_indicator_set_menu(self.indicator, ctypes.pythonapi.PyCapsule_GetPointer(self.menu.__gpointer__, None))
