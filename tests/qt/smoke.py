@@ -111,6 +111,13 @@ responses = {'describe': dict(major=1, minor=2, version=d.host_setup.VERSION, fe
              'stats': 'guest: attempt=x stream codec=h264 mbps=22.1 encode_ms=1.2 srtt=9.6'}
 
 
+def host_reply(key, *args):
+    # The periodic status poll can run between a click and its assertion.
+    if key in ('portal-start', 'portal-stop'):
+        responses['portal-status'] = responses[key]
+    return responses.get(key)
+
+
 def test_panel():
     assert win.title().startswith('Parallax')
     with patch.object(d.socket, 'gethostname', return_value='test-machine'):
@@ -118,7 +125,7 @@ def test_panel():
             with patch.dict(panel.applied, name=name):
                 assert panel.live['hostname'] == ('Studio' if name == 'Studio' else 'test-machine')
     panel.update(sandbox=True, mode='enhanced')
-    d.host.side_effect = lambda key, *args: responses.get(key)
+    d.host.side_effect = host_reply
     d.bridge.manage.return_value = info.copy()
     panel.initialize()
     wait_for_jobs()
@@ -610,8 +617,13 @@ def test_portal():
     click('portalShare')
     wait_for_jobs()
     d.host.assert_any_call('portal-start', False, False)
+    panel.refresh_portal()
+    wait_for_jobs()
     assert panel.ui['sharing'] and not panel.ui['remoteInput']
     click('portalShare')
+    wait_for_jobs()
+    d.host.assert_any_call('portal-stop')
+    panel.refresh_portal()
     wait_for_jobs()
     assert not panel.ui['sharing']
     control('portalMode').click()
