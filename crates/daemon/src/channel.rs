@@ -864,6 +864,9 @@ pub(crate) fn is_layout(body: &[u8]) -> Option<Vec<lowlat_host::capture::Output>
         listed
             .iter()
             .map(|output| lowlat_host::capture::Output {
+                primary: false,
+                white: None,
+                black: None,
                 name: read(output, "name").and_then(|value| value.as_str().map(str::to_owned)),
                 x: read(output, "x")
                     .and_then(|value| value.as_i64())
@@ -1487,6 +1490,9 @@ mod tests {
     fn a_layout_crosses_as_the_session_described_it() {
         let described = vec![
             lowlat_host::capture::Output {
+                primary: false,
+                white: None,
+                black: None,
                 name: Some("DP-7".to_string()),
                 x: Some(0),
                 y: Some(0),
@@ -1495,6 +1501,9 @@ mod tests {
                 transform: Some(0),
             },
             lowlat_host::capture::Output {
+                primary: false,
+                white: None,
+                black: None,
                 name: Some("HDMI-A-1".to_string()),
                 x: Some(2560),
                 y: Some(0),
@@ -1504,6 +1513,9 @@ mod tests {
             },
             // Half described, which is an ordinary intermediate state.
             lowlat_host::capture::Output {
+                primary: false,
+                white: None,
+                black: None,
                 name: Some("DP-4".to_string()),
                 ..lowlat_host::capture::Output::default()
             },

@@ -24,6 +24,8 @@ members = [
     "drivers/vdd-ctl",
     "drivers/hid-proto",
     "drivers/hid",
+    "apps/probe",
+    "apps/daemon",
 ]
 exclude = ["fuzz"]
 

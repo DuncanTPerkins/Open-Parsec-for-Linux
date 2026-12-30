@@ -19,6 +19,9 @@ pub const INCREASE_PERIOD: u32 = 30;
 pub const DECREASE_PERIOD: u32 = 60;
 /// Multiplicative decrease.
 const DECREASE_FACTOR: f64 = 0.7;
+/// The cut that ends the doubling start: back to the rate before the last
+/// doubling, which the path carried.
+const PROBE_DECREASE_FACTOR: f64 = 0.5;
 /// The gentler decrease [`Controller::ease`] applies. Not the reference's; it
 /// exists only for a signal the reference has no equivalent of.
 const EASE_FACTOR: f64 = 0.9;
@@ -106,13 +109,34 @@ pub struct Controller {
     increase_ticks: u32,
     decrease_ticks: u32,
     step: u32,
-    /// Set until the first increase, which snaps the rate to the floor rather
-    /// than creeping up from wherever it started.
-    reset_pending: bool,
+    /// Doubling rather than adding, until the path first says no or the
+    /// ceiling is reached.
+    probing: bool,
     total_decreases: u32,
 }
 
 impl Controller {
+    /// A controller for a path nothing is known about yet.
+    ///
+    /// **It starts at the floor and doubles, until the first congested tick
+    /// or the ceiling.** It used to start at the floor, snap back to it at the
+    /// first increase, and climb only by the additive step -- about one and a
+    /// half megabits a second at sixty frames, so twenty seconds from one
+    /// megabit to thirty, with everything coded in between at a rate that
+    /// turns a 1080p desktop into blocks (measured on the vendor encoder: 25
+    /// dB at one megabit, 52 at thirty). Doubling each increase period reaches
+    /// thirty in two and a half seconds.
+    ///
+    /// **Doubling from the floor rather than starting at the ceiling**,
+    /// because the floor is what keeps the first round trips honest. Started
+    /// at the ceiling, the harness's clean twenty-millisecond path was cut at
+    /// its fortieth millisecond: two hundred fragments were outstanding before
+    /// the first acknowledgement had set a round trip to judge them by. And a
+    /// path that cannot carry the ceiling is found where it gives out, a
+    /// doubling past what it carries, rather than a second of cuts per
+    /// thirty percent above it. Reaching the ceiling or the first cut ends
+    /// the doubling for good, and the additive step takes over, which is the
+    /// reference's climb.
     pub fn new(level: usize, min_mbps: f64, max_mbps: f64) -> Self {
         Self {
             level,
@@ -123,7 +147,7 @@ impl Controller {
             increase_ticks: 0,
             decrease_ticks: 0,
             step: 1,
-            reset_pending: true,
+            probing: true,
             total_decreases: 0,
         }
     }
@@ -133,9 +157,15 @@ impl Controller {
     /// **The ceiling is not a constant of the session.** It is the configured
     /// rate divided by the guests sharing the stream, so a guest arriving or
     /// leaving moves it for everyone. The current rate is pulled down to the
-    /// new ceiling rather than left above it, and the reset is armed so the
-    /// next increase snaps to the floor and climbs from there rather than
-    /// resuming from a rate that no longer applies.
+    /// new ceiling rather than left above it.
+    ///
+    /// **Nothing else moves, and in particular the rate is not sent back to
+    /// the floor.** It used to be: every new ceiling armed a snap to the floor
+    /// at the next increase, so a guest arriving, sound being switched on, an
+    /// encoder being rebuilt, or a person *raising* the bitrate each put the
+    /// stream back at one megabit for the twenty seconds the climb takes. A
+    /// lower ceiling is answered by the clamp, a higher one by the climb, and
+    /// neither says anything about the path that a congested tick would not.
     pub fn set_bounds(&mut self, min_mbps: f64, max_mbps: f64) {
         self.min_mbps = min_mbps;
         self.max_mbps = max_mbps;
@@ -145,7 +175,6 @@ impl Controller {
         if self.peak_mbps > max_mbps {
             self.peak_mbps = max_mbps;
         }
-        self.reset_pending = true;
     }
 
     /// The ceiling currently in force.
@@ -213,17 +242,29 @@ impl Controller {
         self.increase_ticks = self.increase_ticks.wrapping_add(1);
         if self.increase_ticks % INCREASE_PERIOD == 0 {
             self.decrease_ticks = 0;
-            if self.reset_pending {
-                self.current_mbps = self.min_mbps;
-                self.peak_mbps = self.min_mbps;
-                self.reset_pending = false;
+            // Held to the ceiling as `set_bounds` holds it: a burst measured
+            // above the ceiling is not a rate the cut below may start from.
+            if measured_mbps > self.peak_mbps {
+                self.peak_mbps = measured_mbps.min(self.max_mbps);
+            }
+            let step = self.step.min(STEP_CAP);
+            let added = self.current_mbps + f64::from(step) * INCREASE_STEP_MBPS;
+            let next = if self.probing {
+                // Never less than the additive step would give, so a floor of
+                // nearly nothing still leaves it.
+                added.max(self.rate_mbps() * 2.0)
             } else {
-                if measured_mbps > self.peak_mbps {
-                    self.peak_mbps = measured_mbps;
-                }
-                let step = self.step.min(STEP_CAP);
-                self.current_mbps += f64::from(step) * INCREASE_STEP_MBPS;
-                self.step = self.step.saturating_add(STEP_GROWTH);
+                added
+            };
+            // **Held at the ceiling rather than climbing past it.** The rate
+            // was clamped only on the way out, so a clean path went on adding
+            // a step every half second for as long as it stayed clean, and
+            // the cut below, which starts from the rate, would have started
+            // from a figure minutes of clean running above anything coded.
+            self.current_mbps = next.min(self.max_mbps);
+            self.step = self.step.saturating_add(STEP_GROWTH);
+            if self.current_mbps >= self.max_mbps {
+                self.probing = false;
             }
         }
         self.rate_mbps()
@@ -299,8 +340,37 @@ impl Controller {
         if observed % DECREASE_PERIOD == 0 {
             self.total_decreases = self.total_decreases.saturating_add(1);
             self.increase_ticks = 0;
-            self.peak_mbps *= DECREASE_FACTOR;
-            self.current_mbps = self.peak_mbps;
+            // **Seven tenths of the measured peak, as the reference cuts --
+            // but of no less than seven tenths of the rate coded.** The peak
+            // is the throughput measured on clean ticks, and this host sends
+            // a picture only when one changes: a still desktop measures about
+            // a megabit on a path carrying thirty, so the reference's cut was
+            // the floor, and one congested moment -- a large keyframe on a
+            // busy wireless link -- cost twenty seconds of climb. Bounded
+            // below by the coded rate, one such tick costs half the rate.
+            //
+            // **Not from the coded rate alone**, because on a path that
+            // cannot carry the coded rate the measured peak is the better
+            // figure: cutting from the coded rate cut that path half as often
+            // again and delivered a fifth less across the harness's capacity
+            // sweep (8 Mibit/s: 3.86 delivered against 5.25). There the peak
+            // is close to the coded rate, so the bound does not bite and the
+            // cut is the reference's. A path that stays congested is still
+            // cut every sixty ticks, to the floor.
+            //
+            // **A cut that ends the doubling halves the coded rate instead**,
+            // back to the last rate the path carried clean, as a sender
+            // leaving slow start does. The doubling that found the limit
+            // overshot it by up to twice, and the measured peak lags a
+            // doubling: on the harness's eight-megabit cap it still read five
+            // when sixteen was being offered.
+            self.current_mbps = if self.probing {
+                self.rate_mbps() * PROBE_DECREASE_FACTOR
+            } else {
+                self.peak_mbps.max(self.rate_mbps() * DECREASE_FACTOR) * DECREASE_FACTOR
+            };
+            self.peak_mbps = self.current_mbps;
+            self.probing = false;
         }
         self.rate_mbps()
     }
@@ -453,6 +523,8 @@ mod tests {
         let mut controller = controller();
         controller.peak_mbps = 10.0;
         controller.current_mbps = 10.0;
+        // Past the doubling start, so the cut is the reference's.
+        controller.probing = false;
         controller.tick(200, 100, 0.0);
         assert_eq!(controller.total_decreases(), 1);
         assert!((controller.rate_mbps() - 7.0).abs() < 1e-9);
@@ -479,26 +551,123 @@ mod tests {
     #[test]
     fn increases_wait_a_full_period() {
         let mut controller = controller();
+        controller.current_mbps = 10.0;
         for _ in 0..INCREASE_PERIOD - 1 {
             controller.tick(10, 0, 5.0);
         }
-        assert!(controller.reset_pending, "acted before the period elapsed");
+        assert!(
+            (controller.rate_mbps() - 10.0).abs() < 1e-9,
+            "acted before the period elapsed"
+        );
         controller.tick(10, 0, 5.0);
-        assert!(!controller.reset_pending);
+        assert!(controller.rate_mbps() > 10.0);
     }
 
+    /// **A new controller doubles to the ceiling**: two and a half seconds
+    /// at sixty frames, where the additive climb took twenty.
     #[test]
-    fn the_first_increase_snaps_to_the_floor_then_creeps() {
-        let mut controller = Controller::new(DEFAULT_LEVEL, 2.0, 100.0);
-        controller.current_mbps = 50.0;
+    fn a_new_controller_doubles_to_its_ceiling() {
+        let mut controller = Controller::new(DEFAULT_LEVEL, 1.0, 30.0);
+        assert!((controller.rate_mbps() - 1.0).abs() < 1e-9);
+        let mut rates = std::vec::Vec::new();
+        for _ in 0..6 {
+            for _ in 0..INCREASE_PERIOD {
+                controller.tick(10, 0, 0.5);
+            }
+            rates.push(controller.rate_mbps());
+        }
+        assert_eq!(rates, [2.0, 4.0, 8.0, 16.0, 30.0, 30.0]);
+    }
+
+    /// **The first cut ends the doubling for good**: after it the climb is
+    /// the reference's additive step, so a path that gave out is approached
+    /// again slowly rather than overshot every half second.
+    #[test]
+    fn the_first_cut_ends_the_doubling() {
+        let mut controller = Controller::new(DEFAULT_LEVEL, 1.0, 30.0);
+        for _ in 0..INCREASE_PERIOD * 3 {
+            controller.tick(10, 0, 0.5);
+        }
+        assert!((controller.rate_mbps() - 8.0).abs() < 1e-9);
+        controller.tick(200, 100, 0.5);
+        assert!(
+            (controller.rate_mbps() - 4.0).abs() < 1e-9,
+            "the cut that ended the doubling went to {}, not back to the last clean rate",
+            controller.rate_mbps()
+        );
+        for _ in 0..INCREASE_PERIOD {
+            controller.tick(10, 0, 0.5);
+        }
+        let after = controller.rate_mbps();
+        assert!(
+            after > 4.0 && after < 5.0,
+            "the climb after a cut was {after}, not an additive step"
+        );
+    }
+
+    /// **Below the ceiling it still creeps, and stops there.**
+    #[test]
+    fn below_the_ceiling_it_creeps_and_stops_at_it() {
+        let mut controller = Controller::new(DEFAULT_LEVEL, 2.0, 30.0);
+        controller.current_mbps = 2.0;
         for _ in 0..INCREASE_PERIOD {
             controller.tick(10, 0, 0.0);
         }
-        assert!((controller.rate_mbps() - 2.0).abs() < 1e-9, "did not snap");
-        for _ in 0..INCREASE_PERIOD {
+        assert!(controller.rate_mbps() > 2.0, "did not creep up");
+        for _ in 0..INCREASE_PERIOD * 1000 {
             controller.tick(10, 0, 0.0);
         }
-        assert!(controller.rate_mbps() > 2.0, "did not creep back up");
+        assert!(
+            controller.current_mbps <= 30.0,
+            "the rate went on climbing past the ceiling to {}",
+            controller.current_mbps
+        );
+    }
+
+    /// **A new ceiling moves the bounds and nothing else.** A lower one pulls
+    /// the rate down to it; a higher one is climbed to. Neither sends the
+    /// rate to the floor, which is what raising the bitrate used to do.
+    #[test]
+    fn a_new_ceiling_does_not_send_the_rate_to_the_floor() {
+        let mut controller = Controller::new(DEFAULT_LEVEL, 1.0, 30.0);
+        controller.current_mbps = 30.0;
+        controller.probing = false;
+        controller.set_bounds(1.0, 50.0);
+        for _ in 0..INCREASE_PERIOD {
+            controller.tick(10, 0, 0.5);
+        }
+        assert!(
+            controller.rate_mbps() > 30.0,
+            "a raised ceiling lowered the rate to {}",
+            controller.rate_mbps()
+        );
+        controller.set_bounds(1.0, 15.0);
+        assert!((controller.rate_mbps() - 15.0).abs() < 1e-9);
+        for _ in 0..INCREASE_PERIOD {
+            controller.tick(10, 0, 0.5);
+        }
+        assert!((controller.rate_mbps() - 15.0).abs() < 1e-9);
+    }
+
+    /// **A cut is the reference's where the measured peak is close to the
+    /// rate coded, and half the rate where it is far below it.** A still
+    /// desktop sends little, so a low measurement does not make one congested
+    /// tick a fall to the floor; a burst measured above the ceiling counts as
+    /// the ceiling, so it does not make a cut that cuts nothing.
+    #[test]
+    fn a_cut_is_bounded_below_by_the_rate_coded() {
+        for (measured, expected) in [(0.5, 14.7), (14.0, 14.7), (25.0, 17.5), (400.0, 21.0)] {
+            let mut controller = Controller::new(DEFAULT_LEVEL, 1.0, 30.0);
+            for _ in 0..INCREASE_PERIOD * 8 {
+                controller.tick(10, 0, measured);
+            }
+            controller.tick(200, 100, measured);
+            assert!(
+                (controller.rate_mbps() - expected).abs() < 1e-9,
+                "a cut from 30 with {measured} measured went to {}, not {expected}",
+                controller.rate_mbps()
+            );
+        }
     }
 
     #[test]
@@ -523,7 +692,8 @@ mod tests {
         controller.tick(200, 100, 0.0);
         // The increase counter was cleared, so one more clean tick must not
         // trigger an increase.
+        let cut = controller.rate_mbps();
         controller.tick(10, 0, 1.0);
-        assert!(controller.reset_pending);
+        assert!((controller.rate_mbps() - cut).abs() < 1e-9);
     }
 }

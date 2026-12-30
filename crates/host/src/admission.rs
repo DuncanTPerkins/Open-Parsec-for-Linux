@@ -45,11 +45,12 @@ use lowlat_net::{Guest, Shell, Socket, Wake};
 use crate::session::{Negotiation, State};
 use crate::stream::{SeatHold, Seats, Stream};
 use crate::video::Packetiser;
-use lowlat_inject::Devices;
+use lowlat_inject::backend::Devices;
 use lowlat_inject::event::{Extents, Injector, Place};
 
 /// Video, stream 0. See docs/01-protocol.md section 6.
 const VIDEO_CHANNEL: u8 = 1;
+const SECOND_CHANNEL: u8 = 3;
 const AUDIO_CHANNEL: u8 = 2;
 
 /// How long a session stays up after the peer has been told it is over.
@@ -194,6 +195,8 @@ pub enum Event {
 /// Why an attempt finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
+    /// Signaling supplied no usable endpoint before the connectivity deadline.
+    NoCandidates,
     /// Negotiated, but no path was found. The only outcome that justifies
     /// escalating to a relay.
     ConnectivityFailed,
@@ -332,6 +335,8 @@ pub enum Error {
     AlreadyBegun,
     /// Withdrawn before it was registered, so it is over before it began.
     Withdrawn,
+    /// The desktop owner has not granted this connection a screencast.
+    PortalUnavailable,
     /// A socket could not be opened, or a thread could not be spawned.
     Io,
     /// Entropy or key material.
@@ -348,6 +353,7 @@ impl core::fmt::Display for Error {
             Self::AtCapacity => "at the configured guest limit",
             Self::AlreadyBegun => "attempt already approved",
             Self::Withdrawn => "attempt was withdrawn before it was registered",
+            Self::PortalUnavailable => "no attended portal share is available",
             Self::Io => "socket or thread could not be created",
             Self::Crypto => "credentials could not be produced",
             Self::Fingerprint => "the offer's certificate digest is missing or malformed",
@@ -467,6 +473,8 @@ const TOMBSTONES: usize = 16;
 
 struct Attempt {
     peer: Peer,
+    portal: Option<Arc<crate::portal::Grant>>,
+    portal_second: Option<Arc<crate::portal::Grant>>,
     /// The peer has signalled it is ready. Recorded rather than acted on: the
     /// engine checks whatever candidates arrive whenever they arrive.
     peer_ready: bool,
@@ -508,6 +516,13 @@ pub(crate) struct Telemetry {
     pointer_ms: AtomicU32,
     gamepad_ms: AtomicU32,
     frames: AtomicU32,
+    dropped_frames: AtomicU32,
+    audio_drops: AtomicU32,
+    capture_bits: AtomicU32,
+    encoder_bits: AtomicU32,
+    delivered_bits: AtomicU32,
+    secondary_bits: AtomicU32,
+    secondary_frames: AtomicU32,
     window: AtomicU32,
     stale: AtomicU32,
     /// Times the rate this guest is allowed dropped, which is what congestion
@@ -688,6 +703,13 @@ impl Telemetry {
             pointer_ms: self.pointer_ms.load(Ordering::Relaxed),
             gamepad_ms: self.gamepad_ms.load(Ordering::Relaxed),
             frames: self.frames.load(Ordering::Relaxed),
+            dropped_frames: self.dropped_frames.load(Ordering::Relaxed),
+            audio_drops: self.audio_drops.load(Ordering::Relaxed),
+            capture_ms: Self::load(&self.capture_bits),
+            encoder_ms: Self::load(&self.encoder_bits),
+            delivered_mbps: Self::load(&self.delivered_bits),
+            secondary_mbps: Self::load(&self.secondary_bits),
+            secondary_frames: self.secondary_frames.load(Ordering::Relaxed),
             window: self.window.load(Ordering::Relaxed),
             stale: self.stale.load(Ordering::Relaxed),
             cg_events: self.cg_events.load(Ordering::Relaxed),
@@ -759,6 +781,17 @@ pub struct Metrics {
     pub pointer_ms: u32,
     pub gamepad_ms: u32,
     pub frames: u32,
+    /// Primary frames refused by the guest queue or transport after gating.
+    pub dropped_frames: u32,
+    /// Audio packets skipped when the transport could not send them.
+    pub audio_drops: u32,
+    /// Latest acquisition and encoder stage durations on the shared stream.
+    pub capture_ms: f32,
+    pub encoder_ms: f32,
+    /// Acknowledged primary video and sent secondary video, in decimal Mbit/s.
+    pub delivered_mbps: f32,
+    pub secondary_mbps: f32,
+    pub secondary_frames: u32,
     /// Fragments outstanding, and how many of those are past due. These are
     /// what the congestion controller reads, and together they are what
     /// "chronically behind" means.
@@ -857,6 +890,7 @@ pub struct Admission {
     /// Started once, here, because every guest is served from the same encode
     /// (docs/05-host.md section 1) and the seam is what outlives them all.
     stream: Option<Stream>,
+    second: Option<(crate::display::Selectable, Stream)>,
     attempts: HashMap<String, Attempt>,
     /// Attempts withdrawn before they were ever registered.
     withdrawn: Vec<String>,
@@ -898,6 +932,66 @@ impl core::fmt::Debug for Attempt {
 }
 
 impl Admission {
+    fn configure_second(cfg: &mut crate::stream::Config) {
+        cfg.codec = if second_hevc() {
+            crate::stream::Codec::H265
+        } else {
+            crate::stream::Codec::H264
+        };
+        cfg.ten_bit = false;
+        cfg.chroma_444 = false;
+        cfg.audio = None;
+        cfg.audio_on = false;
+        cfg.accept_microphone = false;
+        // Its own rate when LOWLAT_SECOND_FPS names one, otherwise the
+        // first screen's. Zero means the display's own refresh, and any
+        // figure is clamped to that refresh where the stream is paced.
+        cfg.fps = std::env::var("LOWLAT_SECOND_FPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(cfg.fps);
+        // Its own bitrate ceiling when LOWLAT_SECOND_BITRATE names one,
+        // in megabits, otherwise the first screen's.
+        if let Some(mbps) = std::env::var("LOWLAT_SECOND_BITRATE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 500.0)
+        {
+            cfg.configured_mbps = mbps;
+            cfg.min_mbps = cfg.min_mbps.min(mbps);
+        }
+    }
+
+    fn secondary_stream(config: &Config) -> Option<(crate::display::Selectable, Stream)> {
+        if crate::portal::enabled() {
+            return None;
+        }
+        config.stream.clone().and_then(|mut cfg| {
+            let connector = std::env::var("LOWLAT_SECOND_OUTPUT").ok()?;
+            if !cfg.display {
+                return None;
+            }
+            let output = crate::display::Display::outputs()
+                .into_iter()
+                .find(|o| o.connector == connector)?;
+            let primary = cfg
+                .output
+                .clone()
+                .or_else(crate::display::Display::preferred)?;
+            if primary == output.id || primary == connector {
+                return None;
+            }
+            cfg.output = Some(output.id.clone());
+            Self::configure_second(&mut cfg);
+            cfg.width = output.width;
+            cfg.height = output.height;
+            let stream = Stream::start(cfg);
+            stream.set_place(output.place);
+            lowlat_common::log_info!("dual: secondary output {}", output.id);
+            Some((output, stream))
+        })
+    }
+
     pub fn new(config: Config) -> Self {
         let (emit, events) = crate::events::queue();
         Self::raising(config, emit, Some(events))
@@ -914,6 +1008,7 @@ impl Admission {
         emit: crate::events::Sender,
         events: Option<crate::events::Receiver>,
     ) -> Self {
+        let second = Self::secondary_stream(&config);
         let stream = config
             .stream
             .clone()
@@ -928,6 +1023,7 @@ impl Admission {
             config,
             servers,
             stream,
+            second,
             attempts: HashMap::new(),
             withdrawn: Vec::new(),
             events,
@@ -1086,7 +1182,9 @@ impl Admission {
             self.withdrawn.remove(at);
             return Err(Error::Withdrawn);
         }
-        if self.occupancy() >= self.config.max_guests {
+        if self.occupancy() >= self.config.max_guests
+            || (crate::portal::enabled() && self.occupancy() > 0)
+        {
             return Err(Error::AtCapacity);
         }
         // A browser is trusted by its digest and nothing else, so an offer
@@ -1103,6 +1201,8 @@ impl Admission {
             id.to_string(),
             Attempt {
                 peer,
+                portal: None,
+                portal_second: None,
                 peer_ready: false,
                 pending: Vec::new(),
                 guest: None,
@@ -1161,12 +1261,60 @@ impl Admission {
     /// made on the gateway, a rule it opened on the firewall, a pool it is
     /// allocating from -- and none of those survive the SDK choosing for it.
     pub fn begin_p2p(&mut self, id: &str, port: u16) -> Result<HostCredentials, Error> {
-        if self.occupancy() >= self.config.max_guests {
+        if self.occupancy() >= self.config.max_guests
+            || (crate::portal::enabled() && self.occupancy() > 0)
+        {
             return Err(Error::AtCapacity);
+        }
+        // At boot the compositor may light HDMI after the daemon starts.
+        if self.second.is_none() && std::env::var_os("LOWLAT_SECOND_OUTPUT").is_some() {
+            self.second = Self::secondary_stream(&self.config);
         }
         let attempt = self.attempts.get_mut(id).ok_or(Error::UnknownAttempt)?;
         if attempt.guest.is_some() {
             return Err(Error::AlreadyBegun);
+        }
+
+        if crate::portal::enabled() {
+            self.second = None;
+            let cfg = self
+                .config
+                .stream
+                .as_ref()
+                .ok_or(Error::PortalUnavailable)?;
+            let grant = self
+                .stream
+                .as_ref()
+                .ok_or(Error::PortalUnavailable)?
+                .reserve_portal(cfg, false)
+                .map_err(|_| Error::PortalUnavailable)?;
+            if grant.second {
+                // Reserve both pipes atomically for this attempt. Only the
+                // owner may negotiate a seat on the second stream.
+                let mut cfg = cfg.clone();
+                Self::configure_second(&mut cfg);
+                let second = Stream::start(cfg.clone());
+                let other = second
+                    .reserve_portal(&cfg, true)
+                    .map_err(|_| Error::PortalUnavailable)?;
+                let video = other.video();
+                if attempt.peer.owner {
+                    self.second = Some((
+                        crate::display::Selectable {
+                            id: "portal:second".into(),
+                            connector: "Shared monitor 2".into(),
+                            width: video.width,
+                            height: video.height,
+                            refresh_hz: video.refresh,
+                            place: None,
+                        },
+                        second,
+                    ));
+                }
+                attempt.portal_second = Some(other);
+            }
+            grant.limit(&mut attempt.peer.permissions);
+            attempt.portal = Some(grant);
         }
 
         let local = lowlat_crypto::credentials().map_err(|_| Error::Crypto)?;
@@ -1208,10 +1356,7 @@ impl Admission {
                     .ok_or(Error::Crypto)?
                     .copy_from_slice(&prefix);
                 if cipher == Cipher::Aes128 {
-                    lowlat_common::log_info!(
-                        "guest: attempt={} takes the legacy cipher, the offer carried no media key",
-                        id
-                    );
+                    lowlat_common::log_info!("guest: legacy transport selected");
                 }
                 Keying::Bud { material, cipher }
             }
@@ -1224,7 +1369,7 @@ impl Admission {
                     .as_deref()
                     .and_then(|text| lowlat_crypto::cert::parse_fingerprint(text).ok())
                     .ok_or(Error::Fingerprint)?;
-                lowlat_common::log_info!("guest: attempt={} takes the browser pipe", id);
+                lowlat_common::log_info!("guest: browser transport selected");
                 Keying::Web { expect }
             }
         };
@@ -1277,11 +1422,25 @@ impl Admission {
             .collect();
         let offered = hosts.clone();
         let seats = self.stream.as_ref().map(Stream::seats);
-        let video = self.config.stream.as_ref().map(|s| (s.width, s.height));
+        let video = self.config.stream.as_ref().map(|s| {
+            attempt
+                .portal
+                .as_ref()
+                .map_or((s.width, s.height), |grant| {
+                    let video = grant.video();
+                    (video.width, video.height)
+                })
+        });
+        let input_allowed = attempt.portal.as_ref().is_none_or(|grant| grant.input);
         let ours = (local.ufrag.clone(), local.pwd.clone());
         let theirs = (attempt.peer.ufrag.clone(), attempt.peer.pwd.clone());
         let permissions = attempt.peer.permissions;
         let owner = attempt.peer.owner;
+        let secondary = self
+            .second
+            .as_ref()
+            .filter(|_| owner)
+            .map(|(_, stream)| stream.seats());
         let rumble_probe = self.config.rumble_probe;
         let microphone = self.config.microphone.clone();
         let pad_sink = self.config.pad_sink.clone();
@@ -1314,7 +1473,9 @@ impl Admission {
                         asked,
                         telemetry,
                         seats,
+                        secondary,
                         video,
+                        input_allowed,
                         guest: guest_number,
                         floor,
                         permissions,
@@ -1568,6 +1729,10 @@ impl Admission {
         else {
             return false;
         };
+        let mut permissions = permissions;
+        if let Some(grant) = &attempt.portal {
+            grant.limit(&mut permissions);
+        }
         attempt.peer.permissions = permissions;
         attempt
             .ask
@@ -1625,6 +1790,48 @@ impl Admission {
         self.stream.as_ref().and_then(Stream::picture)
     }
 
+    /// Current encoder input for the main and optional second monitor.
+    pub fn frame_transports(&self) -> [Option<&'static str>; 2] {
+        [
+            self.stream.as_ref().and_then(Stream::frame_transport),
+            self.second
+                .as_ref()
+                .and_then(|(_, stream)| stream.frame_transport()),
+        ]
+    }
+
+    /// Negotiated portal width, height and nominal source refresh. Zero
+    /// refresh means the compositor supplied no fixed rate.
+    pub fn portal_video(&self) -> Option<(u32, u32, u32)> {
+        self.attempts.values().find_map(|attempt| {
+            let video = attempt.portal.as_ref()?.video();
+            Some((video.width, video.height, video.refresh))
+        })
+    }
+
+    /// A portal mode request is scoped to the owner's existing monitor grant.
+    pub fn request_portal_size(&self, guest: u32, index: usize, width: u32, height: u32) -> bool {
+        self.attempts
+            .values()
+            .find(|a| a.number == Some(guest) && a.peer.owner)
+            .and_then(|a| match index {
+                0 => a.portal.as_ref(),
+                1 => a.portal_second.as_ref(),
+                _ => None,
+            })
+            .is_some_and(|grant| grant.request_size(width, height))
+    }
+
+    /// Clipboard consent belongs to this guest and its live capture only.
+    pub fn portal_clipboard(&self) -> bool {
+        self.attempts.values().any(|attempt| {
+            attempt
+                .portal
+                .as_ref()
+                .is_some_and(|grant| grant.clipboard())
+        })
+    }
+
     /// What is being captured, as a checksum of its name.
     ///
     /// **The loop's answer, not the request's.** A guest can ask for one
@@ -1646,6 +1853,13 @@ impl Admission {
     /// name that is not lit is refused where the display is opened, because
     /// that is the only place that can know.
     pub fn select_output(&self, id: Option<String>) {
+        if self
+            .second
+            .as_ref()
+            .is_some_and(|(o, _)| id.as_ref() == Some(&o.id))
+        {
+            return;
+        }
         if let Some(stream) = self.stream.as_ref() {
             stream.select_output(id);
         }
@@ -1660,7 +1874,11 @@ impl Admission {
     /// what a guest's absolute input is mapped against.
     pub fn set_place(&self, place: Option<lowlat_capture::Placement>) {
         if let Some(stream) = self.stream.as_ref() {
-            stream.set_place(place);
+            stream.set_place(if crate::portal::enabled() {
+                None
+            } else {
+                place
+            });
         }
     }
 
@@ -1669,6 +1887,28 @@ impl Admission {
     /// **The stream's answer, which is the session's.** A caller that read the
     /// layout for itself would be asking the session over a socket a service
     /// account cannot reach, and would answer flat for a display that is not.
+    pub fn secondary_video(&self) -> Option<crate::stream::LiveVideo> {
+        self.second.as_ref().map(|(_, stream)| stream.video())
+    }
+
+    pub fn secondary_live(&self) -> Option<((u32, u32), u32, crate::stream::Codec)> {
+        let (_, stream) = self.second.as_ref()?;
+        Some((stream.picture()?, stream.video().fps, stream.colour()?.0))
+    }
+    pub fn secondary(&self) -> Option<&crate::display::Selectable> {
+        if crate::portal::enabled() && !self.attempts.values().any(|a| a.portal_second.is_some()) {
+            return None;
+        }
+        self.second.as_ref().map(|(o, _)| o)
+    }
+    pub fn position_secondary(&self, layout: &[lowlat_capture::desktop::Output]) {
+        if crate::portal::enabled() {
+            return;
+        }
+        if let Some((o, stream)) = &self.second {
+            stream.set_place(lowlat_capture::desktop::place(layout, &o.connector));
+        }
+    }
     pub fn rotation(&self) -> lowlat_core::video::Rotation {
         self.stream
             .as_ref()
@@ -1838,9 +2078,12 @@ struct Driven {
     pad_sink: Option<crate::padsink::Sender>,
     /// A way onto the stream, taken once this guest is streamable.
     seats: Option<Seats>,
+    secondary: Option<Seats>,
     /// The stream's configured dimensions, which the video header carries
     /// until the picture's own are known.
     video: Option<(u32, u32)>,
+    /// A view-only portal grant never connects to an input service.
+    input_allowed: bool,
     /// This guest's small number, used where a name has to be short.
     guest: u32,
     /// Who has the pointer.
@@ -1945,12 +2188,169 @@ const fn moves_the_pointer(opcode: u8) -> bool {
     )
 }
 
+/// Whether the second screen may be encoded in HEVC (LOWLAT_SECOND_CODEC=hevc).
+fn second_hevc() -> bool {
+    static HEVC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HEVC.get_or_init(|| {
+        std::env::var("LOWLAT_SECOND_CODEC").is_ok_and(|v| v.trim().eq_ignore_ascii_case("hevc"))
+    })
+}
+
+// Each guest owns a separate reference chain, cursor cache and rate sample.
+struct Secondary {
+    seat: Option<SeatHold>,
+    neg: Negotiation,
+    packet: Option<Packetiser>,
+    size: Option<(u16, u16, Rotation)>,
+    epoch: u32,
+    flags: u32,
+    throughput: Throughput,
+    cursor: crate::cursor::Sender,
+    primary: Option<Extents>,
+    pointing: bool,
+    last_pointing: bool,
+    sent: u64,
+    next_report: f64,
+}
+impl Secondary {
+    fn new() -> Self {
+        let mut cursor = crate::cursor::Sender::new();
+        cursor.stream = 1;
+        Self {
+            seat: None,
+            neg: Negotiation::opened(0.0),
+            packet: None,
+            size: None,
+            epoch: 0,
+            flags: 0,
+            throughput: Throughput::default(),
+            cursor,
+            primary: None,
+            pointing: false,
+            last_pointing: false,
+            sent: 0,
+            next_report: 0.0,
+        }
+    }
+    fn control(&mut self, msg: &control::Control<'_>) {
+        if msg.opcode == control::op::INIT
+            || (msg.opcode == control::op::ENCODER_CONFIG && msg.a0 == 1)
+        {
+            self.neg.on_control(&control::Control {
+                a0: if msg.opcode == control::op::INIT {
+                    msg.a0
+                } else {
+                    0
+                },
+                ..*msg
+            });
+        }
+    }
+    // Keep the secondary decoder on the same baseline through INIT,
+    // capability changes and explicit reinitialization requests. HEVC is let
+    // through only when LOWLAT_SECOND_CODEC asks for it, and then only if the
+    // client declared it for this stream; otherwise the stream stays H.264.
+    fn encoder_flags(&self) -> u32 {
+        let allowed = if second_hevc() {
+            lowlat_core::init::FLAG_FULL_RANGE | lowlat_core::init::FLAG_HEVC
+        } else {
+            lowlat_core::init::FLAG_FULL_RANGE
+        };
+        self.neg.flags() & allowed
+    }
+    fn extents(&self) -> Option<Extents> {
+        let (w, h, r) = self.size?;
+        Some(desktop_extents(
+            w.into(),
+            h.into(),
+            r,
+            // Portal EIS applies the logical desktop offset and scaling
+            // once, after normalization to this stream's own image.
+            if crate::portal::enabled() {
+                None
+            } else {
+                Some(self.seat.as_ref()?.place()?)
+            },
+        ))
+    }
+    fn follow(&mut self, announces: bool) {
+        let Some(s) = self.seat.as_ref() else { return };
+        let flags = self.encoder_flags();
+        if self.flags != flags {
+            self.flags = flags;
+            s.declare(flags);
+        }
+        if self.neg.take_reconfigure() {
+            s.request_reconfigure();
+        }
+        let Some((w, h)) = s.picture() else { return };
+        let r = s.rotation();
+        if self.size != Some((w, h, r)) {
+            self.size = Some((w, h, r));
+            let (codec, ten_bit, chroma_444) = colour_of(s);
+            let mut p = Packetiser::new(w, h, r, ten_bit);
+            p.set_colour(codec, ten_bit, chroma_444);
+            p.set_announces(announces);
+            p.reconfigured();
+            self.neg.encoder_initialised(p.generation());
+            self.epoch = s.epoch();
+            self.packet = Some(p);
+            s.request_refresh();
+            lowlat_common::log_info!("dual: stream 1 channel 3 {w}x{h}");
+        }
+        follow_epoch(
+            &mut self.neg,
+            self.packet.as_mut(),
+            Some(s),
+            &mut self.epoch,
+        );
+    }
+    fn send<M: Media>(&mut self, session: &mut M) {
+        if let (Some(s), Some(p)) = (&self.seat, &mut self.packet) {
+            self.sent += send_frames(1, session, s, p, &mut self.neg);
+        }
+    }
+    fn feedback<M: Media>(&mut self, session: &mut M, now: f64, holds: bool, metrics: &Telemetry) {
+        let Some(s) = &self.seat else { return };
+        if let Some(p) = session.send_pressure(SECOND_CHANNEL) {
+            let rate = self.throughput.sample(p.bytes_sent, now);
+            s.report(p.window, p.stale, rate);
+            Telemetry::store(&metrics.secondary_bits, crate::rate::to_decimal_mbps(rate));
+            metrics
+                .secondary_frames
+                .store(saturating(self.sent), Ordering::Relaxed);
+            if now >= self.next_report {
+                self.next_report = now + 2000.0;
+                lowlat_common::log_info!(
+                    "dual: video 1 frames={} codec={:?} window={} stale={} mbps={:.2} nacks={} rtos={}",
+                    self.sent,
+                    s.colour(),
+                    p.window,
+                    p.stale,
+                    rate,
+                    p.nack_resends,
+                    p.timeout_resends
+                );
+            }
+        }
+        if let Some(msg) = self.neg.latency_report(now, 1) {
+            send_control(session, &msg);
+        }
+        if self.pointing
+            && let Some(msg) = self.cursor.next(s, holds)
+        {
+            let _ = session.send_message(CONTROL_CHANNEL, msg, &[]);
+        }
+    }
+}
+
 /// Where a taken message goes, beyond the parts that steer input.
 ///
 /// **Bundled because they arrive together and mean nothing apart**: what was
 /// counted, what the application is told, and what a guest's microphone is
 /// decoded into.
 struct Consumers<'a> {
+    second: Option<&'a mut Secondary>,
     count: &'a mut u64,
     said: &'a mut dyn FnMut((u32, Vec<u8>)),
     ear: Option<&'a mut crate::microphone::Ear>,
@@ -1975,6 +2375,7 @@ fn drain_control<M: Media, S: lowlat_inject::event::Sink>(
     consumers: Consumers<'_>,
 ) -> Result<(), Outcome> {
     let Consumers {
+        mut second,
         count,
         said,
         mut ear,
@@ -2059,6 +2460,9 @@ fn drain_control<M: Media, S: lowlat_inject::event::Sink>(
         // message rather than one being given first refusal: ordering them
         // would look like it mattered and nothing would ever exercise it.
         let _ = negotiation.on_control(&message);
+        if let Some(extra) = second.as_deref_mut() {
+            extra.control(&message);
+        }
         if let Some(input) = input.as_deref_mut() {
             // **Asking is the same as using it.** A guest holds the pointer
             // because it is moving something, and this is the only evidence
@@ -2068,6 +2472,33 @@ fn drain_control<M: Media, S: lowlat_inject::event::Sink>(
                     .floor
                     .claim(pointer.guest, pointer.owner, pointer.now_ms);
                 input.injector.set_floor(holds, &mut input.sink);
+            }
+            if let Some(extra) = second.as_deref_mut() {
+                if message.opcode == control::op::MOUSE_MOTION_STREAM {
+                    let Some(extents) = extra.extents() else {
+                        continue;
+                    };
+                    input.injector.set_extents(extents);
+                    if !extra.pointing {
+                        input.injector.reset_motion_origin();
+                    }
+                    input.sink.set_secondary(true);
+                    extra.pointing = true;
+                } else if message.opcode == control::op::MOUSE_MOTION {
+                    if let Some(extents) = extra.primary {
+                        input.injector.set_extents(extents);
+                    } else if extra.pointing {
+                        continue;
+                    }
+                    if extra.pointing {
+                        input.injector.reset_motion_origin();
+                    }
+                    input.sink.set_secondary(false);
+                    extra.pointing = false;
+                }
+            } else if message.opcode == control::op::MOUSE_MOTION_STREAM && crate::portal::enabled()
+            {
+                continue;
             }
             input.injector.on_control(&message, &mut input.sink);
         }
@@ -2082,9 +2513,18 @@ fn drain_control<M: Media, S: lowlat_inject::event::Sink>(
 ///
 /// **Taken rather than read**, so one request produces one reinitialization
 /// however many times the loop passes before the encoder acts on it.
-fn forward_declaration(negotiation: &mut Negotiation, seat: Option<&SeatHold>, declared: &mut u32) {
+fn forward_declaration(
+    negotiation: &mut Negotiation,
+    seat: Option<&SeatHold>,
+    declared: &mut u32,
+    dual: bool,
+) {
     let Some(seat) = seat else { return };
-    let flags = negotiation.flags();
+    let flags = if dual {
+        negotiation.flags() & lowlat_core::init::FLAG_FULL_RANGE
+    } else {
+        negotiation.flags()
+    };
     if flags != *declared {
         *declared = flags;
         seat.declare(flags);
@@ -2254,6 +2694,7 @@ fn colour_of(seat: &SeatHold) -> (lowlat_core::video::Codec, bool, bool) {
 /// is harmless once, and a peer that got the message without the picture is
 /// owed the next keyframe anyway.
 fn send_frames<M: Media>(
+    index: u32,
     session: &mut M,
     seat: &SeatHold,
     packetiser: &mut Packetiser,
@@ -2264,7 +2705,15 @@ fn send_frames<M: Media>(
         let keyframe = crate::stream::is_keyframe(&frame);
         if let Some(announcement) = packetiser.announcement(keyframe)
             && session
-                .send_message(VIDEO_CHANNEL, announcement, &[])
+                .send_message(
+                    if index == 0 {
+                        VIDEO_CHANNEL
+                    } else {
+                        SECOND_CHANNEL
+                    },
+                    announcement,
+                    &[],
+                )
                 .is_err()
         {
             seat.missed_frame();
@@ -2275,22 +2724,38 @@ fn send_frames<M: Media>(
             continue;
         };
         if session
-            .send_message(VIDEO_CHANNEL, header, frame.bytes())
+            .send_message(
+                if index == 0 {
+                    VIDEO_CHANNEL
+                } else {
+                    SECOND_CHANNEL
+                },
+                header,
+                frame.bytes(),
+            )
             .is_err()
         {
             seat.missed_frame();
             continue;
         }
-        packetiser.sent(keyframe);
 
         // What the frame owes the peer beyond the picture: the generation,
         // once after an initialisation. The latency figure is on the clock
         // rather than on the frame, and goes out from the loop.
         sent += 1;
         let reports = negotiation.on_frame(seat.encode_latency_ms());
-        if let Some(message) = reports.generation_message(0) {
+        if let Some(message) = reports.generation_message(index) {
+            lowlat_common::log_info!(
+                "guest: first video generation={} bytes={} keyframe={} header={:02x?} nal_prefix={:02x?}",
+                message.a1,
+                frame.bytes().len(),
+                u8::from(keyframe),
+                header,
+                &frame.bytes()[..frame.bytes().len().min(16)]
+            );
             send_control(session, &message);
         }
+        packetiser.sent(keyframe);
     }
     sent
 }
@@ -2484,6 +2949,11 @@ fn desktop_extents(width: u32, height: u32, rotation: Rotation, place: Option<Pl
         Rotation::Deg90 | Rotation::Deg270 => (height, width),
         _ => (width, height),
     };
+    if crate::portal::enabled() {
+        // EIS maps the normalized endpoints to the first and last logical
+        // pixel. The last encoded pixel has index width - 1, not width.
+        return Extents::alone(width.saturating_sub(1), height.saturating_sub(1));
+    }
     match place {
         Some(place) => Extents::placed(width, height, place),
         None => Extents::alone(width, height),
@@ -2534,6 +3004,14 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
         let _ = conn.add_server(*server);
     }
 
+    // Setup can fail before the media loop owns teardown. Report each
+    // failure so admission can release this guest and its occupied slot.
+    let setup_failed = |outcome| {
+        driven.emit.send(Event::Ended {
+            attempt: driven.attempt_id.clone(),
+            outcome,
+        })
+    };
     match keying {
         Keying::Bud { material, cipher } => {
             // Allocated once, here, and lent to the rings for the life of the
@@ -2545,6 +3023,13 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
             let mut control_recv_meta = vec![SlotMeta::default(); CONTROL_RECV_SLOTS];
             let mut control_send_bodies = vec![0u8; SLOT * CONTROL_SEND_SLOTS];
             let mut control_send_meta = vec![SendSlot::default(); CONTROL_SEND_SLOTS];
+            let slots = if driven.secondary.is_some() {
+                VIDEO_SEND_SLOTS
+            } else {
+                0
+            };
+            let mut secondary_bodies = vec![0u8; SLOT * slots];
+            let mut secondary_meta = vec![SendSlot::default(); slots];
             let mut video_send_bodies = vec![0u8; SLOT * VIDEO_SEND_SLOTS];
             let mut video_send_meta = vec![SendSlot::default(); VIDEO_SEND_SLOTS];
             // **Sound gets its own window, because it is its own channel.**
@@ -2562,6 +3047,17 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
                 return;
             };
             let mut session = Session::new(envelope, cg_level, 0.0);
+            if slots > 0
+                && !attach_send(
+                    &mut session,
+                    SECOND_CHANNEL,
+                    &mut secondary_bodies,
+                    &mut secondary_meta,
+                )
+            {
+                setup_failed(Outcome::TransportFailed);
+                return;
+            }
             if !attach_recv(
                 &mut session,
                 CONTROL_CHANNEL,
@@ -2583,6 +3079,7 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
                 &mut audio_send_bodies,
                 &mut audio_send_meta,
             ) {
+                setup_failed(Outcome::TransportFailed);
                 return;
             }
             let shell = Shell::new(socket, wake, Endpoint::new(conn, session));
@@ -2591,11 +3088,8 @@ fn run_guest(args: Attached, wake: Wake, running: &lowlat_net::Running) {
         Keying::Web { expect } => {
             let session = match WebSession::client(expect, cg_level, 0.0) {
                 Ok(session) => session,
-                Err(error) => {
-                    lowlat_common::log_error!(
-                        "guest: attempt={} has no browser session, error={error}",
-                        driven.attempt_id
-                    );
+                Err(_) => {
+                    setup_failed(Outcome::HandshakeFailed);
                     return;
                 }
             };
@@ -2629,6 +3123,7 @@ fn drive<M: Media>(
     let mut negotiation: Option<Negotiation> = None;
     // A place on the stream, taken once this guest has declared itself. Held
     // for the rest of the session and given back by dropping it.
+    let mut second = args.secondary.as_ref().map(|_| Secondary::new());
     let mut seat: Option<SeatHold> = None;
     let mut packetiser = args.video.map(|(width, height)| {
         Packetiser::new(
@@ -2655,16 +3150,17 @@ fn drive<M: Media>(
             sink.send(crate::padsink::Report::of(guest, forwarded));
         }))
     });
-    let mut input = Input::open(&args.guest.to_string(), args.video, forward);
+    let mut input = if args.input_allowed {
+        Input::open(&args.guest.to_string(), args.video, forward)
+    } else {
+        None
+    };
     if let Some(input) = input.as_mut() {
-        // **The one line that joins the two identifiers.** Everything else
-        // logs the attempt, and a device name and a pointer holder both need
-        // something short; this is where a support question crosses between
-        // them.
+        // Only the local guest number belongs in logs. The signaling
+        // identifier stays between admission and the protocol adapter.
         lowlat_common::log_info!(
-            "guest: number={} attempt={} owner={} keyboard={} pointer={} gamepad={}",
+            "guest: number={} owner={} keyboard={} pointer={} gamepad={}",
             args.guest,
-            args.attempt_id,
             u8::from(args.owner),
             u8::from(args.permissions.keyboard),
             u8::from(args.permissions.pointer),
@@ -2840,6 +3336,11 @@ fn drive<M: Media>(
             }
         }
 
+        if let Some(extra) = second.as_mut() {
+            extra.primary =
+                settled.map(|(w, h)| desktop_extents(w.into(), h.into(), turned, situated));
+            extra.follow(announces);
+        }
         let arrivals = &args.arrivals;
         let seated = seat.as_ref();
         let mut framing = packetiser.as_mut();
@@ -2863,7 +3364,10 @@ fn drive<M: Media>(
             if let (Some(seat), Some(packetiser), Some(negotiation)) =
                 (seated, framing.as_deref_mut(), declaring.as_deref_mut())
             {
-                *outbound += send_frames(endpoint.session(), seat, packetiser, negotiation);
+                *outbound += send_frames(0, endpoint.session(), seat, packetiser, negotiation);
+            }
+            if let Some(extra) = second.as_mut() {
+                extra.send(endpoint.session());
             }
             // **Sound needs no packetiser and no negotiation**, so it is sent
             // whether or not a picture can be: a guest whose encoder failed
@@ -2981,6 +3485,7 @@ fn drive<M: Media>(
                 },
                 &mut inbound,
                 Consumers {
+                    second: second.as_mut(),
                     count: &mut inbound_messages,
                     said: &mut |(id, text)| {
                         args.emit.send(Event::UserData {
@@ -3003,7 +3508,12 @@ fn drive<M: Media>(
         }
 
         if let Some(negotiation) = negotiation.as_mut() {
-            forward_declaration(negotiation, seat.as_ref(), &mut declared_flags);
+            forward_declaration(
+                negotiation,
+                seat.as_ref(),
+                &mut declared_flags,
+                second.is_some(),
+            );
             follow_epoch(
                 negotiation,
                 packetiser.as_mut(),
@@ -3028,12 +3538,15 @@ fn drive<M: Media>(
                 // outcome that justifies escalating to a relay, and no
                 // candidates is a signaling gap rather than a network one.
                 lowlat_common::log_info!(
-                    "guest: punch failed, outcome={failure:?} attempt={}",
-                    args.attempt_id
+                    "guest: punch failed, outcome={failure:?} attempt=local-{}",
+                    args.guest
                 );
                 args.emit.send(Event::Ended {
                     attempt: args.attempt_id.clone(),
-                    outcome: Outcome::ConnectivityFailed,
+                    outcome: match failure {
+                        lowlat_core::conn::Failure::NoCandidates => Outcome::NoCandidates,
+                        _ => Outcome::ConnectivityFailed,
+                    },
                 });
                 return;
             }
@@ -3085,6 +3598,12 @@ fn drive<M: Media>(
             declared = true;
             // **Read once, here, and never assumed.** A peer that did not say
             // it keeps pointer pictures is sent the picture every time.
+            if args.owner
+                && asked.has_preferred_size()
+                && let Some(seats) = &args.seats
+            {
+                seats.initial_size(asked.resolution_x, asked.resolution_y);
+            }
             pointer.caches(asked.caches_cursor);
             // **And a peer that did not say it reads the video protocol is
             // sent the older framing**, which is every peer over the browser
@@ -3093,10 +3612,16 @@ fn drive<M: Media>(
             if let Some(packetiser) = packetiser.as_mut() {
                 packetiser.set_announces(announces);
             }
+            if let Some(extra) = second.as_mut() {
+                extra.cursor.caches(asked.caches_cursor);
+                if let Some(packetiser) = extra.packet.as_mut() {
+                    packetiser.set_announces(announces);
+                }
+            }
             lowlat_common::log_info!(
-                "guest: declared attempt={} max_w={} max_h={} res={}x{} fps={} flags={:#x} \
+                "guest: declared attempt=local-{} max_w={} max_h={} res={}x{} fps={} flags={:#x} \
                  video_protocol={} announced={}",
-                args.attempt_id,
+                args.guest,
                 asked.max_width,
                 asked.max_height,
                 asked.resolution_x,
@@ -3116,9 +3641,9 @@ fn drive<M: Media>(
             // it is what every colour decision downstream is computed from.
             if asked.hevc() || asked.color444() || asked.ten_bit() {
                 lowlat_common::log_info!(
-                    "guest: attempt={} prefers hevc={} 444={} 10bit={}; the stream carries what \
+                    "guest: attempt=local-{} prefers hevc={} 444={} 10bit={}; the stream carries what \
                      every seat can take",
-                    args.attempt_id,
+                    args.guest,
                     u8::from(asked.hevc()),
                     u8::from(asked.color444()),
                     u8::from(asked.ten_bit())
@@ -3157,6 +3682,20 @@ fn drive<M: Media>(
                     }
                 });
             seat = seats.take(handle, for_sound, declared);
+            if seat.is_some()
+                && let (Some(extra), Some(seats), Ok(w), Ok(a)) = (
+                    second.as_mut(),
+                    args.secondary.as_ref(),
+                    shell.wake_handle(),
+                    shell.wake_handle(),
+                )
+            {
+                extra.seat = seats.take(w, a, crate::stream::Declared::default());
+                if let Some(s) = &extra.seat {
+                    s.declare(extra.encoder_flags());
+                    s.request_refresh();
+                }
+            }
             if let (Some(seat), Some(asked)) = (
                 seat.as_ref(),
                 negotiation.as_ref().and_then(Negotiation::asked),
@@ -3229,7 +3768,12 @@ fn drive<M: Media>(
         // pointer is exactly it. Read from the injector rather than from the
         // message, so a position the permission gate or the arbiter refused is
         // not reported as one the pointer was put at.
-        if let Some(seat) = seat.as_ref()
+        let active = second
+            .as_ref()
+            .filter(|e| e.pointing)
+            .and_then(|e| e.seat.as_ref())
+            .or(seat.as_ref());
+        if let Some(seat) = active
             && let Some((x, y)) = input.as_ref().and_then(|i| i.injector.commanded())
             && commanded != Some((x, y))
         {
@@ -3248,7 +3792,23 @@ fn drive<M: Media>(
         // shown: a guest without the arbitrated pointer sees a refused shape
         // rather than finding out by nothing happening.
         let holds = args.floor.holds(args.guest, now);
-        if let Some(seat) = seat.as_ref()
+        if let Some(extra) = second.as_mut() {
+            if extra.pointing != extra.last_pointing {
+                extra.last_pointing = extra.pointing;
+                if extra.pointing {
+                    extra.cursor.reenter();
+                } else {
+                    pointer.reenter();
+                }
+                lowlat_common::log_info!(
+                    "dual: cursor entered stream {}",
+                    u8::from(extra.pointing)
+                );
+            }
+            extra.feedback(shell.endpoint().session(), now, holds, &args.telemetry);
+        }
+        if !second.as_ref().is_some_and(|e| e.pointing)
+            && let Some(seat) = seat.as_ref()
             && let Some(message) = pointer.next(seat, holds)
         {
             let _ = shell
@@ -3276,8 +3836,8 @@ fn drive<M: Media>(
                     },
                 );
                 lowlat_common::log_info!(
-                    "guest: attempt={} microphone accepted={accepting}",
-                    args.attempt_id
+                    "guest: attempt=local-{} microphone accepted={accepting}",
+                    args.guest
                 );
             }
             // Built on the first pass that wants it, and given back when it is
@@ -3413,6 +3973,19 @@ fn drive<M: Media>(
             // cadence is seen while it is happening rather than after it.
             ack_gap_peak = ack_gap_peak.max(now - shell.endpoint().session().last_ack_in_ms());
             seat.report(window, stale, measured);
+            args.telemetry.progressed(now, saturating(sent));
+            args.telemetry
+                .dropped_frames
+                .store(seat.dropped_frames(), Ordering::Relaxed);
+            args.telemetry
+                .audio_drops
+                .store(saturating(sound.dropped), Ordering::Relaxed);
+            Telemetry::store(&args.telemetry.capture_bits, seat.capture_ms());
+            Telemetry::store(&args.telemetry.encoder_bits, seat.encoder_ms());
+            Telemetry::store(
+                &args.telemetry.delivered_bits,
+                crate::rate::to_decimal_mbps(got),
+            );
             // **Published where it is already computed.** These are the
             // controller's own inputs; an application asking what a guest is
             // doing gets the numbers the host is steering by rather than a
@@ -3542,8 +4115,6 @@ fn drive<M: Media>(
                     let (refused, panicked) = ear.refused();
                     (ear.taken(), refused, panicked)
                 });
-                args.telemetry
-                    .progressed(now, u32::try_from(sent).unwrap_or(u32::MAX));
                 // **What this guest was allowed and what it was coded in.**
                 // A picture is decided by the two together, and a room that
                 // gains a less capable guest changes both at once: the rate
@@ -3555,8 +4126,8 @@ fn drive<M: Media>(
                     .colour()
                     .map_or("none", |(codec, _, _)| crate::stream::codec_name(codec));
                 lowlat_common::log_info!(
-                    "guest: attempt={} frames={sent} window={window} stale={stale} allowed={allowed:.1} applied={applied:.2} codec={codec} mbps={measured:.2} delivered={got:.2} nacks={nacks} rtos={rtos} encode_ms={:.2} rx_frag={rx} rx_msg={inbound_messages} rx_dup={} rx_oow={} rx_big={} dg_in={} dg_out={} rej={} srtt={:.1} rtt_min={rtt_min:.1} ack_gap={ack_gap:.0} keys={} btn={} wheel={} motion={} pad={} snd={} snd_drop={} snd_mbps={sound_mbps:.3} mic={} mic_refused={} mic_panicked={}",
-                    args.attempt_id,
+                    "guest: attempt=local-{} frames={sent} window={window} stale={stale} allowed={allowed:.1} rate={applied:.1} codec={codec} mbps={measured:.2} delivered={got:.2} nacks={nacks} rtos={rtos} encode_ms={:.2} rx_frag={rx} rx_msg={inbound_messages} rx_dup={} rx_oow={} rx_big={} dg_in={} dg_out={} rej={} srtt={:.1} rtt_min={rtt_min:.1} ack_gap={ack_gap:.0} keys={} btn={} wheel={} motion={} pad={} snd={} snd_drop={} snd_mbps={sound_mbps:.3} mic={} mic_refused={} mic_panicked={}",
+                    args.guest,
                     seat.encode_latency_ms(),
                     rx_drops.duplicate,
                     rx_drops.out_of_window,
@@ -3617,8 +4188,8 @@ fn drive<M: Media>(
         // gets a chance to call it a peer gone.
         if let Some(fault) = shell.endpoint().fault() {
             lowlat_common::log_warn!(
-                "guest: attempt={} pipe failed, fault={fault:?}",
-                args.attempt_id
+                "guest: attempt=local-{} pipe failed, fault={fault:?}",
+                args.guest
             );
             args.emit.send(Event::Ended {
                 attempt: args.attempt_id.clone(),
@@ -3680,8 +4251,8 @@ fn drive<M: Media>(
                     if !stalled_said {
                         stalled_said = true;
                         lowlat_common::log_warn!(
-                            "guest: attempt={} stalled, nothing received for {:.0} ms",
-                            args.attempt_id,
+                            "guest: attempt=local-{} stalled, nothing received for {:.0} ms",
+                            args.guest,
                             lowlat_core::session::LIVENESS_SOFT_MS
                         );
                     }
@@ -4970,6 +5541,7 @@ mod geometry {
             no_pointer(),
             &mut inbound,
             Consumers {
+                second: None,
                 count: &mut 0,
                 said: &mut |_| {},
                 ear: None,
@@ -5005,6 +5577,7 @@ mod geometry {
             no_pointer(),
             &mut inbound,
             Consumers {
+                second: None,
                 count: &mut 0,
                 said: &mut |_| {},
                 ear: None,
@@ -5196,6 +5769,7 @@ mod geometry {
             no_pointer(),
             &mut inbound,
             Consumers {
+                second: None,
                 count: &mut 0,
                 said: &mut |said| heard = Some(said),
                 ear: None,
@@ -5302,6 +5876,7 @@ mod geometry {
             pointer,
             &mut inbound,
             Consumers {
+                second: None,
                 count: &mut 0,
                 said: &mut |_| {},
                 ear: None,
@@ -5591,6 +6166,7 @@ mod geometry {
             no_pointer(),
             &mut inbound,
             Consumers {
+                second: None,
                 count: &mut 0,
                 said: &mut |_| {},
                 ear: None,
@@ -5619,6 +6195,85 @@ mod geometry {
     /// checks headers against a recording. Neither sends anything through a
     /// send ring, and the send ring is where the fragment sizing and the
     /// window live.
+    #[test]
+    fn dual_channels_keep_fragmented_pictures_separate() {
+        let mut tx = Arena::new();
+        let mut rx = Arena::new();
+        let mut primary = VideoRecv::new();
+        let mut secondary = VideoRecv::new();
+        let mut storage = vec![0u8; SLOT * VIDEO_SEND_SLOTS];
+        let mut meta = vec![SendSlot::default(); VIDEO_SEND_SLOTS];
+        let mut host = tx.session();
+        let mut peer = rx.peer(&mut primary);
+        assert!(attach_send(
+            &mut host,
+            SECOND_CHANNEL,
+            &mut storage,
+            &mut meta
+        ));
+        assert!(attach_recv(
+            &mut peer,
+            SECOND_CHANNEL,
+            &mut secondary.bodies,
+            &mut secondary.meta
+        ));
+        let channels = [VIDEO_CHANNEL, SECOND_CHANNEL];
+        let mut got = [false; 2];
+        for ch in channels {
+            host.send_message(ch, &[], &vec![ch; 40000]).unwrap();
+        }
+        for round in 0..64 {
+            let time = f64::from(round) * 20.0;
+            pump(&mut host, &mut peer, time);
+            pump(&mut peer, &mut host, time);
+            for (i, ch) in channels.into_iter().enumerate() {
+                let mut out = vec![0; 65536];
+                if let Some(result) = peer.take_message(ch, &mut out) {
+                    assert_eq!(&out[..result.unwrap()], &vec![ch; 40000]);
+                    got[i] = true;
+                }
+            }
+            if got == [true, true] {
+                break;
+            }
+        }
+        assert_eq!(got, [true, true]);
+    }
+
+    #[test]
+    fn dual_declarations_are_isolated() {
+        let mut extra = Secondary::new();
+        let body = declaration();
+        extra.control(&Control {
+            opcode: op::INIT,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            body: &body,
+        });
+        assert!(extra.neg.ready());
+        for index in [1, 2, 0] {
+            extra.control(&Control {
+                opcode: op::ENCODER_CONFIG,
+                a0: index,
+                a1: if index == 1 { 9 } else { 8 },
+                a2: 0,
+                body: &[],
+            });
+        }
+        assert_eq!(extra.neg.flags(), 9);
+        assert_eq!(extra.encoder_flags(), lowlat_core::init::FLAG_FULL_RANGE);
+        extra.control(&Control {
+            opcode: op::ENCODER_CONFIG,
+            a0: 1,
+            a1: 0x1b,
+            a2: 1,
+            body: &[],
+        });
+        assert_eq!(extra.encoder_flags(), lowlat_core::init::FLAG_FULL_RANGE);
+        assert!(extra.neg.take_reconfigure());
+    }
+
     #[test]
     fn a_coded_frame_crosses_to_a_peer_whole() {
         let mut ours = Arena::new();
@@ -5810,6 +6465,7 @@ mod geometry {
                 no_pointer(),
                 &mut inbound,
                 Consumers {
+                    second: None,
                     count: &mut 0,
                     said: &mut |_| {},
                     ear: None,

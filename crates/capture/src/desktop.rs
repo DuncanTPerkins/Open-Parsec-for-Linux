@@ -116,28 +116,55 @@ pub fn placement_of(connector: &str) -> Option<Placement> {
     None
 }
 
-/// The output at the desktop's own corner, which is the one to prefer.
+/// The session's main screen, which is the one to prefer.
 ///
-/// **A desktop has a corner and the screen at it is the one a person calls
-/// their main display.** Nothing in the layout protocol says "primary", but
-/// every arrangement puts one output at the origin and hangs the rest off it,
-/// so the corner is the signal that is actually there rather than one invented
-/// for the occasion.
+/// **What the person chose, where the session says it.** The common layout
+/// protocol has no word for "primary", so a session that offers nothing more
+/// is read by its corner: every arrangement puts one output at the origin and
+/// hangs the rest off it.
 ///
 /// Nothing when no session answers, which is the honest answer: without a
 /// layout there is no origin to be at.
-pub fn at_origin() -> Option<String> {
-    for outputs in layouts() {
-        let found = outputs.iter().find_map(|output| {
-            let name = output.name.as_deref()?;
-            let placed = place(&outputs, name)?;
-            (placed.x == 0 && placed.y == 0).then(|| name.to_string())
-        });
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
+pub fn main_screen() -> Option<String> {
+    layouts().iter().find_map(|outputs| main_of(outputs))
+}
+
+fn main_of(outputs: &[Output]) -> Option<String> {
+    let chosen = outputs.iter().find(|output| output.primary);
+    let at_corner = || {
+        outputs.iter().find(|output| {
+            output
+                .name
+                .as_deref()
+                .and_then(|name| place(outputs, name))
+                .is_some_and(|placed| placed.x == 0 && placed.y == 0)
+        })
+    };
+    chosen.or_else(at_corner)?.name.clone()
+}
+
+/// How bright SDR white and black are on one output, as the reported layout
+/// has it: nits, and ten-thousandths of a nit.
+///
+/// **Never asks a socket**, so it can be read with every picture.
+pub fn told_levels(connector: &str) -> Option<(u32, u32)> {
+    let told = TOLD.lock().ok()?;
+    levels_in(told.as_ref()?, connector)
+}
+
+/// The same, asking the sessions when nothing was reported.
+pub fn levels_of(connector: &str) -> Option<(u32, u32)> {
+    layouts()
+        .iter()
+        .find_map(|outputs| levels_in(outputs, connector))
+}
+
+fn levels_in(outputs: &[Output], connector: &str) -> Option<(u32, u32)> {
+    let name = selected_name(outputs, connector)?;
+    let output = outputs
+        .iter()
+        .find(|output| output.name.as_deref() == Some(name))?;
+    Some((output.white?, output.black.unwrap_or(0)))
 }
 
 /// One output as the layout describes it.
@@ -155,6 +182,14 @@ pub struct Output {
     /// The session's transform, in its own numbering: a quarter turn per
     /// step, with the mirrored ones from four.
     pub transform: Option<u32>,
+    /// Whether the session names this one its main screen.
+    pub primary: bool,
+    /// How bright the session draws SDR white, in nits. An HDR picture means
+    /// nothing in SDR terms without it.
+    pub white: Option<u32>,
+    /// How bright it draws black, in ten-thousandths of a nit. An HDR screen
+    /// is sent its own black and not zero.
+    pub black: Option<u32>,
 }
 
 /// The session's transform as the wire says it.
@@ -180,7 +215,39 @@ fn rotation_of(transform: Option<u32>) -> Rotation {
 /// is dropped rather than defaulted: a missing rectangle contributes nothing
 /// to a bounding box, while a rectangle assumed to be at the origin silently
 /// makes the desktop bigger than it is.
+// Mutter calls HDMI-A-1 HDMI-1. Match only this known spelling difference;
+// retain the port number and prefer an exact match if both names exist.
+fn connector_alias(name: &str) -> &str {
+    name.strip_prefix("HDMI-A-")
+        .or_else(|| name.strip_prefix("HDMI-"))
+        .unwrap_or(name)
+}
+
+fn selected_name<'a>(outputs: &'a [Output], connector: &str) -> Option<&'a str> {
+    if let Some(exact) = outputs
+        .iter()
+        .filter_map(|o| o.name.as_deref())
+        .find(|n| *n == connector)
+    {
+        return Some(exact);
+    }
+    let mut candidates = outputs
+        .iter()
+        .filter_map(|o| o.name.as_deref())
+        .filter(|n| {
+            let hdmi = |s: &str| s.starts_with("HDMI-A-") || s.starts_with("HDMI-");
+            hdmi(n) && hdmi(connector) && connector_alias(n) == connector_alias(connector)
+        });
+    let selected = candidates.next()?;
+    if candidates.next().is_some() {
+        None
+    } else {
+        Some(selected)
+    }
+}
+
 pub fn place(outputs: &[Output], connector: &str) -> Option<Placement> {
+    let selected = selected_name(outputs, connector)?;
     let rects: Vec<(&str, i32, i32, u32, u32)> = outputs
         .iter()
         .filter_map(|output| {
@@ -193,10 +260,10 @@ pub fn place(outputs: &[Output], connector: &str) -> Option<Placement> {
             ))
         })
         .collect();
-    let (_, ours_x, ours_y, width, height) = *rects.iter().find(|(name, ..)| *name == connector)?;
+    let (_, ours_x, ours_y, width, height) = *rects.iter().find(|(name, ..)| *name == selected)?;
     let rotation = outputs
         .iter()
-        .find(|output| output.name.as_deref() == Some(connector))
+        .find(|output| output.name.as_deref() == Some(selected))
         .map_or(Rotation::None, |output| rotation_of(output.transform));
 
     let mut left = i64::MAX;
@@ -235,6 +302,9 @@ pub fn place(outputs: &[Output], connector: &str) -> Option<Placement> {
 #[derive(Debug)]
 pub struct Watch {
     session: Session,
+    /// The last answer, because a session announces that a screen's colours
+    /// may have changed far more often than anything read here does.
+    last: Vec<Output>,
 }
 
 impl Watch {
@@ -254,7 +324,8 @@ impl Watch {
         let stream = UnixStream::connect(socket).ok()?;
         let mut session = Session::new(stream);
         let outputs = session.snapshot()?;
-        Some((Self { session }, outputs))
+        let last = outputs.clone();
+        Some((Self { session, last }, outputs))
     }
 
     /// Wait for the layout to change, and answer with what it became.
@@ -302,7 +373,12 @@ impl Watch {
             .stream
             .set_read_timeout(Some(TIMEOUT))
             .map_err(|_| Ended)?;
-        self.session.snapshot().map(Some).ok_or(Ended)
+        let outputs = self.session.snapshot().ok_or(Ended)?;
+        if outputs == self.last {
+            return Ok(None);
+        }
+        self.last.clone_from(&outputs);
+        Ok(Some(outputs))
     }
 }
 
@@ -392,6 +468,19 @@ struct Session {
     /// removed can be found again: removal names what was advertised, not what
     /// was bound for it.
     named: HashMap<u32, u32>,
+    /// The colour manager, where the session has one, and its object for each
+    /// output with whether that output's colours are still to be asked for.
+    colours: Option<u32>,
+    coloured: HashMap<u32, (u32, bool)>,
+    /// Descriptions asked for: the output, and whether it can be read yet.
+    descriptions: HashMap<u32, (u32, bool)>,
+    /// What each description's contents are being read for.
+    contents: HashMap<u32, u32>,
+    /// The session's own ranking of its screens: the object that tells it,
+    /// the list as it arrives, and the last whole one.
+    ranking: Option<u32>,
+    ranked: Vec<String>,
+    order: Vec<String>,
     /// Whatever has arrived and is not yet a whole message.
     pending: Vec<u8>,
     /// Whether anything about the layout has actually changed since this was
@@ -410,6 +499,13 @@ impl Session {
             outputs: HashMap::new(),
             described: HashMap::new(),
             named: HashMap::new(),
+            colours: None,
+            coloured: HashMap::new(),
+            descriptions: HashMap::new(),
+            contents: HashMap::new(),
+            ranking: None,
+            ranked: Vec::new(),
+            order: Vec::new(),
             pending: Vec::new(),
             moved: false,
         }
@@ -451,14 +547,76 @@ impl Session {
             self.described.insert(described, output);
         }
         self.settle()?;
+        self.ask_colours()?;
         self.moved = false;
 
         // **In one order whoever asks.** The outputs live in a map, and two
         // readings of one unchanged desktop have to compare equal, or a
         // reader keeping the last one would see a change on every read.
         let mut outputs: Vec<Output> = self.outputs.values().cloned().collect();
+        for output in &mut outputs {
+            output.primary = output.name.is_some() && output.name.as_ref() == self.order.first();
+        }
         outputs.sort_by(|a, b| a.name.cmp(&b.name));
         Some(outputs)
+    }
+
+    /// Learn how bright each output's white is, where the session says.
+    ///
+    /// **Two rounds of their own**: a description may be refused, and asking
+    /// what is in a refused one ends the connection.
+    fn ask_colours(&mut self) -> Option<()> {
+        let Some(manager) = self.colours else {
+            return Some(());
+        };
+        let new: Vec<u32> = self
+            .outputs
+            .keys()
+            .copied()
+            .filter(|output| !self.coloured.values().any(|(had, _)| had == output))
+            .collect();
+        for output in new {
+            let object = self.allocate();
+            let mut body = Vec::new();
+            put_u32(&mut body, object);
+            put_u32(&mut body, output);
+            self.send(manager, 1, &body)?;
+            self.coloured.insert(object, (output, true));
+        }
+        let stale: Vec<(u32, u32)> = self
+            .coloured
+            .iter_mut()
+            .filter(|(_, (_, stale))| *stale)
+            .map(|(object, (output, stale))| {
+                *stale = false;
+                (*object, *output)
+            })
+            .collect();
+        if stale.is_empty() {
+            return Some(());
+        }
+        for (object, output) in stale {
+            let description = self.allocate();
+            let mut body = Vec::new();
+            put_u32(&mut body, description);
+            self.send(object, 1, &body)?;
+            self.descriptions.insert(description, (output, false));
+        }
+        self.settle()?;
+        let descriptions: Vec<(u32, (u32, bool))> = self.descriptions.drain().collect();
+        for (description, (output, ready)) in descriptions {
+            if ready {
+                let contents = self.allocate();
+                let mut body = Vec::new();
+                put_u32(&mut body, contents);
+                self.send(description, 1, &body)?;
+                self.contents.insert(contents, output);
+            }
+            self.send(description, 0, &[])?;
+        }
+        self.settle()?;
+        self.contents.clear();
+        Some(())
     }
 
     fn allocate(&mut self) -> u32 {
@@ -566,6 +724,46 @@ impl Session {
             self.moved |= *output != before;
             return Some(());
         }
+        if Some(object) == self.ranking {
+            match opcode {
+                0 => self.ranked.extend(read_str(body, 0)),
+                1 => {
+                    let order = std::mem::take(&mut self.ranked);
+                    self.moved |= order != self.order;
+                    self.order = order;
+                }
+                _ => {}
+            }
+            return Some(());
+        }
+        // The colours changed. What they became is asked for with the next
+        // snapshot, which this makes happen.
+        if let Some((_, stale)) = self.coloured.get_mut(&object) {
+            *stale = true;
+            self.moved = true;
+            return Some(());
+        }
+        if let Some((_, ready)) = self.descriptions.get_mut(&object) {
+            *ready = opcode == 1;
+            return Some(());
+        }
+        if let Some(output) = self.contents.get(&object) {
+            if let Some(output) = self.outputs.get_mut(output) {
+                match opcode {
+                    // The curve's darkest and brightest, and the white SDR is
+                    // drawn at.
+                    6 => {
+                        output.black = read_u32(body);
+                        output.white = trailing_u32(body);
+                    }
+                    // The screen's own darkest, sent after. Black is drawn at
+                    // whichever of the two is higher.
+                    8 => output.black = output.black.max(read_u32(body)),
+                    _ => {}
+                }
+            }
+            return Some(());
+        }
         let Some(&output) = self.described.get(&object) else {
             return Some(());
         };
@@ -595,7 +793,7 @@ impl Session {
         Some(())
     }
 
-    /// Something the session offers. Two of them are wanted.
+    /// Something the session offers. A few of them are wanted.
     fn global(&mut self, body: &[u8]) {
         let (Some(name), Some(interface), Some(version)) = (
             read_u32(body.get(..4).unwrap_or_default()),
@@ -618,6 +816,13 @@ impl Session {
             "zxdg_output_manager_v1" if self.manager.is_none() && version >= 2 => {
                 self.manager = Some(self.bind(name, &interface, version.min(3)));
             }
+            "wp_color_manager_v1" if self.colours.is_none() => {
+                self.colours = Some(self.bind(name, &interface, 1));
+            }
+            // Plasma's, and the only one that says which screen is first.
+            "kde_output_order_v1" if self.ranking.is_none() => {
+                self.ranking = Some(self.bind(name, &interface, 1));
+            }
             _ => {}
         }
     }
@@ -634,6 +839,7 @@ impl Session {
             self.moved = true;
         }
         self.described.retain(|_, output| *output != object);
+        self.coloured.retain(|_, (output, _)| *output != object);
     }
 
     fn bind(&mut self, name: u32, interface: &str, version: u32) -> u32 {
@@ -681,8 +887,78 @@ mod tests {
             y: Some(y),
             width: Some(width),
             height: Some(height),
-            transform: None,
+            ..Output::default()
         }
+    }
+
+    /// **The chosen screen, and the corner only where none was chosen.**
+    #[test]
+    fn the_main_screen_is_the_one_the_session_names() {
+        let mut outputs = vec![
+            output("DP-1", 1920, 0, 1920, 1080),
+            output("DP-2", 3840, 0, 1920, 1080),
+            output("DP-3", 0, 0, 1920, 1080),
+        ];
+        assert_eq!(main_of(&outputs).as_deref(), Some("DP-3"));
+        outputs[0].primary = true;
+        assert_eq!(main_of(&outputs).as_deref(), Some("DP-1"));
+        assert_eq!(main_of(&[]), None);
+    }
+
+    #[test]
+    fn the_ranking_is_taken_whole_and_white_belongs_to_its_output() {
+        let mut session = session();
+        session.ranking = Some(20);
+        session.outputs.insert(9, output("DP-1", 0, 0, 1920, 1080));
+        for name in ["DP-1", "DP-3"] {
+            let mut body = Vec::new();
+            put_str(&mut body, name);
+            session.event(20, 0, &body).expect("a name");
+        }
+        assert!(session.order.is_empty());
+        session.event(20, 1, &[]).expect("the end of the list");
+        assert_eq!(session.order, ["DP-1", "DP-3"]);
+        assert!(session.moved);
+
+        session.contents.insert(30, 9);
+        let mut body = Vec::new();
+        for value in [50u32, 10_000, 250] {
+            put_u32(&mut body, value);
+        }
+        session.event(30, 6, &body).expect("luminances");
+        let outputs: Vec<Output> = session.outputs.values().cloned().collect();
+        assert_eq!(levels_in(&outputs, "DP-1"), Some((250, 50)));
+        // The screen's own black counts when it is the brighter of the two.
+        let mut body = Vec::new();
+        for value in [2_000u32, 800] {
+            put_u32(&mut body, value);
+        }
+        session.event(30, 8, &body).expect("target luminance");
+        let outputs: Vec<Output> = session.outputs.values().cloned().collect();
+        assert_eq!(levels_in(&outputs, "DP-1"), Some((250, 2_000)));
+    }
+
+    #[test]
+    fn gnome_hdmi_alias_preserves_three_monitor_coordinates() {
+        let outputs = vec![
+            output("DP-3", 0, 0, 1050, 1680),
+            output("DP-1", 1050, 122, 2560, 1440),
+            output("HDMI-1", 3610, 122, 2560, 1440),
+        ];
+        let place = place(&outputs, "HDMI-A-1").unwrap();
+        assert_eq!((place.x, place.y), (3610, 122));
+        assert_eq!((place.desktop_width, place.desktop_height), (6170, 1680));
+        assert!(super::place(&outputs, "HDMI-A-2").is_none());
+        assert!(super::place(&outputs, "DP-2").is_none());
+    }
+
+    #[test]
+    fn exact_connector_wins_over_an_alias() {
+        let outputs = vec![
+            output("HDMI-1", 0, 0, 100, 100),
+            output("HDMI-A-1", 100, 0, 100, 100),
+        ];
+        assert_eq!(place(&outputs, "HDMI-A-1").unwrap().x, 100);
     }
 
     /// **A turned output is a change**, and the transform is the last of
@@ -842,6 +1118,32 @@ mod tests {
         assert_eq!((ours.x, ours.y), (0, 0));
         assert_eq!((ours.width, ours.height), (2560, 1440));
         assert_eq!((ours.desktop_width, ours.desktop_height), (4480, 1440));
+    }
+
+    #[test]
+    fn mutter_hdmi_maps_the_second_screen_to_the_right_half() {
+        let layout = [
+            output("DP-1", 0, 0, 2560, 1440),
+            output("HDMI-1", 2560, 0, 2560, 1440),
+        ];
+        let right = place(&layout, "HDMI-A-1").unwrap();
+        assert_eq!(
+            (
+                right.x,
+                right.y,
+                right.width,
+                right.height,
+                right.desktop_width,
+                right.desktop_height
+            ),
+            (2560, 0, 2560, 1440, 5120, 1440)
+        );
+        assert!(place(&layout, "HDMI-A-2").is_none());
+        let exact = [
+            output("HDMI-1", 0, 0, 2560, 1440),
+            output("HDMI-A-1", 2560, 0, 2560, 1440),
+        ];
+        assert_eq!(place(&exact, "HDMI-A-1").unwrap().x, 2560);
     }
 
     /// **An output left of the origin makes every coordinate negative**, and

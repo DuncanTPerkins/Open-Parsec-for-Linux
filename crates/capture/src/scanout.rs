@@ -15,13 +15,33 @@ use std::path::Path;
 
 use drm::buffer::{DrmFourcc, DrmModifier};
 use drm::control::{Device as ControlDevice, connector, crtc, plane, property};
+use lowlat_common::devices::{self, Request};
 
 /// A display device opened for mode-setting queries.
 ///
 /// Held open for the life of the capture: every handle below is scoped to this
 /// descriptor and means nothing without it.
 #[derive(Debug)]
-pub struct Card(File);
+pub struct Card(File, Option<u32>);
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        if let Some(slot) = self.1
+            && let Some(client) = devices::client()
+        {
+            let _ = client.call(Request::CloseCard(slot));
+        }
+    }
+}
+
+fn card_number(path: &Path) -> Result<u32, Error> {
+    path.to_str()
+        .and_then(|name| name.strip_prefix("/dev/dri/card"))
+        .filter(|name| name.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|index| index.parse().ok())
+        .filter(|index| *index < 64)
+        .ok_or(Error::Open(libc::EINVAL))
+}
 
 impl AsFd for Card {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -159,6 +179,8 @@ impl Fourcc {
     pub const XRGB2101010: Self = Self::of(*b"XR30");
     pub const ABGR16161616: Self = Self::of(*b"AB48");
     pub const XBGR16161616: Self = Self::of(*b"XB48");
+    pub const ABGR16161616F: Self = Self::of(*b"AB4H");
+    pub const XBGR16161616F: Self = Self::of(*b"XB4H");
     pub const R8: Self = Self::of(*b"R8  ");
 
     /// The code for four characters, first character in the lowest byte, which
@@ -308,16 +330,26 @@ impl Card {
     /// change what the kernel is willing to describe, not what it will accept.
     pub fn open(path: &Path) -> Result<Self, Error> {
         use std::os::unix::fs::OpenOptionsExt;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            // **The descriptor is polled and then read**, and a blocking read
-            // is a wait the poll was there to avoid. The ioctls below do not
-            // care either way.
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|error| Error::Open(error.raw_os_error().unwrap_or(0)))?;
-        let card = Self(file);
+        if devices::portal() {
+            return Err(Error::Open(libc::EPERM));
+        }
+        let card = if let Some(client) = devices::client() {
+            let (data, fd) = client
+                .call(Request::OpenCard(card_number(path)?))
+                .map_err(|e| Error::Open(e.raw_os_error().unwrap_or(libc::EIO)))?;
+            Self(
+                File::from(fd.ok_or(Error::Open(libc::EPROTO))?),
+                Some(data[0]),
+            )
+        } else {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path)
+                .map_err(|error| Error::Open(error.raw_os_error().unwrap_or(0)))?;
+            Self(file, None)
+        };
         for capability in [
             drm::ClientCapability::UniversalPlanes,
             drm::ClientCapability::Atomic,
@@ -325,6 +357,13 @@ impl Card {
             drm::Device::set_client_capability(&card, capability, true)
                 .map_err(|error| device_error(&error))?;
         }
+        // The colour steps a plane goes through, which a kernel without them
+        // refuses to name. That is an answer: there are none to replay.
+        let _ = drm_ffi::set_capability(
+            card.as_fd(),
+            u64::from(drm_ffi::DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE),
+            true,
+        );
         Ok(card)
     }
 
@@ -395,7 +434,7 @@ impl Card {
 
             // A primary plane with no framebuffer or no controller is
             // configured but dark, and nothing is being scanned out.
-            let (Some(fb), Some(crtc)) = (info.framebuffer(), info.crtc()) else {
+            let (Some(_), Some(crtc)) = (info.framebuffer(), info.crtc()) else {
                 continue;
             };
             // **Named before it is chosen**, because the name is the only
@@ -417,15 +456,24 @@ impl Card {
             if primary.is_some() {
                 continue;
             }
-            primary = Some(self.framebuffer(fb)?);
+            primary = Some(self.framebuffer_on(handle)?);
             primary_plane = Some(handle);
             primary_crtc = Some(crtc);
             connector = named;
         }
 
-        // **The one on the controller that is lit**, then any that is bound at
-        // all, then any at all. The last is what covers a pointer plane that
-        // is merely dark at this instant.
+        // A dark plane can belong to a different head. Its possible CRTCs
+        // identify the right plane even before the pointer enters this output.
+        if let (Some(crtc), Ok(resources)) = (primary_crtc, self.resource_handles()) {
+            cursors.retain(|(at, bound)| match bound {
+                Some(active) => *active == crtc,
+                None => self.get_plane(at.plane).is_ok_and(|info| {
+                    resources
+                        .filter_crtcs(info.possible_crtcs())
+                        .contains(&crtc)
+                }),
+            });
+        }
         let candidates: Vec<(CursorPlane, Option<u32>)> = cursors
             .iter()
             .map(|(at, bound)| (*at, bound.map(u32::from)))
@@ -488,13 +536,13 @@ impl Card {
             if self.plane_property(handle, c"type") != Some(PLANE_TYPE_PRIMARY) {
                 continue;
             }
-            let (Some(fb), Some(crtc)) = (info.framebuffer(), info.crtc()) else {
+            let (Some(_), Some(crtc)) = (info.framebuffer(), info.crtc()) else {
                 continue;
             };
             let Some(connector) = self.connector_on(crtc) else {
                 continue;
             };
-            let described = self.framebuffer(fb)?;
+            let described = self.framebuffer_on(handle)?;
             found.push(Output {
                 connector,
                 width: described.width,
@@ -540,11 +588,29 @@ impl Card {
     /// again; walking every plane and its properties to learn that would be
     /// most of a scan for a fact one call already gives.
     pub fn framebuffer_on(&self, plane: plane::Handle) -> Result<Framebuffer, Error> {
-        let info = self
-            .get_plane(plane)
-            .map_err(|error| device_error(&error))?;
-        let fb = info.framebuffer().ok_or(Error::NoScanout)?;
-        self.framebuffer(fb)
+        let info = if let Some(slot) = self.1 {
+            let client = devices::client().ok_or(Error::Device(libc::EPIPE))?;
+            let (data, _) = client
+                .call(Request::Scan {
+                    card: slot,
+                    plane: plane.into(),
+                })
+                .map_err(|error| device_error(&error))?;
+            if data[0] == 0 {
+                return Err(Error::NoScanout);
+            }
+            crate::broker::unpack(data)
+        } else {
+            let plane = self
+                .get_plane(plane)
+                .map_err(|error| device_error(&error))?;
+            let (Some(fb), Some(_)) = (plane.framebuffer(), plane.crtc()) else {
+                return Err(Error::NoScanout);
+            };
+            drm_ffi::mode::get_framebuffer2(self.as_fd(), u32::from(fb))
+                .map_err(|error| device_error(&error))?
+        };
+        Ok(Self::framebuffer(&info))
     }
 
     /// Print what this device says about its controllers, for a probe.
@@ -638,13 +704,11 @@ impl Card {
     /// compositor takes the plane down when an application hides the pointer,
     /// and when the pointer grows past what the plane can carry.
     pub fn cursor_on(&self, at: &CursorPlane) -> Result<Option<Cursor>, Error> {
-        let info = self
-            .get_plane(at.plane)
-            .map_err(|error| device_error(&error))?;
-        let (Some(fb), Some(_crtc)) = (info.framebuffer(), info.crtc()) else {
-            return Ok(None);
+        let image = match self.framebuffer_on(at.plane) {
+            Ok(image) => image,
+            Err(Error::NoScanout) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let image = self.framebuffer(fb)?;
         let (x, y) = self.position_of(at)?;
         Ok(Some(Cursor { image, x, y }))
     }
@@ -671,13 +735,7 @@ impl Card {
     }
 
     /// Describe one framebuffer.
-    fn framebuffer(&self, handle: drm::control::framebuffer::Handle) -> Result<Framebuffer, Error> {
-        // **Asked of the kernel directly rather than through the binding's
-        // wrapper**, which refuses any format its enum has no name for (see
-        // `Fourcc`). The fields are the same ones the wrapper would have read.
-        let info = drm_ffi::mode::get_framebuffer2(self.as_fd(), u32::from(handle))
-            .map_err(|error| device_error(&error))?;
-
+    fn framebuffer(info: &drm_ffi::drm_mode_fb_cmd2) -> Framebuffer {
         let buffers = core::array::from_fn(|at| {
             core::num::NonZeroU32::new(info.handles[at]).map(|raw| Buffer {
                 handle: drm::buffer::Handle::from(raw),
@@ -688,14 +746,14 @@ impl Card {
         let modifier = (info.flags & drm_ffi::DRM_MODE_FB_MODIFIERS != 0)
             .then(|| DrmModifier::from(info.modifier[0]));
 
-        Ok(Framebuffer {
-            id: u32::from(handle),
+        Framebuffer {
+            id: info.fb_id,
             width: info.width,
             height: info.height,
             format: Fourcc(info.pixel_format),
             modifier,
             buffers,
-        })
+        }
     }
 
     /// Read one of a plane's properties by name.
@@ -858,21 +916,18 @@ impl core::fmt::Debug for Linear {
 
 /// Which pointer plane to re-read, out of the one per controller a card has.
 ///
-/// **The one on the controller that is lit**, then any that is bound at all,
-/// then any at all. The last is what covers a plane that happens to be dark at
-/// this instant, which is an ordinary state: it carries no framebuffer while
-/// nothing is drawing a pointer, and none for a moment after a mode change.
-///
-/// Both halves have shipped broken. Requiring a framebuffer loses the pointer
-/// for the rest of the session, because this walk happens once. Taking any
-/// plane lands on one belonging to a controller that drives nothing, which
-/// never has a pointer on it at all.
+/// Prefer the matching controller, then a compatible unbound plane.
+/// Never borrow a plane already displaying another output's cursor.
 fn choose_cursor<T: Copy>(cursors: &[(T, Option<u32>)], lit: Option<u32>) -> Option<T> {
     cursors
         .iter()
         .find(|(_, bound)| bound.is_some() && *bound == lit)
-        .or_else(|| cursors.iter().find(|(_, bound)| bound.is_some()))
-        .or_else(|| cursors.first())
+        .or_else(|| {
+            cursors
+                .iter()
+                .find(|(_, bound)| lit.is_none() && bound.is_some())
+        })
+        .or_else(|| cursors.iter().find(|(_, bound)| bound.is_none()))
         .map(|(at, _)| *at)
 }
 
@@ -904,6 +959,22 @@ pub fn identity(fd: &OwnedFd) -> Option<u64> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn broker_accepts_only_primary_card_numbers() {
+        for name in [
+            "/dev/null",
+            "card1",
+            "/dev/dri/card1/../card2",
+            "/dev/dri/card+2",
+            "/dev/dri/card64",
+            "/dev/dri/renderD128",
+        ] {
+            assert_eq!(card_number(Path::new(name)), Err(Error::Open(libc::EINVAL)));
+        }
+        assert_eq!(card_number(Path::new("/dev/dri/card0")), Ok(0));
+        assert_eq!(card_number(Path::new("/dev/dri/card63")), Ok(63));
+    }
+
     /// **A card has a pointer plane per controller, and only one is lit.**
     /// Both halves of this have shipped broken: requiring a framebuffer loses
     /// the pointer for the rest of the session, because the walk that finds it
@@ -921,6 +992,8 @@ mod tests {
         assert_eq!(choose_cursor(&[dark, other, lit], Some(3)), Some("lit"));
         assert_eq!(choose_cursor(&[lit, other, dark], Some(3)), Some("lit"));
 
+        assert_eq!(choose_cursor(&[other, dark], Some(3)), Some("dark"));
+        assert_eq!(choose_cursor(&[other], Some(3)), None);
         // Nothing lit: a bound plane beats an unbound one.
         assert_eq!(choose_cursor(&[dark, other], None), Some("other"));
 
@@ -995,6 +1068,10 @@ mod tests {
         // enum has no name for.
         assert_eq!(Fourcc::ABGR16161616.0, 0x3834_4241);
         assert_eq!(Fourcc::ABGR16161616.to_string(), "AB48");
+        assert_eq!(
+            Fourcc::ABGR16161616F,
+            Fourcc::from(DrmFourcc::Abgr16161616f)
+        );
         assert_eq!(Fourcc::R8.to_string(), "R8");
         assert_eq!(Fourcc(0x0102_0304).to_string(), "0x01020304");
     }

@@ -18,6 +18,8 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "linux")]
+mod pipewire;
 use crate::{Error, FRAME_BYTES};
 
 #[cfg(target_os = "linux")]
@@ -213,6 +215,10 @@ impl Capture {
     where
         S: FnMut(&[u8]) + Send + 'static,
     {
+        #[cfg(target_os = "linux")]
+        if pipewire::selected(&config) {
+            return pipewire::open(config, sink);
+        }
         sys::prepare()?;
         let stop = Arc::new(sys::Stop::new()?);
         let device = Arc::new(Mutex::new(String::new()));

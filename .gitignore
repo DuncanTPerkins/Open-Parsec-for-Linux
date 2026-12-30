@@ -132,3 +132,19 @@ examples/client/ws-check
 examples/client/build/
 # The web client's ICE servers, credentials included.
 examples/web-client/ice-servers.json
+
+# Open Parsec build products, user data and machine-specific display setup
+/bin/
+__pycache__/
+*.pyc
+*.env
+session.env
+settings.json
+desktop-layouts.json
+/packaging/openparsec/edid/
+/scripts/install-gnome-ipad.sh
+/scripts/rollback-gnome-ipad.sh
+
+# Local repository publication artifacts
+*.tar.gz
+*.sha256

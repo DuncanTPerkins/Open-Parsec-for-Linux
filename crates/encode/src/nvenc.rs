@@ -59,7 +59,10 @@ pub enum Error {
     MissingSymbol,
     /// The driver predates the interface this was built against. Both numbers
     /// are carried because the fix is to compare them.
-    DriverTooOld { compiled: Version, driver: Version },
+    DriverTooOld {
+        compiled: Version,
+        driver: Version,
+    },
     /// The runtime refused to hand over its function table.
     Status(NVENCSTATUS),
     /// The compute context could not be made current on this thread.
@@ -73,6 +76,7 @@ pub enum Error {
     /// so this is a picture that cannot be expressed rather than one that
     /// could be converted.
     ChromaMismatch,
+    InvalidFrame,
     /// The graphics device refused a call the encoder's inputs need: a
     /// texture, a mapping, an event.
     #[cfg(windows)]
@@ -91,6 +95,7 @@ impl core::fmt::Display for Error {
             Self::Status(status) => write!(f, "encoder runtime returned status {status}"),
             Self::NoContext => f.write_str("compute context could not be made current"),
             Self::QueueFull => f.write_str("encoder queue is full"),
+            Self::InvalidFrame => f.write_str("invalid NV12 plane layout"),
             Self::ChromaMismatch => {
                 f.write_str("a two-plane frame cannot be uploaded to a full-chroma session")
             }
@@ -214,24 +219,19 @@ impl Api {
 #[cfg(test)]
 mod tests {
 
-    /// **The buffer is 3.1 frames, bounded, not one frame.**
+    /// **The buffer is 3.1 frames, not one frame.**
     ///
     /// One frame forbids any frame from exceeding its own budget, which is
     /// what quantises a scene change until it fits.
     #[test]
-    fn the_video_buffer_is_three_point_one_frames_until_it_is_capped() {
+    fn the_video_buffer_is_three_point_one_frames() {
         // 10 Mbps at 60 fps: 166_666 bits a frame, times 3.1.
         assert_eq!(super::vbv_bits(10_000_000, 60), 516_664);
         // Doubling the frame rate halves the frame and halves the buffer.
         assert_eq!(super::vbv_bits(10_000_000, 120), 258_332);
-        // **The cap binds above roughly fifteen megabits at sixty frames**, and
-        // the buffer stops growing with the rate.
-        assert_eq!(super::vbv_bits(30_000_000, 60), super::VBV_MAX_BITS);
         // A zero frame rate divides by one rather than panicking.
-        assert_eq!(
-            super::vbv_bits(1_000_000, 0),
-            super::VBV_MAX_BITS.min(3_100_000)
-        );
+        assert_eq!(super::vbv_bits(1_000_000, 0), 3_100_000);
+        assert_eq!(super::vbv_bits(300_000_000, 60), 15_500_000);
         // And it is strictly more than the one frame this used to be.
         for (bps, fps) in [(4_900_000u32, 120u32), (10_000_000, 60), (2_000_000, 30)] {
             assert!(
@@ -239,6 +239,51 @@ mod tests {
                 "the buffer is not larger than one frame at {bps} over {fps}"
             );
         }
+    }
+
+    /// **A higher bitrate buys a larger buffer, all the way up the range a
+    /// person can set.**
+    ///
+    /// The buffer used to stop at 768 kbit, which it reached at about fifteen
+    /// megabits at sixty frames. Every setting above that coded an identical
+    /// 96 KB refresh and an identically capped scene change, so raising the
+    /// bitrate changed nothing on exactly the pictures where artifacts show.
+    #[test]
+    fn the_video_buffer_grows_with_the_rate_past_the_old_ceiling() {
+        // 30 Mbps at 60 fps: 500_000 bits a frame, times 3.1 -- double what
+        // the old ceiling allowed.
+        assert_eq!(super::vbv_bits(30_000_000, 60), 1_550_000);
+        assert!(super::vbv_bits(30_000_000, 60) > 768_000);
+        // Strictly increasing with the rate across every setting a person
+        // would plausibly use, at the common frame rates.
+        for fps in [30u32, 60, 120, 144] {
+            let mut previous = 0;
+            for mbps in (5u32..=150).step_by(5) {
+                let bits = super::vbv_bits(mbps * 1_000_000, fps);
+                assert!(
+                    bits > previous,
+                    "{mbps} Mbit/s at {fps} fps gets no more buffer than the rate below it"
+                );
+                // And it is always the multiple, which is what makes it a
+                // bound on delay in frame intervals rather than in bits.
+                let per_frame = u64::from(mbps * 1_000_000 / fps);
+                assert_eq!(u64::from(bits), per_frame * 31 / 10);
+                previous = bits;
+            }
+        }
+    }
+
+    /// **The sanity ceiling exists and stays out of the way.** It keeps a
+    /// frame under what the delivery path can carry, and it must not bind
+    /// anywhere a person streams.
+    #[test]
+    fn the_sanity_ceiling_binds_only_far_above_any_streaming_rate() {
+        assert_eq!(super::vbv_bits(u32::MAX, 1), super::VBV_MAX_BITS);
+        assert_eq!(super::vbv_bits(1_000_000_000, 60), super::VBV_MAX_BITS);
+        // Two megabytes: well under the roughly 4.7 MB a pool slot holds.
+        const { assert!(super::VBV_MAX_BITS / 8 <= 2_000_000) };
+        // 300 Mbit/s at 60 fps is still the plain multiple.
+        assert!(super::vbv_bits(300_000_000, 60) < super::VBV_MAX_BITS);
     }
     use super::*;
 
@@ -918,8 +963,6 @@ mod colour {
     pub(super) const VIDEO_FORMAT_UNSPECIFIED: u32 = 5;
     /// BT.709 for all three of primaries, transfer and matrix.
     pub(super) const BT709: u32 = 1;
-    /// Limited range, measured from a recorded session rather than chosen.
-    pub(super) const FULL_RANGE: u32 = 0;
 }
 
 /// One eight-bit plane as ten-bit samples, packed tightly.
@@ -1073,18 +1116,10 @@ pub struct Encoder<'a> {
 /// instead, which buys the scene change its bits without unbounding the delay.
 const VBV_FRAME_TENTHS: u32 = 31;
 
-/// The ceiling on that buffer, in bits.
-///
-/// **What keeps the multiple from becoming an unbounded delay.** Above roughly
-/// fifteen megabits at sixty frames the multiple would exceed this, and the
-/// buffer stops growing with the rate.
-const VBV_MAX_BITS: u32 = 768_000;
+/// Keep up to 3.1 frame budgets available at high bitrates. The 2 MB
+/// bound keeps a single frame inside the host's delivery buffer.
+const VBV_MAX_BITS: u32 = 16_000_000;
 
-/// `min(768 kbit, one frame's budget x 3.1)`, in bits.
-///
-/// Reference-faithful; see [`VBV_FRAME_TENTHS`]. The initial delay is set to
-/// the whole buffer, which is what the reference's hundred-percent default
-/// comes to.
 pub(crate) fn vbv_bits(bitrate_bps: u32, fps: u32) -> u32 {
     let per_frame = bitrate_bps / fps.max(1);
     let scaled = u64::from(per_frame) * u64::from(VBV_FRAME_TENTHS) / 10;
@@ -1276,6 +1311,9 @@ impl Session<'_> {
         rc.set_enableNonRefP(1);
         // Output order is capture order. Any reordering is latency on every frame.
         rc.set_zeroReorderDelay(1);
+        // A single in-flight frame cannot satisfy a lookahead queue.
+        rc.set_enableLookahead(0);
+        rc.lookaheadDepth = 0;
         // **One pass, unless the setting asked for thorough.** Every preset
         // turns on a second one at a quarter of the resolution: rate control
         // spending a pass on every picture to place its bits better. Measured
@@ -1320,7 +1358,7 @@ impl Session<'_> {
                     vui.bitstreamRestrictionFlag = 1;
                     vui.videoSignalTypePresentFlag = 1;
                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
+                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
                     vui.colourDescriptionPresentFlag = 1;
                     vui.colourPrimaries = colour::BT709;
                     vui.transferCharacteristics = colour::BT709;
@@ -1338,7 +1376,7 @@ impl Session<'_> {
                     let vui = &mut hevc.hevcVUIParameters;
                     vui.videoSignalTypePresentFlag = 1;
                     vui.videoFormat = colour::VIDEO_FORMAT_UNSPECIFIED;
-                    vui.videoFullRangeFlag = colour::FULL_RANGE;
+                    vui.videoFullRangeFlag = u32::from(lowlat_common::full_range());
                     vui.colourDescriptionPresentFlag = 1;
                     vui.colourPrimaries = colour::BT709;
                     vui.transferCharacteristics = colour::BT709;

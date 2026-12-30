@@ -26,7 +26,6 @@
 //! no display; this program is what can be run against a real one.
 
 use std::io::{Seek, Write};
-use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 
 use lowlat_capture::convert::Converter;
@@ -73,12 +72,12 @@ fn main() {
         .export(first)
         .unwrap_or_else(|error| fail(&format!("export: {error}")));
     let imported = device
-        .import(&Imports {
+        .import(Imports {
             width: fb.width,
             height: fb.height,
             format: fb.format,
             modifier: fb.modifier.map_or(0, u64::from),
-            fd: fd.into_raw_fd(),
+            fd,
             planes: &planes,
         })
         .unwrap_or_else(|error| fail(&format!("import: {error}")));

@@ -39,7 +39,6 @@
 //! frame rate. A duplicate check has to compare what was drawn.
 
 use std::collections::HashMap;
-use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
 
 use lowlat_capture::convert::{Converter, Nv12};
@@ -212,12 +211,12 @@ fn import(
         })
         .collect();
     let imported = device
-        .import(&Imports {
+        .import(Imports {
             width: fb.width,
             height: fb.height,
             format: fb.format,
             modifier: fb.modifier.map_or(0, u64::from),
-            fd: fd.into_raw_fd(),
+            fd,
             planes: &planes,
         })
         .unwrap_or_else(|error| fail(&format!("import: {error}")));

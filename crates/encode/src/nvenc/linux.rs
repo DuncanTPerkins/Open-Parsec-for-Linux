@@ -127,6 +127,11 @@ pub(super) struct InputSlot {
 }
 
 impl Encoder<'_> {
+    /// CUDA context holding the registered frame buffers.
+    pub fn context(&self) -> &crate::cuda::Context {
+        &self.session._context
+    }
+
     /// Write a frame into one slot of the input pool.
     ///
     /// The two planes are one allocation: luma at row zero, chroma directly
@@ -149,6 +154,9 @@ impl Encoder<'_> {
         // registration promised.
         if self.config.chroma == Chroma::Yuv444 {
             return Err(Error::ChromaMismatch);
+        }
+        if !frame.fits_nv12(self.config.width, self.config.height) {
+            return Err(Error::InvalidFrame);
         }
         let held = self.inputs.get(slot).ok_or(Error::NoContext)?;
         let width = usize::try_from(frame.width).unwrap_or(0);

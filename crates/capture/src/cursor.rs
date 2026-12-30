@@ -26,6 +26,7 @@ use std::os::fd::AsRawFd;
 
 use lowlat_core::video::Rotation;
 
+use crate::colour::Colour;
 use crate::scanout::{Card, CursorPlane, Error, Framebuffer};
 
 /// The most a pointer plane can be, which is what the drivers here advertise.
@@ -256,6 +257,8 @@ pub struct Watcher {
     turn: Rotation,
     /// The turned pixels, reused so turning one never allocates.
     upright: Vec<u8>,
+    /// What the plane's pixels go through on an HDR desktop.
+    colour: Colour,
 }
 
 /// The picture currently held, and what names it.
@@ -296,7 +299,15 @@ impl Watcher {
             held: Held::default(),
             turn: Rotation::None,
             upright: Vec::new(),
+            colour: Colour::default(),
         }
+    }
+
+    /// Say what the plane's pixels mean. The pointer's plane is encoded like
+    /// the desktop under it, and a peer draws the picture as plain SDR.
+    pub fn set_colour(&mut self, colour: &Colour) {
+        self.colour = colour.clone();
+        self.held = Held::default();
     }
 
     /// Say which way the display is turned.
@@ -350,6 +361,7 @@ impl Watcher {
             // because the bytes just read are borrowed out of the reader for
             // as long as they are in use.
             let (width, height) = upright(self.turn, rgba, extent, &mut self.upright);
+            self.colour.apply_rgba(&mut self.upright);
             fresh = Self::adopt(
                 &mut self.png,
                 &mut self.held,

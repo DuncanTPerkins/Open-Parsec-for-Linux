@@ -45,6 +45,73 @@ pub fn offered() -> bool {
 /// **Errors are reasons, in words**, because the thing that reads them is a
 /// log line beside a guest's request.
 pub fn set(connector: &str, change: Change, within: Duration) -> Result<(), String> {
+    configure(connector, change, within, None)
+}
+
+/// Active outputs with their connector, identity and mode in milli-Hertz.
+#[derive(Debug)]
+pub struct Output {
+    pub name: String,
+    pub uuid: String,
+    pub position: (i32, i32),
+    pub transform: u32,
+    pub scale: f64,
+    pub current: (u32, u32, u32),
+    pub modes: Vec<(u32, u32, u32)>,
+}
+
+pub fn outputs() -> Result<Vec<Output>, String> {
+    let mut link = Link::open().ok_or("no Wayland session")?;
+    for _ in 0..2 {
+        link.settle(Duration::from_millis(750))
+            .ok_or("outputs unavailable")?;
+    }
+    link.manager.ok_or("no output manager")?;
+    Ok(link
+        .outputs
+        .values()
+        .filter(|out| out.enabled)
+        .filter_map(|o| {
+            Some(Output {
+                name: o.name.clone()?,
+                uuid: o.uuid.clone()?,
+                position: o.position,
+                transform: o.transform,
+                scale: f64::from(o.scale) / 256.,
+                current: *o.modes.get(&o.current?)?,
+                modes: o.modes.values().copied().collect(),
+            })
+        })
+        .collect())
+}
+
+type Timing = (u32, u32, u32);
+
+/// Compare and apply on the same Wayland connection. A replacement monitor
+/// or a local mode change cancels a pending restore.
+pub fn set_exact(
+    connector: &str,
+    uuid: &str,
+    expected: Timing,
+    wanted: Timing,
+) -> Result<(), String> {
+    configure(
+        connector,
+        Change {
+            size: None,
+            transform: None,
+        },
+        Duration::from_secs(3),
+        Some((uuid, expected, wanted)),
+    )
+}
+
+fn configure(
+    connector: &str,
+    change: Change,
+    within: Duration,
+    exact: Option<(&str, Timing, Timing)>,
+) -> Result<(), String> {
     let deadline = Instant::now() + within;
     let mut link = Link::open().ok_or("no session to ask")?;
     link.settle(within).ok_or("the session did not answer")?;
@@ -59,13 +126,31 @@ pub fn set(connector: &str, change: Change, within: Duration) -> Result<(), Stri
         .iter()
         .find(|(_, output)| output.name.as_deref() == Some(connector))
         .ok_or_else(|| format!("the session has no {connector}"))?;
-    let mode = match change.size {
-        Some((width, height)) => Some(
-            output
-                .mode_for(width, height)
-                .ok_or_else(|| format!("{connector} has no {width}x{height} mode"))?,
-        ),
-        None => None,
+    let mode = if let Some((uuid, expected, wanted)) = exact {
+        if !output.enabled
+            || uuid.is_empty()
+            || output.uuid.as_deref() != Some(uuid)
+            || output.current.and_then(|id| output.modes.get(&id)) != Some(&expected)
+        {
+            return Err("the active monitor changed".into());
+        }
+        Some(
+            *output
+                .modes
+                .iter()
+                .find(|(_, mode)| **mode == wanted)
+                .ok_or("unsupported display mode")?
+                .0,
+        )
+    } else {
+        match change.size {
+            Some((width, height)) => Some(
+                output
+                    .mode_for(width, height)
+                    .ok_or_else(|| format!("{connector} has no {width}x{height} mode"))?,
+            ),
+            None => None,
+        }
     };
 
     let configuration = link.allocate();
@@ -99,6 +184,11 @@ pub fn set(connector: &str, change: Change, within: Duration) -> Result<(), Stri
 struct Device {
     name: Option<String>,
     current: Option<u32>,
+    enabled: bool,
+    uuid: Option<String>,
+    position: (i32, i32),
+    scale: i32,
+    transform: u32,
     /// Every mode by its object, with its size and its refresh in mHz.
     modes: HashMap<u32, (u32, u32, u32)>,
 }
@@ -297,7 +387,14 @@ impl Link {
         }
         if let Some(output) = self.outputs.get_mut(&object) {
             match opcode {
+                0 => {
+                    output.position = (read_i32(body)?, read_i32(body.get(4..)?)?);
+                    output.transform = trailing_u32(body)?;
+                }
                 1 => output.current = read_u32(body),
+                4 => output.scale = read_i32(body)?,
+                6 => output.enabled = read_u32(body)? != 0,
+                7 => output.uuid = read_str(body, 0),
                 2 => {
                     if let Some(mode) = read_u32(body) {
                         output.modes.insert(mode, (0, 0, 0));

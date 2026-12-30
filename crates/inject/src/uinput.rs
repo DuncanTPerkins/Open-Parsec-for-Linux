@@ -14,6 +14,7 @@ use crate::gamepad::{self, MAX_PADS};
 use crate::uhid::{self, HidPad};
 use crate::usage;
 use core::fmt::Write as _;
+use lowlat_common::devices::{self, Request};
 use lowlat_core::pad::{Inbound, Product};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
@@ -47,26 +48,36 @@ mod ioctl {
 /// the machine restarts. The foreground terminal's keyboard mode is what
 /// separates the two, and reading it is one request.
 ///
-/// **A terminal that cannot be opened answers false**, covering two cases that
-/// do not need telling apart: a system without the virtual terminal subsystem
-/// has nothing that could run the combination, and a process that may not look
-/// is not a system service, so it is in a session and a session has a display
-/// server. The dangerous case needs both a text console and the privilege to
-/// have opened the device node in the first place.
+/// If the terminal exists but its state cannot be verified, suppress the
+/// chord. A missing virtual console has no keyboard translation to trigger.
 #[must_use]
 pub fn console_takes_the_chord() -> bool {
+    if devices::portal() {
+        return true;
+    }
+    if let Some(client) = devices::client() {
+        // Only the broker can inspect the active VT. Suppress the chord on
+        // transport failure, since an untranslated Ctrl-Alt-Del can reboot.
+        return !matches!(client.call(Request::Console), Ok((data, _)) if data[0] == 0);
+    }
     /// The two modes in which the terminal translates keys through its own
     /// map, which is what runs the combination. The others hand the codes on
     /// untranslated or deliver nothing.
     const TRANSLATING: [libc::c_int; 2] = [0x01, 0x03];
-    let Ok(tty) = std::fs::File::open("/dev/tty0") else {
-        return false;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tty = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("/dev/tty0")
+    {
+        Ok(tty) => tty,
+        Err(error) => return !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENODEV)),
     };
     let mut mode: libc::c_int = 0;
     // SAFETY: the request writes one int, which is what is passed, and the
     // descriptor lives until the call returns.
     let rc = unsafe { libc::ioctl(tty.as_raw_fd(), ioctl::GET_KB_MODE, &raw mut mode) };
-    rc == 0 && TRANSLATING.contains(&mode)
+    rc != 0 || TRANSLATING.contains(&mode)
 }
 
 const EV_SYN: libc::c_int = 0x00;
@@ -348,22 +359,27 @@ impl Node {
     /// created on, so a write-only one could never be answered. Non-blocking
     /// throughout: nothing here may park a guest's thread.
     fn open() -> Result<Self, Error> {
-        // SAFETY: a constant NUL-terminated path and flags the call defines.
-        let raw = unsafe {
-            libc::open(
-                c"/dev/uinput".as_ptr(),
-                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            )
-        };
-        if raw < 0 {
-            return Err(match errno() {
-                libc::ENOENT | libc::ENODEV => Error::NoModule,
-                libc::EACCES | libc::EPERM => Error::NotPermitted,
-                other => Error::Failed(other),
-            });
+        use std::os::unix::fs::OpenOptionsExt;
+        if devices::portal() {
+            return Err(Error::NotPermitted);
         }
-        // SAFETY: the descriptor is fresh from open and is not owned elsewhere.
-        let fd = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) };
+        let fd = if let Some(client) = devices::client() {
+            client.call(Request::Input).and_then(|(_, fd)| {
+                fd.ok_or_else(|| std::io::Error::from_raw_os_error(libc::EPROTO))
+            })
+        } else {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open("/dev/uinput")
+                .map(OwnedFd::from)
+        }
+        .map_err(|error| match error.raw_os_error().unwrap_or(libc::EIO) {
+            libc::ENOENT | libc::ENODEV => Error::NoModule,
+            libc::EACCES | libc::EPERM => Error::NotPermitted,
+            other => Error::Failed(other),
+        })?;
         Ok(Self {
             fd,
             held: Held::default(),
@@ -1052,6 +1068,12 @@ impl Sink for Devices {
         if self.forward.as_mut().is_some_and(|f| f.unplug(pad)) {
             lowlat_common::log_info!("inject: pad unplugged, pad={pad}");
         }
+    }
+
+    fn takes_reports(&self) -> bool {
+        // The Open Parsec broker provides uinput only. Use the peer's
+        // controller states there so the first HID report cannot disable them.
+        self.forward.is_some() || devices::client().is_none()
     }
 
     fn report(&mut self, pad: u32, inbound: &Inbound<'_>) {

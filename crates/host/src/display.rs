@@ -25,6 +25,8 @@ pub(crate) mod own;
 #[path = "display/window.rs"]
 mod window;
 
+#[cfg(target_os = "linux")]
+pub(crate) use sys::PortalGpu;
 pub use sys::{Display, Error, Register, Registration};
 #[cfg(windows)]
 pub use window::shows_windows;

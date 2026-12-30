@@ -327,7 +327,7 @@ pub fn sequence_parameter_set(params: &Params, out: &mut [u8]) -> Option<usize> 
     w.bit(false); // overscan_info_present_flag
     w.bit(true); // video_signal_type_present_flag
     w.bits(VIDEO_FORMAT_UNSPECIFIED, 3);
-    w.bit(false); // video_full_range_flag: limited
+    w.bit(lowlat_common::full_range()); // video_full_range_flag
     w.bit(true); // colour_description_present_flag
     w.bits(BT709, 8); // primaries
     w.bits(BT709, 8); // transfer

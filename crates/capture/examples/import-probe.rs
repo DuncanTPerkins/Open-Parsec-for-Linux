@@ -11,7 +11,7 @@
 //! picture is a known colour.
 
 use std::io::Write;
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use lowlat_capture::scanout::Card;
@@ -95,14 +95,14 @@ fn dump(card: &Card, device: &Device, fb: &lowlat_capture::scanout::Framebuffer,
     };
     println!("exported descriptor {}", fd.as_raw_fd());
 
-    let imported = match device.import(&Imports {
+    let imported = match device.import(Imports {
         width: fb.width,
         height: fb.height,
         format: fb.format,
         modifier: fb.modifier.map_or(0, u64::from),
         // The interface takes ownership on success, so the descriptor is
         // released here rather than closed by us.
-        fd: fd.into_raw_fd(),
+        fd,
         planes: &planes,
     }) {
         Ok(imported) => imported,

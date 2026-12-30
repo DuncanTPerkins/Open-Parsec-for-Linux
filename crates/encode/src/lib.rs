@@ -25,6 +25,8 @@ pub(crate) use lowlat_drivers::ffi;
 pub mod h264;
 pub mod h265;
 pub mod nvenc;
+#[cfg(target_os = "linux")]
+pub mod software;
 /// The generator's frames written into a texture of the encoder's device
 /// (Windows).
 #[cfg(windows)]
@@ -126,6 +128,8 @@ pub enum Poll<'a> {
     /// consumer that keeps the slice rather than copying out of it reads a
     /// picture that has since been overwritten.
     Ready {
+        /// Empty when CPU rate control skipped a non-reference picture.
+        /// Retire its timestamp without sending a packet.
         bitstream: &'a [u8],
         /// Whether this access unit can be decoded without any before it.
         /// The delivery gate needs it to release a guest that is skipping,

@@ -16,7 +16,6 @@
 //! costs to read.
 
 use std::io::Write;
-use std::os::fd::IntoRawFd;
 
 use lowlat_capture::convert::Converter;
 use lowlat_capture::scanout::Card;
@@ -134,11 +133,11 @@ fn main() {
                     height: fb.height,
                     format: fb.format,
                     modifier: fb.modifier.map_or(0, u64::from),
-                    fd: fd.into_raw_fd(),
+                    fd,
                     planes: &planes,
                 };
                 let got = device
-                    .import(&source)
+                    .import(source)
                     .unwrap_or_else(|e| fail(&format!("import: {e}")));
                 entry.insert(got);
                 imported += 1;
@@ -231,11 +230,11 @@ fn ensure(
         height: fb.height,
         format: fb.format,
         modifier: fb.modifier.map_or(0, u64::from),
-        fd: fd.into_raw_fd(),
+        fd,
         planes: &planes,
     };
     let got = device
-        .import(&source)
+        .import(source)
         .unwrap_or_else(|e| fail(&format!("import: {e}")));
     imports.insert(key, got);
     key

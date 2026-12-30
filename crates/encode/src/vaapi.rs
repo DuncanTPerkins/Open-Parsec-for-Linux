@@ -1870,6 +1870,85 @@ impl Display<'_> {
             Layout::Planar444 => return Err(Error::UnsupportedLayout),
         };
 
+        // Ask which external descriptor the driver understands. i965 ignores
+        // PRIME_2 and allocates an empty surface instead of reporting failure.
+        let caps = if frame.kind == Layout::Packed444 {
+            self.caps_444(frame.depth.ten_bit())?
+        } else {
+            self.caps_at(
+                if frame.depth.ten_bit() {
+                    Codec::H265
+                } else {
+                    Codec::H264
+                },
+                frame.depth.ten_bit(),
+            )?
+        };
+        let mut config = 0;
+        // SAFETY: live display, writable config, and no optional attributes.
+        self.va.check(unsafe {
+            (self.va.create_config)(
+                self.raw,
+                caps.profile,
+                caps.entrypoint,
+                core::ptr::null_mut(),
+                0,
+                &mut config,
+            )
+        })?;
+        let mut count = 0;
+        // SAFETY: null list requests the required count.
+        let queried = unsafe {
+            (self.va.query_surface_attributes)(self.raw, config, core::ptr::null_mut(), &mut count)
+        };
+        let result = (|| {
+            self.va.check(queried)?;
+            let mut list: Vec<VASurfaceAttrib> = (0..count)
+                .map(|_| {
+                    // SAFETY: zero initializes the C attribute storage.
+                    unsafe { core::mem::zeroed() }
+                })
+                .collect();
+            // SAFETY: storage holds count entries for the live configuration.
+            self.va.check(unsafe {
+                (self.va.query_surface_attributes)(self.raw, config, list.as_mut_ptr(), &mut count)
+            })?;
+            Ok::<u32, Error>(
+                list.iter()
+                    .find(|a| a.type_ == VASurfaceAttribMemoryType)
+                    .map_or(0, |a| {
+                        // SAFETY: memory-type attributes carry integer bit masks.
+                        unsafe { u32::from_ne_bytes(a.value.value.i.to_ne_bytes()) }
+                    }),
+            )
+        })();
+        // SAFETY: config was created above and is no longer used.
+        unsafe {
+            (self.va.destroy_config)(self.raw, config);
+        }
+        let memory_types = result?;
+        let legacy = memory_types & crate::ffi::va::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 == 0;
+        if legacy
+            && (memory_types & crate::ffi::va::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME == 0
+                || frame.modifier != 0)
+        {
+            return Err(Error::UnsupportedLayout);
+        }
+        let mut legacy_fd =
+            usize::try_from(fd.as_raw_fd()).map_err(|_| Error::UnsupportedLayout)?;
+        let mut legacy_descriptor = crate::ffi::va::VASurfaceAttribExternalBuffers {
+            pixel_format: fourcc,
+            width: frame.width,
+            height: frame.height,
+            data_size: bytes,
+            num_planes,
+            pitches: [frame.planes[0].pitch, frame.planes[1].pitch, 0, 0],
+            offsets: [frame.planes[0].offset, frame.planes[1].offset, 0, 0],
+            buffers: &mut legacy_fd,
+            num_buffers: 1,
+            flags: 0,
+            private_data: core::ptr::null_mut(),
+        };
         let blank = crate::ffi::drm::VADRMPRIMESurfaceDescriptorLayer {
             drm_format: 0,
             num_planes: 0,
@@ -1910,7 +1989,12 @@ impl Display<'_> {
                     type_: VAGenericValueTypeInteger,
                     value: crate::ffi::va::_VAGenericValue__bindgen_ty_1 {
                         i: i32::from_ne_bytes(
-                            crate::ffi::va::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2.to_ne_bytes(),
+                            (if legacy {
+                                crate::ffi::va::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME
+                            } else {
+                                crate::ffi::va::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2
+                            })
+                            .to_ne_bytes(),
                         ),
                     },
                 },
@@ -1921,7 +2005,11 @@ impl Display<'_> {
                 value: VAGenericValue {
                     type_: VAGenericValueTypePointer,
                     value: crate::ffi::va::_VAGenericValue__bindgen_ty_1 {
-                        p: core::ptr::from_mut(&mut descriptor).cast(),
+                        p: if legacy {
+                            core::ptr::from_mut(&mut legacy_descriptor).cast()
+                        } else {
+                            core::ptr::from_mut(&mut descriptor).cast()
+                        },
                     },
                 },
             },
@@ -2371,6 +2459,9 @@ impl Encoder<'_> {
     /// row and drifts further out of line with every row after it, which
     /// looks like a skew or a shear rather than like a stride fault.
     fn upload(&self, surface: VASurfaceID, frame: &lowlat_capture::Frame<'_>) -> Result<()> {
+        if !frame.fits_nv12(self.params.width(), self.params.height()) {
+            return Err(Error::UnsupportedLayout);
+        }
         // SAFETY: plain data, filled by the call below.
         let mut image = unsafe { core::mem::zeroed::<crate::ffi::va::VAImage>() };
         // SAFETY: the surface is live and the output is a live local.

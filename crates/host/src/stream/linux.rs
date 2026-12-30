@@ -2,14 +2,14 @@
 //! that can take its frames, and the census of what those could code. The
 //! loop above is written once; a platform writes this module.
 
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, atomic::Ordering};
 
 use lowlat_core::control::status;
 
 use super::{
     Backend, Codec, Config, DISPLAY_WAIT, Declared, ENCODE_DEPTH, Exit, FromDevice, Join, Roster,
-    Shared, encode_loop, settle_pace, start_bps,
+    Shared, encode_loop, encode_loop_with_gpu, paced, settle_pace, start_bps,
 };
 
 /// The host's own display, which only Windows has: nothing to plug or hold.
@@ -75,43 +75,10 @@ pub(super) fn build(
     _own: &mut Own,
     _clock: &MemoryClock,
 ) -> Exit {
-    // **Resolved on every rebuild, not once.** A display can move to
-    // another card while this is running, and the rebuild that follows it
-    // is the only chance to build an encoder that can take its frames.
-    let backend = match config.backend {
-        Some(chosen) => chosen,
-        None => follow_display(config),
-    };
-
-    lowlat_common::log_info!(
-        "stream: encoding w={} h={} fps={} ceiling_mbps={:.1} codec={:?} backend={:?}",
-        config.width,
-        config.height,
-        config.fps,
-        config.configured_mbps,
-        config.codec,
-        backend
-    );
-    // **The third encoder is preferred only when asked, and never wins an
-    // argument with a named backend.** A device that cannot serve it has
-    // already logged why by the time this falls through to the pair that
-    // always could.
-    let prefer_vulkan = (config.prefer_vulkan
-        || std::env::var("LOWLAT_VULKAN_ENCODE").is_ok_and(|value| value == "1"))
-        && config.backend.is_none()
-        && config.display;
-    let vulkan_exit = if prefer_vulkan {
-        run_vulkan(shared, arrivals, config.clone(), roster)
-    } else {
-        None
-    };
-    match vulkan_exit {
-        Some(exit) => exit,
-        None => match backend {
-            Backend::Open => run_open(shared, arrivals, config.clone(), roster),
-            Backend::Vendor => run_vendor(shared, arrivals, config.clone(), roster),
-        },
+    if shared.portal.attended {
+        return run_portal(shared, arrivals, config, roster);
     }
+    run_direct(shared, arrivals, config, roster)
 }
 
 /// Which encoder can take frames from the device the display is on.
@@ -150,16 +117,6 @@ fn followed(config: &Config) -> (Backend, Option<String>) {
     (backend, driver)
 }
 
-/// Capability bits a peer can declare that this pipeline does not emit.
-///
-/// A request for one is refused and reported rather than quietly treated as
-/// granted, which would leave the peer building a decoder for a stream it will
-/// never receive.
-///
-/// **The full-range bit is not listed here.** This host codes the video range
-/// whatever is declared, and the bit is a preference, so it is never refused;
-/// testing it as a capability reported a refusal on every ordinary request,
-/// which is what it did while it was taken for a base flag.
 /// The depth the conversion targets are allocated at, which must be the depth
 /// the encoder was built for.
 ///
@@ -196,6 +153,7 @@ pub(super) fn chroma_census(config: &Config) -> Result<(), &'static str> {
         return Ok(());
     }
     match config.backend {
+        Some(Backend::Software) => Err("software requires 4:2:0"),
         Some(Backend::Vendor) => vendor_census(ten_bit),
         Some(Backend::Open) => open_census(config, ten_bit),
         None => {
@@ -209,6 +167,7 @@ pub(super) fn chroma_census(config: &Config) -> Result<(), &'static str> {
                 return Err("the third encoder, which no measured part serves full chroma");
             }
             match followed(config).0 {
+                Backend::Software => Err("software requires 4:2:0"),
                 Backend::Vendor => vendor_census(ten_bit),
                 Backend::Open => open_census(config, ten_bit),
             }
@@ -320,7 +279,7 @@ fn run_vulkan(
     let config = Config {
         width,
         height,
-        fps: settle_pace(shared, shared.asked_fps(), refresh_hz),
+        fps: encoder_pace(shared, &config, refresh_hz),
         ..config
     };
 
@@ -471,6 +430,283 @@ fn run_vulkan(
     ))
 }
 
+pub(super) fn render_nodes(
+    root: &std::path::Path,
+    preferred: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    let mut nodes = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("renderD"))
+                .is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+                })
+            {
+                nodes.push(entry.path());
+            }
+        }
+    }
+    nodes.sort();
+    if let Some(index) = nodes
+        .iter()
+        .position(|node| Some(node.as_path()) == preferred)
+    {
+        nodes[..=index].rotate_right(1);
+    }
+    nodes
+}
+
+fn run_direct(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    config: &Config,
+    roster: &mut Roster,
+) -> Exit {
+    // **Resolved on every rebuild, not once.** A display can move to
+    // another card while this is running, and the rebuild that follows it
+    // is the only chance to build an encoder that can take its frames.
+    let backend = match config.backend {
+        Some(chosen) => chosen,
+        None => follow_display(config),
+    };
+
+    lowlat_common::log_info!(
+        "stream: encoding w={} h={} fps={} ceiling_mbps={:.1} codec={:?} backend={:?}",
+        config.width,
+        config.height,
+        config.fps,
+        config.configured_mbps,
+        config.codec,
+        backend
+    );
+    // **The third encoder is preferred only when asked, and never wins an
+    // argument with a named backend.** A device that cannot serve it has
+    // already logged why by the time this falls through to the pair that
+    // always could.
+    let prefer_vulkan = (config.prefer_vulkan
+        || std::env::var("LOWLAT_VULKAN_ENCODE").is_ok_and(|value| value == "1"))
+        && config.backend.is_none()
+        && config.display;
+    let vulkan_exit = if prefer_vulkan {
+        run_vulkan(shared, arrivals, config.clone(), roster)
+    } else {
+        None
+    };
+    let exit = match vulkan_exit {
+        Some(exit) => exit,
+        None => match backend {
+            Backend::Software => run_software(shared, arrivals, config.clone(), roster),
+            Backend::Open => run_open(shared, arrivals, config.clone(), roster),
+            Backend::Vendor => run_vendor(shared, arrivals, config.clone(), roster),
+        },
+    };
+    // Retry only encoder setup and only after the ordinary preference
+    // downgrade reaches the 8-bit H.264 baseline.
+    if automatic_software(config, &exit) {
+        lowlat_common::log_warn!("stream: hardware encoding unavailable, trying CPU H.264");
+        run_software(shared, arrivals, config.clone(), roster)
+    } else {
+        exit
+    }
+}
+
+// A portal may offer a DMA-BUF. If its layout cannot be imported on the
+// encoder GPU the same monitor can supply NV12. Auto tries this codec
+// before the outer loop drops HEVC and tries H.264. Only H.264 has a CPU
+// implementation. A named encoder remains a pin.
+pub(super) fn portal_encoders(
+    backend: Option<Backend>,
+    codec: Codec,
+    nvidia: bool,
+) -> &'static [Backend] {
+    use Backend::{Open, Software, Vendor};
+    match backend {
+        Some(Vendor) => &[Vendor],
+        Some(Open) => &[Open],
+        Some(Software) => &[Software],
+        None => match (nvidia, codec) {
+            (true, Codec::H264) => &[Vendor, Open, Software],
+            (true, Codec::H265) => &[Vendor, Open],
+            (false, Codec::H264) => &[Open, Software],
+            (false, Codec::H265) => &[Open],
+        },
+    }
+}
+
+// A grant already supplies the effective refresh and the encoder limit.
+// A zero DRM refresh here means there is no physical output to query.
+pub(super) fn encoder_pace(shared: &Shared, config: &Config, refresh_hz: u32) -> u32 {
+    if shared.portal.attended {
+        config.fps
+    } else {
+        settle_pace(shared, shared.asked_fps(), refresh_hz)
+    }
+}
+
+fn run_portal(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    config: &Config,
+    roster: &mut Roster,
+) -> Exit {
+    let nvidia = std::path::Path::new("/dev/nvidiactl").exists();
+    let mut exit = Exit::Failed(status::ENCODER_UNAVAILABLE);
+    for &backend in portal_encoders(config.backend, config.codec, nvidia) {
+        // Never keep the authorization alive across a potentially blocking
+        // encoder call. Disconnect must shut down the source immediately.
+        let Some(grant) = shared.portal.current() else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        let Ok(source) = grant.apply_size() else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        let candidate = Config {
+            backend: Some(backend),
+            width: source.width,
+            height: source.height,
+            fps: settle_pace(
+                shared,
+                grant.select_encoder(backend == Backend::Software),
+                source.refresh,
+            ),
+            ..config.clone()
+        };
+        drop(grant);
+        lowlat_common::log_info!(
+            "stream: portal {}x{} at {} fps, codec={:?} backend={backend:?}",
+            candidate.width,
+            candidate.height,
+            candidate.fps,
+            candidate.codec
+        );
+        exit = match backend {
+            Backend::Vendor => run_vendor(shared, arrivals, candidate, roster),
+            Backend::Open => run_open(shared, arrivals, candidate, roster),
+            Backend::Software => run_software(shared, arrivals, candidate, roster),
+        };
+        if !matches!(
+            exit,
+            Exit::Failed(
+                status::ENCODER_UNAVAILABLE | status::ENCODER_CAPABILITIES | status::ENCODE_FAILED
+            )
+        ) {
+            break;
+        }
+        if exit == Exit::Failed(status::ENCODE_FAILED) {
+            // A new encoder has no references from the previous device.
+            for guest in &mut roster.guests {
+                guest.mark_skipping();
+            }
+            shared.epoch.fetch_add(1, Ordering::Release);
+        }
+        lowlat_common::log_warn!("stream: portal encoder {backend:?} failed, {exit:?}");
+    }
+    exit
+}
+
+pub(super) fn automatic_software(config: &Config, exit: &Exit) -> bool {
+    config.backend.is_none()
+        && config.codec == Codec::H264
+        && !config.ten_bit
+        && !config.chroma_444
+        && matches!(
+            exit,
+            Exit::Failed(status::ENCODER_UNAVAILABLE | status::ENCODER_CAPABILITIES)
+        )
+}
+
+fn run_software(
+    shared: &Arc<Shared>,
+    arrivals: &mpsc::Receiver<Join>,
+    mut config: Config,
+    roster: &mut Roster,
+) -> Exit {
+    use lowlat_encode::software::{Encoder, MAX_FPS};
+    config.backend = Some(Backend::Software);
+    let refresh = if config.display {
+        let Some((width, height, hz)) = await_display(config.output.as_deref()) else {
+            return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+        };
+        config.width = width;
+        config.height = height;
+        hz
+    } else {
+        0
+    };
+    shared.publish_picture(config.width, config.height);
+    if !shared.portal.attended {
+        config.fps = settle_pace(
+            shared,
+            paced(shared.asked_fps(), refresh).min(MAX_FPS),
+            refresh,
+        );
+    }
+    let mut encoder =
+        match Encoder::new(config.width, config.height, config.fps, start_bps(&config)) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                lowlat_common::log_error!("stream: software H.264 unavailable: {error}");
+                return Exit::Failed(status::ENCODER_CAPABILITIES);
+            }
+        };
+    let mut desktop = if config.display {
+        match crate::display::Display::open(
+            2,
+            colour_of(&config),
+            false,
+            config.output.as_deref(),
+            config.convert,
+            crate::display::Register::Software,
+        ) {
+            Ok(desktop) => Some(desktop),
+            Err(error) => {
+                lowlat_common::log_error!("stream: CPU capture could not be opened: {error}");
+                return Exit::Failed(status::CAPTURE_UNAVAILABLE);
+            }
+        }
+    } else {
+        None
+    };
+    lowlat_common::log_info!(
+        "stream: OpenH264 {}x{} at {} fps",
+        config.width,
+        config.height,
+        config.fps
+    );
+    encode_loop(
+        shared,
+        arrivals,
+        config,
+        roster,
+        &mut encoder,
+        desktop.as_mut(),
+        None,
+    )
+}
+
+fn portal_gpu(
+    shared: &Shared,
+    config: &Config,
+    node: impl FnOnce() -> Option<std::path::PathBuf>,
+    register: crate::display::Register<'_>,
+) -> Option<crate::display::PortalGpu> {
+    if !shared.portal.attended || !shared.portal.current()?.offers_dma() {
+        return None;
+    }
+    let node = node()?;
+    crate::display::PortalGpu::new(&node, (config.width, config.height), ENCODE_DEPTH, register)
+        .map_err(|error| {
+            lowlat_common::log_warn!(
+                "stream: cannot register portal surfaces on {}: {error}",
+                node.display()
+            )
+        })
+        .ok()
+}
+
 fn run_open(
     shared: &Arc<Shared>,
     arrivals: &mpsc::Receiver<Join>,
@@ -509,10 +745,21 @@ fn run_open(
     let config = Config {
         width,
         height,
-        fps: settle_pace(shared, shared.asked_fps(), refresh_hz),
+        fps: encoder_pace(shared, &config, refresh_hz),
         ..config
     };
 
+    let level_idc = if shared.portal.attended {
+        let Some(level) = portal_level(config.codec, width, height, config.fps) else {
+            return Exit::Failed(status::ENCODER_CAPABILITIES);
+        };
+        level
+    } else {
+        match config.codec {
+            Codec::H264 => H264_LEVEL,
+            Codec::H265 => H265_LEVEL,
+        }
+    };
     let (codec, params) = match config.codec {
         Codec::H264 => (
             lowlat_encode::vaapi::Codec::H264,
@@ -520,7 +767,7 @@ fn run_open(
                 width: config.width,
                 height: config.height,
                 fps: config.fps,
-                level_idc: H264_LEVEL,
+                level_idc,
                 log2_max_frame_num_minus4: 4,
                 log2_max_poc_lsb_minus4: 4,
                 max_num_ref_frames: 1,
@@ -532,7 +779,7 @@ fn run_open(
                 width: config.width,
                 height: config.height,
                 fps: config.fps,
-                level_idc: H265_LEVEL,
+                level_idc,
                 log2_max_poc_lsb_minus4: 4,
                 max_num_ref_frames: 1,
                 transform_depth: lowlat_encode::h265::TRANSFORM_HIERARCHY_DEPTH,
@@ -541,49 +788,52 @@ fn run_open(
             }),
         ),
     };
-    let Ok(display) = lowlat_encode::vaapi::Vaapi::load() else {
-        lowlat_common::log_error!("stream: display runtime unavailable, nothing will encode");
+    let Ok(runtime) = lowlat_encode::vaapi::Vaapi::load() else {
+        lowlat_common::log_error!("stream: VA-API runtime unavailable");
         return Exit::Failed(status::ENCODER_UNAVAILABLE);
     };
-    // **The encoder is built on the device that drew the picture.** The
-    // backend already follows the display; the node it encodes through has to
-    // follow it as well, and a constant only agrees with the display while the
-    // machine has one card. With two it depends on the order the kernel probed
-    // them, so adding or moving a card silently repoints the encoder at the
-    // other device: the picture is converted on one and coded on the other,
-    // which works, crosses the bus every frame, and costs the difference with
-    // nothing in the log to say so.
-    // Without a display there is nothing to follow, and the first node is as
-    // good an answer as any.
-    let named = open_node(&config);
-    let asked = named.as_deref().unwrap_or(FIRST_NODE);
-    lowlat_common::log_info!(
-        "stream: encoding through {}, {}",
-        asked.to_string_lossy(),
-        if named.is_some() {
-            "the device the display is on"
+    // Prefer the display GPU for zero-copy capture. On hybrid machines the
+    // first node may only decode, even when a second GPU can encode.
+    let local = config
+        .display
+        .then(|| crate::display::Display::render_node_of(config.output.as_deref()))
+        .flatten();
+    let mut opened = false;
+    let candidate = render_nodes(std::path::Path::new("/dev/dri"), local.as_deref())
+        .into_iter()
+        .find_map(|node| {
+            let name = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).ok()?;
+            let display = lowlat_encode::vaapi::Display::open(&runtime, &name).ok()?;
+            opened = true;
+            let caps = if config.chroma_444 {
+                display.caps_444(config.ten_bit)
+            } else {
+                display.caps_at(codec, config.ten_bit)
+            }
+            .ok()?;
+            lowlat_common::log_info!("stream: VA-API encoding on {}", node.display());
+            if local.as_ref().is_some_and(|device| device != &node) {
+                lowlat_common::log_warn!(
+                    "stream: VA-API needs a different GPU, cross-device import required"
+                );
+            }
+            Some((display, caps, node))
+        });
+    let Some((display, caps, render_node)) = candidate else {
+        lowlat_common::log_error!("stream: no VA-API render node can encode codec={codec:?}");
+        return Exit::Failed(if opened {
+            status::ENCODER_CAPABILITIES
         } else {
-            "which is the default; no display to follow"
-        }
-    );
-    let Ok(display) = lowlat_encode::vaapi::Display::open(&display, asked) else {
-        lowlat_common::log_error!("stream: render node could not be opened");
-        return Exit::Failed(status::ENCODER_UNAVAILABLE);
-    };
-    let caps = if config.chroma_444 {
-        display.caps_444(config.ten_bit)
-    } else {
-        display.caps_at(codec, config.ten_bit)
-    };
-    let Ok(caps) = caps else {
-        lowlat_common::log_error!("stream: render node reports no encode for codec={codec:?}");
-        return Exit::Failed(status::ENCODER_CAPABILITIES);
+            status::ENCODER_UNAVAILABLE
+        });
     };
     let Ok(context) = display.create_context(caps, config.width, config.height, ENCODE_DEPTH)
     else {
         lowlat_common::log_error!("stream: encode context could not be created");
         return Exit::Failed(status::ENCODER_UNAVAILABLE);
     };
+    // The registered targets outlive the encoder, including early exits.
+    let mut portal_targets;
     let Ok(mut encoder) = context.encoder(params, start_bps(&config)) else {
         lowlat_common::log_error!("stream: encoder could not be configured");
         return Exit::Failed(status::ENCODER_UNAVAILABLE);
@@ -618,7 +868,13 @@ fn run_open(
     } else {
         None
     };
-    encode_loop(
+    portal_targets = portal_gpu(
+        shared,
+        &config,
+        || Some(render_node),
+        crate::display::Register::Open(&display),
+    );
+    encode_loop_with_gpu(
         shared,
         arrivals,
         config,
@@ -626,6 +882,7 @@ fn run_open(
         &mut encoder,
         desktop.as_mut(),
         None,
+        portal_targets.as_mut(),
     )
 }
 
@@ -705,9 +962,11 @@ fn run_vendor(
     let config = Config {
         width,
         height,
-        fps: settle_pace(shared, shared.asked_fps(), refresh_hz),
+        fps: encoder_pace(shared, &config, refresh_hz),
         ..config
     };
+    // The registered targets outlive the encoder, including early exits.
+    let mut portal_targets;
     let Ok(mut encoder) = session.initialize(
         &cuda,
         lowlat_encode::nvenc::Config {
@@ -761,7 +1020,32 @@ fn run_vendor(
     } else {
         None
     };
-    encode_loop(
+    portal_targets = portal_gpu(
+        shared,
+        &config,
+        || {
+            render_nodes(std::path::Path::new("/dev/dri"), None)
+                .into_iter()
+                .find(|node| {
+                    let Some(name) = node.file_name() else {
+                        return false;
+                    };
+                    let sys = std::path::Path::new("/sys/class/drm")
+                        .join(name)
+                        .join("device");
+                    sys.canonicalize()
+                        .ok()
+                        .and_then(|p| {
+                            p.file_name()?
+                                .to_str()
+                                .map(|s| s.eq_ignore_ascii_case(device.address().as_str()))
+                        })
+                        .unwrap_or(false)
+                })
+        },
+        crate::display::Register::Vendor(&encoder),
+    );
+    encode_loop_with_gpu(
         shared,
         arrivals,
         config,
@@ -769,6 +1053,7 @@ fn run_vendor(
         &mut encoder,
         desktop.as_mut(),
         None,
+        portal_targets.as_mut(),
     )
 }
 
@@ -779,6 +1064,51 @@ fn run_vendor(
 /// what this resolution needs, and a strict decoder refuses the stream.
 const H264_LEVEL: u32 = 42;
 const H265_LEVEL: u32 = 123;
+
+// VA-API takes a host-supplied level in both the sequence headers and
+// the driver parameters. Select the minimum picture/rate level at least
+// as high as the historical 1080p60 defaults (H.264 A.3, H.265 A.4).
+pub(super) fn portal_level(codec: Codec, width: u32, height: u32, fps: u32) -> Option<u32> {
+    // (level_idc, maximum picture size, maximum units per second).
+    // AVC counts 16x16 macroblocks, HEVC counts coded luma samples.
+    let (w, h, limits): (u32, u32, &[(u32, u64, u64)]) = match codec {
+        Codec::H264 => (
+            width.div_ceil(16),
+            height.div_ceil(16),
+            &[
+                (H264_LEVEL, 8_704, 522_240),
+                (50, 22_080, 589_824),
+                (51, 36_864, 983_040),
+                (52, 36_864, 2_073_600),
+                (60, 139_264, 4_177_920),
+                (61, 139_264, 8_355_840),
+                (62, 139_264, 16_711_680),
+            ],
+        ),
+        Codec::H265 => {
+            let (w, h) = lowlat_encode::h265::coded_size(width, height);
+            (
+                w,
+                h,
+                &[
+                    (H265_LEVEL, 2_228_224, 133_693_440),
+                    (150, 8_912_896, 267_386_880),
+                    (153, 8_912_896, 534_773_760),
+                    (156, 8_912_896, 1_069_547_520),
+                    (180, 35_651_584, 1_069_547_520),
+                    (183, 35_651_584, 2_139_095_040),
+                    (186, 35_651_584, 4_278_190_080),
+                ],
+            )
+        }
+    };
+    let units = u64::from(w) * u64::from(h);
+    let axis = u64::from(w.max(h));
+    limits.iter().find_map(|&(level, size, rate)| {
+        (units <= size && axis * axis <= 8 * size && units * u64::from(fps) <= rate)
+            .then_some(level)
+    })
+}
 
 impl FromDevice for lowlat_encode::nvenc::Encoder<'_> {
     fn submit_from_device(
@@ -820,5 +1150,24 @@ impl FromDevice for lowlat_encode::vulkan::Encoder<'_> {
         // The conversion wrote the slot and handed it over in the layout
         // this encoder reads; the written entry point is what honours that.
         self.submit_written(*slot, force_keyframe).is_ok()
+    }
+}
+impl FromDevice for lowlat_encode::software::Encoder {
+    fn submit_display(
+        &mut self,
+        desktop: &crate::display::Display,
+        force_keyframe: bool,
+    ) -> Result<bool, crate::display::Error> {
+        if !self.can_submit() {
+            return Ok(false);
+        }
+        let (y, uv) = desktop.read_nv12()?;
+        self.submit_nv12(y, uv, force_keyframe)
+            .map(|()| true)
+            .map_err(|_| crate::display::Error::Register)
+    }
+
+    fn submit_from_device(&mut self, _: &crate::display::Registration, _: bool) -> bool {
+        false
     }
 }

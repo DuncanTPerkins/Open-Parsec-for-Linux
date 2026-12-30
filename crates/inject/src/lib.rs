@@ -27,6 +27,8 @@
 // one -- the events and the pads -- builds everywhere. The usage table is the
 // platform's own translation of a keyboard's keys, under one name.
 pub mod answers;
+#[cfg(target_os = "linux")]
+pub mod backend;
 pub mod event;
 pub mod gamepad;
 pub mod handback;

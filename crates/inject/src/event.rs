@@ -191,6 +191,9 @@ pub enum Device {
 /// for more than one device, and a release produces more than fits in any
 /// buffer worth carrying per guest.
 pub trait Sink {
+    /// Portal absolute coordinates belong to the selected stream's EIS region.
+    fn set_secondary(&mut self, _secondary: bool) {}
+
     fn emit(&mut self, device: Device, events: &[Event]);
 
     /// Take a pad away.
@@ -528,6 +531,11 @@ impl Injector {
     /// The last absolute position injected, in the picture's own pixels.
     pub fn commanded(&self) -> Option<(i32, i32)> {
         self.commanded
+    }
+
+    pub fn reset_motion_origin(&mut self) {
+        // Hidden-pointer deltas cannot span two different monitor origins.
+        self.last_abs = None;
     }
 
     /// The extents absolute coordinates arrive in.
@@ -3123,6 +3131,40 @@ mod tests {
                 Device::PointerAbsolute,
             ]
         );
+    }
+
+    #[test]
+    fn dual_mouse_moves_between_screen_centres() {
+        let screen = |x| {
+            Extents::placed(
+                2560,
+                1440,
+                Place {
+                    x,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                    desktop_width: 5120,
+                    desktop_height: 1440,
+                },
+            )
+        };
+        let mut inject = Injector::new(screen(2560));
+        let mut out = Recorder::default();
+        inject.on_control(
+            &control(op::MOUSE_MOTION_STREAM, 2, 1280 | (720 << 16), 0),
+            &mut out,
+        );
+        inject.set_extents(screen(0));
+        inject.on_control(&control(op::MOUSE_MOTION, 0, 1280, 720), &mut out);
+        // Verify where the absolute axes land on the desktop. Lowlat
+        // targets the centre of each pixel, including at a monitor edge.
+        let positions: Vec<_> = axes(&out)
+            .into_iter()
+            .zip([5120, 1440, 5120, 1440])
+            .map(|(value, extent)| value * extent / (ABS_RANGE + 1))
+            .collect();
+        assert_eq!(positions, [3840, 720, 1280, 720]);
     }
 
     /// The second stream's motion packs one coordinate signed and the other

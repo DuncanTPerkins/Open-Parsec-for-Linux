@@ -7,9 +7,9 @@ use core::ffi::{c_int, c_void};
 use std::os::fd::OwnedFd;
 
 use super::{
-    CUdeviceptr, Cuda, DestroyExternalMemory, Device, ExternalMemoryGetMappedBuffer,
+    CUdeviceptr, Context, Cuda, DestroyExternalMemory, Device, ExternalMemoryGetMappedBuffer,
     MEM_ACCESS_FLAGS_PROT_READWRITE, MEM_ALLOC_GRANULARITY_MINIMUM, MEM_ALLOCATION_TYPE_PINNED,
-    MEM_LOCATION_TYPE_DEVICE, MemAccessDesc, MemAddressFree, MemAllocationProp,
+    MEM_LOCATION_TYPE_DEVICE, MemAccessDesc, MemAddressFree, MemAllocationProp, MemFree,
     MemGenericAllocationHandle, MemLocation, MemRelease, MemUnmap, Result, check,
 };
 
@@ -208,6 +208,9 @@ pub struct External {
     // the handle is an address that means nothing outside the runtime.
     destroy: DestroyExternalMemory,
     map: ExternalMemoryGetMappedBuffer,
+    free: MemFree,
+    // A registered portal target can outlive its encoder during teardown.
+    _context: Context,
 }
 
 impl core::fmt::Debug for External {
@@ -227,7 +230,7 @@ impl External {
     /// A frame laid out for this encoder puts its colour plane exactly one luma
     /// plane in, and the pitch is the same for both, which is the single figure
     /// registration is given.
-    pub fn plane(&self, offset: u64, size: u64, pitch: usize) -> Result<Plane> {
+    pub fn plane(self, offset: u64, size: u64, pitch: usize) -> Result<Plane> {
         let mut descriptor =
             unsafe { core::mem::zeroed::<crate::ffi::cuda::CUDA_EXTERNAL_MEMORY_BUFFER_DESC>() };
         descriptor.offset = offset;
@@ -237,7 +240,11 @@ impl External {
         // SAFETY: the descriptor is live for the call and the import is this
         // runtime's.
         check(unsafe { (self.map)(&raw mut ptr, self.handle, &raw const descriptor) })?;
-        Ok(Plane { ptr, pitch })
+        Ok(Plane {
+            ptr,
+            pitch,
+            external: self,
+        })
     }
 }
 
@@ -253,10 +260,19 @@ impl Drop for External {
 }
 
 /// One plane inside imported memory, addressed the way registration wants it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Plane {
     ptr: CUdeviceptr,
     pitch: usize,
+    external: External,
+}
+
+impl Drop for Plane {
+    fn drop(&mut self) {
+        // SAFETY: cuExternalMemoryGetMappedBuffer produced this mapping.
+        // CUDA requires cuMemFree before cuDestroyExternalMemory.
+        unsafe { (self.external.free)(self.ptr) };
+    }
 }
 
 impl Plane {
@@ -279,25 +295,33 @@ impl Cuda {
     ///
     /// # Safety
     ///
-    /// A context must be current on this thread, and `fd` must be a handle this
+    /// `context` must be current on this thread, and `fd` must be a handle this
     /// runtime can import: one exported for the platform's opaque kind, whose
     /// `size` is the whole allocation behind it.
-    pub unsafe fn import(&self, fd: std::os::fd::OwnedFd, size: u64) -> Result<External> {
-        use std::os::fd::IntoRawFd;
+    pub unsafe fn import(
+        &self,
+        context: &Context,
+        fd: std::os::fd::OwnedFd,
+        size: u64,
+    ) -> Result<External> {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        let retained = self.retain(context.device)?;
 
         let mut descriptor =
             unsafe { core::mem::zeroed::<crate::ffi::cuda::CUDA_EXTERNAL_MEMORY_HANDLE_DESC>() };
         descriptor.type_ = crate::ffi::cuda::CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
-        descriptor.handle.fd = fd.into_raw_fd();
+        descriptor.handle.fd = fd.as_raw_fd();
         descriptor.size = size;
 
         let mut handle: crate::ffi::cuda::CUexternalMemory = core::ptr::null_mut();
         // SAFETY: the descriptor is live for the call. On success the runtime
-        // owns the descriptor; on failure it does not, and it leaks rather
-        // than being closed twice, which is the safer of the two.
+        // owns the descriptor. Otherwise OwnedFd closes it.
         check(unsafe { (self.import_external_memory)(&raw mut handle, &raw const descriptor) })?;
+        let _ = fd.into_raw_fd();
         Ok(External {
             handle,
+            free: self.mem_free,
+            _context: retained,
             destroy: self.destroy_external_memory,
             map: self.external_memory_get_mapped_buffer,
         })
@@ -411,7 +435,7 @@ mod tests {
         let size = u64::try_from(exportable.size()).expect("size");
         // SAFETY: the context is current and the descriptor is an opaque
         // one this runtime exported.
-        let external = unsafe { cuda.import(dup, size) }.expect("import");
+        let external = unsafe { cuda.import(&context, dup, size) }.expect("import");
         let plane = external
             .plane(0, u64::try_from(PITCH * ROWS).expect("size"), PITCH)
             .expect("plane");

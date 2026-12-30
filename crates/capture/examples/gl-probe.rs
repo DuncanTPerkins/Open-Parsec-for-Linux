@@ -18,7 +18,6 @@
 //! elevated capability.
 
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use lowlat_capture::gl::{Converter, Device, Nv12};
@@ -182,7 +181,7 @@ fn from_display(device: &Device, converter: &Converter, node: &Path, out: &Path)
         height: fb.height,
         format: fb.format,
         modifier: fb.modifier.map_or(0, u64::from),
-        fd: fd.as_raw_fd(),
+        fd,
         planes: &planes,
     }) {
         Ok(imported) => imported,
@@ -191,7 +190,6 @@ fn from_display(device: &Device, converter: &Converter, node: &Path, out: &Path)
             std::process::exit(1);
         }
     };
-    drop(fd);
     println!("imported {imported:?}");
 
     // **The target is allocated outside and imported**, which is the path the

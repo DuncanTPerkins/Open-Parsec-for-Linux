@@ -16,6 +16,7 @@ use ash::vk;
 
 use std::os::fd::OwnedFd;
 
+use crate::colour::Colour;
 use crate::vulkan::{Device, Error, Imported, PlaneLayout, driver};
 
 /// The untiled arrangement, as the display interface numbers it.
@@ -178,6 +179,11 @@ impl Depth {
             Self::Eight => vk::Format::R8G8_UNORM,
             Self::Ten => vk::Format::R16G16_UNORM,
         }
+    }
+
+    /// The depth and the range together, as the shader is told them.
+    pub(crate) fn form(self) -> u32 {
+        u32::from(self.ten_bit()) | u32::from(lowlat_common::full_range()) << 1
     }
 
     pub const fn ten_bit(self) -> bool {
@@ -558,11 +564,22 @@ pub struct Converter {
     readback_memory: vk::DeviceMemory,
     /// Mapped once and left mapped. Coherent, so nothing has to invalidate it.
     mapped: *mut u8,
+    /// The colour steps the shader replays, on the device, and the memory the
+    /// processor writes them to on the way there.
+    colour: vk::Buffer,
+    colour_memory: vk::DeviceMemory,
+    staging: vk::Buffer,
+    staging_memory: vk::DeviceMemory,
+    staged: *mut u8,
+    /// Steps the device does not have yet. They travel with the next
+    /// conversion, because one in flight may still be reading the old ones.
+    pending: Option<Vec<u32>>,
 }
 
-// SAFETY: the mapped pointer is owned by this converter and is only read
-// inside `poll`, after the fence has fired, which the one-conversion rule
-// above already serialises. Nothing else may reach it.
+// SAFETY: the mapped pointers are owned by this converter. One is only read
+// inside `poll`, after the fence has fired, and the other only written before
+// a submission; the one-conversion rule above serialises both. Nothing else
+// may reach them.
 unsafe impl Send for Converter {}
 
 impl core::fmt::Debug for Converter {
@@ -584,16 +601,20 @@ const DIGEST_BYTES: u64 = 8;
 /// The same figure where a length is wanted rather than a device size.
 const DIGEST: usize = 8;
 
+/// Room for the colour steps and their tables.
+const COLOUR_BYTES: u64 = crate::colour::WORDS as u64 * 4;
+
 impl Converter {
     /// One small buffer and the memory under it.
     fn buffer(
         device: &Device,
         usage: vk::BufferUsageFlags,
         host: bool,
+        size: u64,
     ) -> Result<(vk::Buffer, vk::DeviceMemory), Error> {
         let vk_device = &device.device;
         let info = vk::BufferCreateInfo::default()
-            .size(DIGEST_BYTES)
+            .size(size)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         // SAFETY: the create info outlives the call.
@@ -685,6 +706,11 @@ impl Converter {
                 .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(6)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
         ];
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         // SAFETY: the bindings outlive the call.
@@ -723,7 +749,7 @@ impl Converter {
                 .descriptor_count(4),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1),
+                .descriptor_count(2),
         ];
         let pool_info = vk::DescriptorPoolCreateInfo::default()
             .max_sets(1)
@@ -772,9 +798,14 @@ impl Converter {
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST,
             false,
+            DIGEST_BYTES,
         )?;
-        let (readback, readback_memory) =
-            Self::buffer(device, vk::BufferUsageFlags::TRANSFER_DST, true)?;
+        let (readback, readback_memory) = Self::buffer(
+            device,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            true,
+            DIGEST_BYTES,
+        )?;
         // SAFETY: host visible and coherent, and nothing else maps it. It stays
         // mapped for the life of the converter, which is what makes reading it
         // per frame free.
@@ -785,6 +816,25 @@ impl Converter {
                 DIGEST_BYTES,
                 vk::MemoryMapFlags::empty(),
             )
+        }
+        .map_err(driver)?
+        .cast::<u8>();
+
+        let (colour, colour_memory) = Self::buffer(
+            device,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+            false,
+            COLOUR_BYTES,
+        )?;
+        let (staging, staging_memory) = Self::buffer(
+            device,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            true,
+            COLOUR_BYTES,
+        )?;
+        // SAFETY: as the mapping above.
+        let staged = unsafe {
+            vk_device.map_memory(staging_memory, 0, COLOUR_BYTES, vk::MemoryMapFlags::empty())
         }
         .map_err(driver)?
         .cast::<u8>();
@@ -813,7 +863,19 @@ impl Converter {
             readback,
             readback_memory,
             mapped,
+            colour,
+            colour_memory,
+            staging,
+            staging_memory,
+            staged,
+            // The device's memory starts as whatever was there before.
+            pending: Some(Colour::default().words()),
         })
+    }
+
+    /// Take the steps from here on, starting with the next conversion.
+    pub fn set_colour(&mut self, colour: &Colour) {
+        self.pending = Some(colour.words());
     }
 
     fn build_pipeline(
@@ -886,6 +948,11 @@ impl Converter {
                 // SAFETY: the wait above means nothing submitted refers to it.
                 vk_device.destroy_image_view(view, None);
             }
+            vk_device.unmap_memory(self.staging_memory);
+            vk_device.destroy_buffer(self.staging, None);
+            vk_device.free_memory(self.staging_memory, None);
+            vk_device.destroy_buffer(self.colour, None);
+            vk_device.free_memory(self.colour_memory, None);
             vk_device.unmap_memory(self.readback_memory);
             vk_device.destroy_buffer(self.readback, None);
             vk_device.free_memory(self.readback_memory, None);
@@ -2004,6 +2071,10 @@ impl Converter {
             .buffer(self.summary)
             .offset(0)
             .range(DIGEST_BYTES)];
+        let colour = [vk::DescriptorBufferInfo::default()
+            .buffer(self.colour)
+            .offset(0)
+            .range(COLOUR_BYTES)];
         let packed = [vk::DescriptorImageInfo::default()
             .image_view(*target.planes.first().ok_or(Error::BadShader)?)
             .image_layout(vk::ImageLayout::GENERAL)];
@@ -2038,6 +2109,11 @@ impl Converter {
                 .dst_binding(5)
                 .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                 .image_info(&packed),
+            vk::WriteDescriptorSet::default()
+                .dst_set(self.set)
+                .dst_binding(6)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&colour),
         ];
         // SAFETY: every borrowed structure outlives the call, and the set is
         // idle because its previous submission's fence has fired.
@@ -2055,7 +2131,9 @@ impl Converter {
         groups: Option<(u32, u32)>,
     ) -> Result<(), Error> {
         self.bind_set(device, view, target)?;
-        self.record(device, source, target, dither, groups)
+        self.record(device, source, target, dither, groups)?;
+        self.pending = None;
+        Ok(())
     }
 
     fn record(
@@ -2089,10 +2167,18 @@ impl Converter {
         };
         // The capture was last written by the display, which is not this
         // interface. Naming that as the previous owner is what makes its
-        // contents legible.
+        // contents legible. **And naming a layout is what keeps them.** An
+        // undefined old layout says the contents may be thrown away, and a
+        // driver holding a compressed image does: it resets the compression
+        // metadata and the picture reads back black (measured on RADV, NAVI33,
+        // every compressed layout; the plain ones survive by luck).
         let acquire = vk::ImageMemoryBarrier::default()
             .dst_access_mask(vk::AccessFlags::SHADER_READ)
-            .old_layout(vk::ImageLayout::UNDEFINED)
+            .old_layout(if source.foreign {
+                vk::ImageLayout::GENERAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            })
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .src_queue_family_index(if source.foreign {
                 vk::QUEUE_FAMILY_FOREIGN_EXT
@@ -2142,7 +2228,7 @@ impl Converter {
             width: i32::try_from(source.width).unwrap_or(i32::MAX),
             height: i32::try_from(source.height).unwrap_or(i32::MAX),
             dither: u32::from(dither),
-            ten_bit: u32::from(target.depth.ten_bit()),
+            ten_bit: target.depth.form(),
         };
         // SAFETY: `Params` is a plain repr(C) value of four four-byte fields
         // with no padding and no pointers, so its bytes are its representation.
@@ -2191,6 +2277,40 @@ impl Converter {
                 &[cleared],
                 &[],
             );
+        }
+
+        if let Some(words) = self.pending.as_ref() {
+            let count = words.len().min(crate::colour::WORDS);
+            let bytes = count as u64 * 4;
+            // SAFETY: the mapping holds `COLOUR_BYTES`, which `count` words
+            // fit in, and nothing submitted is reading it: one conversion at
+            // a time, and the last one was collected.
+            unsafe {
+                core::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), self.staged, count * 4);
+            }
+            let region = vk::BufferCopy::default().size(bytes);
+            let ready = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(self.colour)
+                .offset(0)
+                .size(bytes);
+            // SAFETY: recording; the handles are this device's and the
+            // borrowed structures outlive the calls.
+            unsafe {
+                vk_device.cmd_copy_buffer(commands, self.staging, self.colour, &[region]);
+                vk_device.cmd_pipeline_barrier(
+                    commands,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[ready],
+                    &[],
+                );
+            }
         }
 
         // SAFETY: recording into a command buffer that has begun; every

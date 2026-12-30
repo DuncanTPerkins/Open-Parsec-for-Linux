@@ -23,6 +23,9 @@
 // Each platform has its own backends (docs/impl-plan-windows.md); the frame,
 // the generator and what an output and its pointer are build everywhere.
 #[cfg(target_os = "linux")]
+pub mod broker;
+pub mod colour;
+#[cfg(target_os = "linux")]
 pub mod convert;
 #[cfg(target_os = "linux")]
 pub mod cursor;
@@ -257,8 +260,17 @@ pub struct Plane<'a> {
 impl Plane<'_> {
     /// One row, or `None` past the end.
     pub fn row(&self, index: usize) -> Option<&[u8]> {
-        self.bytes
-            .get(index * self.stride..(index + 1) * self.stride)
+        let start = index.checked_mul(self.stride)?;
+        self.bytes.get(start..start.checked_add(self.stride)?)
+    }
+
+    fn contains_rows(&self, bytes: usize, rows: usize) -> bool {
+        self.stride >= bytes
+            && rows
+                .checked_sub(1)
+                .and_then(|last| last.checked_mul(self.stride))
+                .and_then(|offset| offset.checked_add(bytes))
+                .is_some_and(|end| end <= self.bytes.len())
     }
 }
 
@@ -284,4 +296,51 @@ pub struct Frame<'a> {
     /// Counts from zero and never repeats. The content is a function of it,
     /// which is what makes a decoded frame checkable against its source.
     pub index: u64,
+}
+
+impl Frame<'_> {
+    /// Validate a CPU upload against the encoder's allocation. A padded
+    /// source is fine, but neither plane may end before the final sample.
+    pub fn fits_nv12(&self, width: u32, height: u32) -> bool {
+        if (self.width, self.height) != (width, height) || width == 0 || height == 0 {
+            return false;
+        }
+        let (width, rows) = (width as usize, height as usize);
+        self.luma.contains_rows(width, rows)
+            && width
+                .div_ceil(2)
+                .checked_mul(2)
+                .is_some_and(|pairs| self.chroma.contains_rows(pairs, rows.div_ceil(2)))
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn nv12_upload_checks_both_strides_and_the_encoder_shape() {
+        let mut frame = Frame {
+            width: 4,
+            height: 4,
+            luma: Plane {
+                bytes: &[0; 24],
+                stride: 6,
+            },
+            chroma: Plane {
+                bytes: &[0; 8],
+                stride: 4,
+            },
+            captured_at: Time::now(),
+            index: 0,
+        };
+        assert!(frame.fits_nv12(4, 4));
+        assert!(!frame.fits_nv12(4, 2));
+        frame.chroma.bytes = &[0; 7];
+        assert!(!frame.fits_nv12(4, 4));
+        frame.chroma.bytes = &[0; 8];
+        frame.luma.stride = usize::MAX;
+        assert!(!frame.fits_nv12(4, 4));
+        assert!(frame.luma.row(1).is_none());
+    }
 }

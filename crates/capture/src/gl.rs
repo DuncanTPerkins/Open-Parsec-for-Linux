@@ -24,7 +24,7 @@
 //! deliberately neither `Send` nor `Sync`.
 
 use core::ffi::{CStr, c_void};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 
 use drm::buffer::DrmFourcc;
@@ -792,6 +792,8 @@ pub struct Converter {
     /// interface has no equivalent of one to reuse and no equivalent cost to
     /// avoid.
     summary: u32,
+    /// The colour steps the shader replays.
+    colour: u32,
 }
 
 impl core::fmt::Debug for Converter {
@@ -831,7 +833,7 @@ impl Device {
             // wrong on a buffer that is genuinely untiled.
             attributes.extend_from_slice(&[
                 names[0],
-                attrib(source.fd.unsigned_abs()),
+                attrib(source.fd.as_raw_fd().unsigned_abs()),
                 names[1],
                 attrib(plane.offset),
                 names[2],
@@ -1128,7 +1130,33 @@ impl Converter {
             }
             return Err(error);
         }
-        Ok(Self { program, summary })
+        let mut colour = 0_u32;
+        // SAFETY: a context is current and the destination is one name.
+        unsafe { (gl.GenBuffers)(1, &raw mut colour) };
+        let converter = Self {
+            program,
+            summary,
+            colour,
+        };
+        converter.set_colour(device, &crate::colour::Colour::default());
+        Ok(converter)
+    }
+
+    /// Take the steps from here on, starting with the next conversion.
+    pub fn set_colour(&self, device: &Device, colour: &crate::colour::Colour) {
+        let gl = &device.gl;
+        let words = colour.words();
+        // SAFETY: a context is current, and the words are borrowed for the
+        // call and are as long as it is told.
+        unsafe {
+            (gl.BindBuffer)(raw::SHADER_STORAGE_BUFFER, self.colour);
+            (gl.BufferData)(
+                raw::SHADER_STORAGE_BUFFER,
+                size_of_val(words.as_slice()) as isize,
+                words.as_ptr().cast(),
+                raw::DYNAMIC_READ,
+            );
+        }
     }
 
     /// Compile and link the shader, reporting its log if it will not build.
@@ -1224,6 +1252,7 @@ impl Converter {
             // from three so the full-chroma entry's third plane could take
             // the binding beside the other two; this tier compiles only the
             // subsampled entry, and the binding index still has to agree.
+            (gl.BindBufferBase)(raw::SHADER_STORAGE_BUFFER, 6, self.colour);
             (gl.BindBufferBase)(raw::SHADER_STORAGE_BUFFER, 4, self.summary);
 
             (gl.Uniform2i)(
@@ -1236,7 +1265,7 @@ impl Converter {
             // rather than at link time: one program serves both, and a stale
             // uniform would convert with the other depth's range constants and
             // produce a picture that is merely a little washed out.
-            (gl.Uniform1ui)(2, u32::from(target.depth.ten_bit()));
+            (gl.Uniform1ui)(2, target.depth.form());
 
             (gl.DispatchCompute)(groups_x, groups_y, 1);
             (gl.MemoryBarrier)(raw::AFTER_DISPATCH);
@@ -1257,6 +1286,7 @@ impl Converter {
         // them, because every run here waits before it returns.
         unsafe {
             (device.gl.DeleteBuffers)(1, &raw const self.summary);
+            (device.gl.DeleteBuffers)(1, &raw const self.colour);
             (device.gl.DeleteProgram)(self.program);
         }
     }

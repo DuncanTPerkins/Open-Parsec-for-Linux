@@ -41,6 +41,8 @@ enum Choice {
 
 /// One guest's view of the pointer.
 pub struct Sender {
+    pub(crate) stream: u8,
+    entering: bool,
     /// Whether the peer said it keeps pictures. **Not assumed**: a peer that
     /// did not say so gets the picture every time.
     caching: bool,
@@ -106,6 +108,8 @@ impl Default for Sender {
 impl Sender {
     pub fn new() -> Self {
         Self {
+            stream: 0,
+            entering: false,
             caching: false,
             held: [(0, 0, 0); CAPACITY],
             count: 0,
@@ -131,6 +135,11 @@ impl Sender {
     /// does not is shown a refused shape: without it, its input is dropped and
     /// **nothing happens**, which is indistinguishable from a session that has
     /// stopped responding (docs/05-host.md section 7.1).
+    pub(crate) fn reenter(&mut self) {
+        self.seen = None;
+        self.entering = true;
+        self.count = 0;
+    }
     pub fn next(&mut self, seat: &SeatHold, holds: bool) -> Option<&[u8]> {
         let generation = seat.pointer_generation();
         // **The change of turn is an update in its own right.** It owes a
@@ -190,13 +199,19 @@ impl Sender {
     /// Split from [`Sender::next`] so the decision can be exercised without a
     /// seat and without a display.
     fn update(&mut self, state: PointerState) -> Option<&[u8]> {
+        // The last sample from an inactive head can still be hidden while
+        // the compositor is moving the cursor onto its plane.
+        if self.entering && state.hidden {
+            return None;
+        }
+        self.entering = false;
         let state = if self.refusing {
             self.refuse(state)
         } else {
             state
         };
         let update = Update {
-            stream: 0,
+            stream: self.stream,
             x: state.x,
             y: state.y,
             hot_x: state.hot_x,
@@ -207,7 +222,8 @@ impl Sender {
             // pointer to aim, and it is why it is debounced before it is set
             // (crate::stream) rather than following the hardware plane
             // directly.
-            hidden: state.hidden,
+            hidden: state.hidden
+                && std::env::var("OPEN_PARSEC_VISIBLE_CURSOR").as_deref() != Ok("1"),
             // **The intent, where the display has a source for it** -- the
             // system's show state, or a pointer with nothing to see -- and
             // false from one that has none.
@@ -353,6 +369,16 @@ mod tests {
 
     use cursor::Flags;
 
+    #[test]
+    fn captured_pointer_requests_relative_motion_independently_of_visibility() {
+        let mut sender = sender(false);
+        let mut grabbed = state(7);
+        grabbed.hidden = true;
+        grabbed.relative = true;
+        let message = sender.update(grabbed).expect("update");
+        assert!(flags(message).contains(Flags::RELATIVE));
+    }
+
     fn stock_shape() -> Refused {
         Refused {
             png: std::vec![9, 8, 7, 6],
@@ -419,6 +445,18 @@ mod tests {
             assert!(flags(message).contains(Flags::IMAGE));
             assert!(!flags(message).contains(Flags::CACHED));
         }
+    }
+
+    #[test]
+    fn reenter_ignores_stale_hidden_and_resends_the_shape() {
+        let mut sender = sender(true);
+        sender.update(state(7)).unwrap();
+        sender.reenter();
+        let mut stale = state(7);
+        stale.hidden = true;
+        assert!(sender.update(stale).is_none());
+        assert!(flags(sender.update(state(7)).unwrap()).contains(Flags::IMAGE));
+        assert!(sender.update(stale).is_some());
     }
 
     /// One that does is sent the picture once and its name afterwards.

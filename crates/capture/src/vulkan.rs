@@ -10,7 +10,7 @@
 //! system memory, which is the thing this whole path exists to avoid.
 
 use std::ffi::CStr;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -419,9 +419,12 @@ impl Device {
             // SAFETY: the chain is built from stack values that outlive the
             // call, and the device came from this instance.
             unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
-            if drm.has_primary != 0
+            if (drm.has_primary != 0
                 && u32::try_from(drm.primary_major) == Ok(major)
-                && u32::try_from(drm.primary_minor) == Ok(minor)
+                && u32::try_from(drm.primary_minor) == Ok(minor))
+                || (drm.has_render != 0
+                    && u32::try_from(drm.render_major) == Ok(major)
+                    && u32::try_from(drm.render_minor) == Ok(minor))
             {
                 return Ok(physical);
             }
@@ -728,16 +731,19 @@ fn pixel_format(fourcc: Fourcc) -> Option<vk::Format> {
         // and blue exchanged has no layout of its own in this interface and is
         // left unnamed until a desktop is seen scanning it out.
         Fourcc::ABGR16161616 | Fourcc::XBGR16161616 => vk::Format::R16G16B16A16_UNORM,
+        // The same order as half floats, the other sixteen-bit layout a
+        // compositor can draw into. Zero to one is the same range; anything
+        // brighter is clamped where the planes are stored.
+        Fourcc::ABGR16161616F | Fourcc::XBGR16161616F => vk::Format::R16G16B16A16_SFLOAT,
         _ => return None,
     })
 }
 
 /// How many bytes one pixel of an imported layout takes.
 pub fn bytes_per_pixel(format: vk::Format) -> u32 {
-    if format == vk::Format::R16G16B16A16_UNORM {
-        8
-    } else {
-        4
+    match format {
+        vk::Format::R16G16B16A16_UNORM | vk::Format::R16G16B16A16_SFLOAT => 8,
+        _ => 4,
     }
 }
 
@@ -771,17 +777,95 @@ impl core::fmt::Debug for Imported {
 }
 
 impl Device {
-    /// Import a captured framebuffer.
-    ///
-    /// **The descriptor is consumed on success.** This interface takes
-    /// ownership of an imported descriptor, so closing it here as well would
-    /// close a descriptor the driver still holds.
+    /// Single-plane SDR formats the sampler can import from a portal.
+    pub fn portal_formats(&self) -> Vec<(Fourcc, u64)> {
+        let mut result = Vec::new();
+        for fourcc in [
+            Fourcc::XRGB8888,
+            Fourcc::ARGB8888,
+            Fourcc::XBGR8888,
+            Fourcc::ABGR8888,
+        ] {
+            let Some(format) = pixel_format(fourcc) else {
+                continue;
+            };
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+            let mut properties = vk::FormatProperties2::default().push_next(&mut list);
+            // SAFETY: query the count first, then supply that many writable entries.
+            unsafe {
+                self.instance.get_physical_device_format_properties2(
+                    self.physical,
+                    format,
+                    &mut properties,
+                )
+            };
+            let mut items = vec![
+                vk::DrmFormatModifierPropertiesEXT::default();
+                list.drm_format_modifier_count as usize
+            ];
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
+                .drm_format_modifier_properties(&mut items);
+            let mut properties = vk::FormatProperties2::default().push_next(&mut list);
+            // SAFETY: the list and storage are alive until the query returns.
+            unsafe {
+                self.instance.get_physical_device_format_properties2(
+                    self.physical,
+                    format,
+                    &mut properties,
+                )
+            };
+            let count = list.drm_format_modifier_count as usize;
+            for item in items.into_iter().take(count) {
+                let required =
+                    vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_SRC;
+                if item.drm_format_modifier_plane_count != 1
+                    || !item.drm_format_modifier_tiling_features.contains(required)
+                {
+                    continue;
+                }
+                let mut modifier = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+                    .drm_format_modifier(item.drm_format_modifier)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                    .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+                let info = vk::PhysicalDeviceImageFormatInfo2::default()
+                    .format(format)
+                    .ty(vk::ImageType::TYPE_2D)
+                    .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                    .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC)
+                    .push_next(&mut modifier)
+                    .push_next(&mut external);
+                let mut support = vk::ExternalImageFormatProperties::default();
+                let mut props = vk::ImageFormatProperties2::default().push_next(&mut support);
+                // SAFETY: both pNext chains are live for the duration of the query.
+                let queried = unsafe {
+                    self.instance.get_physical_device_image_format_properties2(
+                        self.physical,
+                        &info,
+                        &mut props,
+                    )
+                };
+                if queried.is_ok()
+                    && support
+                        .external_memory_properties
+                        .external_memory_features
+                        .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+                {
+                    result.push((fourcc, item.drm_format_modifier));
+                }
+            }
+        }
+        result
+    }
+
+    /// Import a captured framebuffer. The descriptor is owned until Vulkan
+    /// accepts it, including errors before the memory allocation.
     ///
     /// The tiling modifier and the per-plane pitches are handed over rather
     /// than inferred. That is the whole reason for choosing this interface:
     /// both drivers here scan out of something tiled or compressed, and a
     /// buffer read as though it were plain rows is garbage.
-    pub fn import(&self, source: &Imports<'_>) -> Result<Imported, Error> {
+    pub fn import(&self, source: Imports<'_>) -> Result<Imported, Error> {
         let format = pixel_format(source.format).ok_or(Error::UnknownFormat(source.format))?;
 
         let layouts: Vec<vk::SubresourceLayout> = source
@@ -841,7 +925,12 @@ impl Device {
     }
 
     /// Take the descriptor's memory and bind the image to it.
-    fn bind_imported(&self, image: vk::Image, fd: RawFd) -> Result<vk::DeviceMemory, Error> {
+    fn bind_imported(
+        &self,
+        image: vk::Image,
+        descriptor: OwnedFd,
+    ) -> Result<vk::DeviceMemory, Error> {
+        let fd = descriptor.as_raw_fd();
         let external = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
         // What the driver will accept for this descriptor, intersected with
         // what the image needs. Choosing from either alone picks a type the
@@ -880,6 +969,7 @@ impl Device {
         // SAFETY: the chain outlives the call. On success the driver owns the
         // descriptor; on failure it does not, and the caller still holds it.
         let memory = unsafe { self.device.allocate_memory(&allocate, None) }.map_err(driver)?;
+        let _ = descriptor.into_raw_fd(); // Vulkan now owns the fd, even if binding fails.
         // SAFETY: both handles are this device's and neither is bound yet.
         match unsafe { self.device.bind_image_memory(image, memory, 0) } {
             Ok(()) => Ok(memory),
@@ -1033,11 +1123,12 @@ impl Device {
         // **The image was last written by the display, which is not this
         // interface at all.** Naming that as the previous owner is what makes
         // the contents legible; claiming it was ours lets a driver assume a
-        // layout it never had.
+        // layout it never had. The old layout is named for the same reason:
+        // an undefined one lets a driver discard a compressed picture.
         let acquire = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::empty())
             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-            .old_layout(vk::ImageLayout::UNDEFINED)
+            .old_layout(vk::ImageLayout::GENERAL)
             .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
             .dst_queue_family_index(self.queue_family)
@@ -1123,7 +1214,7 @@ pub struct Imports<'a> {
     pub height: u32,
     pub format: Fourcc,
     pub modifier: u64,
-    pub fd: RawFd,
+    pub fd: OwnedFd,
     pub planes: &'a [PlaneLayout],
 }
 
@@ -1398,6 +1489,10 @@ mod tests {
         assert_eq!(
             super::pixel_format(Fourcc::ABGR16161616),
             Some(vk::Format::R16G16B16A16_UNORM)
+        );
+        assert_eq!(
+            super::pixel_format(Fourcc::XBGR16161616F),
+            Some(vk::Format::R16G16B16A16_SFLOAT)
         );
         // Something nothing here scans out has no import rather than a guess.
         assert_eq!(super::pixel_format(Fourcc::of(*b"YUYV")), None);

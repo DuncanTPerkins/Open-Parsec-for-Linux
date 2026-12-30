@@ -37,7 +37,7 @@
 //!     are transients** -- see the warning below -- so the conclusion wants
 //!     re-measuring at length before it is relied on.
 
-use std::os::fd::{AsFd, IntoRawFd};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 
 use lowlat_capture::convert::{Converter, Nv12};
@@ -93,12 +93,12 @@ fn main() {
         .export(first)
         .unwrap_or_else(|error| fail(&format!("export: {error}")));
     let source = device
-        .import(&Imports {
+        .import(Imports {
             width: fb.width,
             height: fb.height,
             format: fb.format,
             modifier: fb.modifier.map_or(0, u64::from),
-            fd: fd.into_raw_fd(),
+            fd,
             planes: &planes,
         })
         .unwrap_or_else(|error| fail(&format!("import: {error}")));

@@ -31,7 +31,7 @@
 //! duplicate by construction, so what changes between pictures is the delay
 //! and nothing else.
 
-use std::os::fd::{AsFd, IntoRawFd};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -137,12 +137,12 @@ fn main() {
         .export(first)
         .unwrap_or_else(|error| fail(&format!("export: {error}")));
     let source = device
-        .import(&Imports {
+        .import(Imports {
             width: fb.width,
             height: fb.height,
             format: fb.format,
             modifier: fb.modifier.map_or(0, u64::from),
-            fd: fd.into_raw_fd(),
+            fd,
             planes: &planes,
         })
         .unwrap_or_else(|error| fail(&format!("import: {error}")));

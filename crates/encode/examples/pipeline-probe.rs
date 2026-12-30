@@ -24,7 +24,6 @@
 //! rather than the probe's.
 
 use std::io::Write;
-use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
 
 use lowlat_capture::convert::{Converter, Depth, Layout};
@@ -76,12 +75,12 @@ fn main() {
         .export(first)
         .unwrap_or_else(|e| fail(&format!("export capture: {e}")));
     let imported = device
-        .import(&Imports {
+        .import(Imports {
             width: fb.width,
             height: fb.height,
             format: fb.format,
             modifier: fb.modifier.map_or(0, u64::from),
-            fd: fd.into_raw_fd(),
+            fd,
             planes: &planes,
         })
         .unwrap_or_else(|e| fail(&format!("import capture: {e}")));
@@ -161,7 +160,7 @@ fn main() {
 
     // SAFETY: a context is current on this thread, the descriptor was exported
     // for the platform's opaque kind, and the size is the whole allocation.
-    let external = unsafe { cuda.import(frame_fd, bytes) }
+    let external = unsafe { cuda.import(&import_context, frame_fd, bytes) }
         .unwrap_or_else(|e| fail(&format!("take the frame: {e}")));
     let plane = external
         .plane(0, bytes, exported.pitch as usize)

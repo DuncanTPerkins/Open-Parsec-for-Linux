@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use lowlat_capture::colour::{Colour, Reader};
 use lowlat_capture::convert::{Converter, Nv12};
 use lowlat_capture::cursor::{Pointer, Watcher};
 use lowlat_capture::desktop::Placement;
@@ -158,12 +159,14 @@ impl From<vulkan::Error> for Error {
 /// imported. A backend matches its own and refuses the other, which is the
 /// same shape as a frame arriving for a pipeline that cannot take it.
 pub enum Registration {
+    /// The software encoder reads this slot back only if it can accept it.
+    Software,
     /// An address registered with the vendor runtime.
     Vendor {
         input: lowlat_encode::nvenc::Input,
         /// Kept because releasing it invalidates the address the encoder
         /// holds.
-        _taken: lowlat_encode::cuda::External,
+        _taken: lowlat_encode::cuda::Plane,
     },
     /// A surface the display interface imported from the same allocation.
     Open { surface: u32 },
@@ -174,6 +177,7 @@ pub enum Registration {
 impl core::fmt::Debug for Registration {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Software => f.write_str("Software"),
             Self::Vendor { .. } => f.write_str("Vendor"),
             Self::Open { surface } => write!(f, "Open({surface})"),
             Self::Vulkan { slot } => write!(f, "Vulkan({slot})"),
@@ -230,6 +234,8 @@ impl Slot {
 /// A closure would put each caller in the position of knowing which pairs
 /// work, which is exactly the knowledge that has to live in one place.
 pub enum Register<'a> {
+    /// Convert to NV12 without exporting or registering a hardware surface.
+    Software,
     /// The vendor runtime, which takes an address it was told about.
     Vendor(&'a lowlat_encode::nvenc::Encoder<'a>),
     /// The display stack's encoder, which takes a descriptor.
@@ -253,6 +259,7 @@ pub enum Register<'a> {
 impl core::fmt::Debug for Register<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Software => f.write_str("Software"),
             Self::Vendor(_) => f.write_str("Vendor"),
             Self::Open(_) => f.write_str("Open"),
             Self::VulkanRing { targets, .. } => write!(f, "VulkanRing({})", targets.len()),
@@ -280,6 +287,136 @@ struct Vulkan {
     converter: Converter,
     imports: HashMap<u64, vulkan::Imported>,
     targets: Vec<Slot>,
+}
+
+impl Vulkan {
+    fn release(&mut self) {
+        for (_, imported) in self.imports.drain() {
+            self.device.release(imported);
+        }
+        for target in self.targets.drain(..) {
+            match target {
+                Slot::Nv12(target) => self.device.release_nv12(target.frame),
+                Slot::Planar444(target) => self.device.release_planar_444(target.frame),
+                Slot::Packed444(target) => self.device.release_packed_444(target.frame),
+            }
+        }
+    }
+}
+
+/// Conversion of portal-owned images. This never opens a KMS device.
+pub(crate) struct PortalGpu {
+    vk: Box<Vulkan>,
+    size: (u32, u32),
+    formats: Vec<(scanout::Fourcc, u64)>,
+    layout: Option<(scanout::Fourcc, u64, u32, u32)>,
+    pending: std::collections::VecDeque<usize>,
+    current: Option<usize>,
+}
+
+impl PortalGpu {
+    pub(crate) fn new(
+        node: &std::path::Path,
+        size: (u32, u32),
+        depth: usize,
+        register: Register<'_>,
+    ) -> Result<Self, Error> {
+        let Pipeline::Vulkan(vk) =
+            Display::build_vulkan(node, depth, Default::default(), false, size, &register)?
+        else {
+            return Err(Error::NotTogether);
+        };
+        let formats = vk.device.portal_formats();
+        Ok(Self {
+            vk,
+            size,
+            formats,
+            layout: None,
+            pending: std::collections::VecDeque::with_capacity(depth),
+            current: None,
+        })
+    }
+
+    pub(crate) fn convert(
+        &mut self,
+        fd: OwnedFd,
+        format: scanout::Fourcc,
+        modifier: u64,
+        plane: PlaneLayout,
+        pending: usize,
+    ) -> Result<(), Error> {
+        let layout = (format, modifier, plane.offset, plane.pitch);
+        if !self.formats.contains(&(format, modifier)) {
+            return Err(Error::NotTogether);
+        }
+        let key = scanout::identity(&fd).ok_or(Error::Register)?;
+        if self.layout != Some(layout)
+            || (self.vk.imports.len() >= IMPORTS && !self.vk.imports.contains_key(&key))
+        {
+            for (_, image) in self.vk.imports.drain() {
+                self.vk.device.release(image);
+            }
+            self.layout = Some(layout);
+        }
+        self.retire(pending);
+        let vk = &mut self.vk;
+        if let std::collections::hash_map::Entry::Vacant(entry) = vk.imports.entry(key) {
+            let (width, height) = self.size;
+            entry.insert(vk.device.import(Imports {
+                width,
+                height,
+                format,
+                modifier,
+                fd,
+                planes: &[plane],
+            })?);
+        }
+        // The next request implicitly releases this source buffer back to
+        // PipeWire. Complete the read before the caller can send it.
+        let slot = (0..vk.targets.len())
+            .find(|i| !self.pending.contains(i))
+            .ok_or(Error::Register)?;
+        if let Err(error) = vk.converter.run(
+            &vk.device,
+            &vk.imports[&key],
+            &vk.targets[slot].target(),
+            false,
+        ) {
+            // A timed-out conversion may still be reading the leased buffer.
+            // release waits for the queue before returning it to PipeWire.
+            if let Some(image) = vk.imports.remove(&key) {
+                vk.device.release(image);
+            }
+            return Err(error.into());
+        }
+        self.current = Some(slot);
+        Ok(())
+    }
+
+    pub(crate) fn presented(&self) -> Option<&Registration> {
+        Some(self.vk.targets[self.current?].registration())
+    }
+
+    fn retire(&mut self, pending: usize) {
+        while self.pending.len() > pending {
+            self.pending.pop_front();
+        }
+    }
+
+    pub(crate) fn submitted(&mut self, pending: usize) {
+        // Repeats can share a read-only target. Keep its slot protected
+        // until the last encoder submission that references it has retired.
+        self.retire(pending);
+        if let Some(slot) = self.current {
+            self.pending.push_back(slot);
+        }
+    }
+}
+
+impl Drop for PortalGpu {
+    fn drop(&mut self) {
+        self.vk.release();
+    }
 }
 
 /// The other interface's half.
@@ -344,36 +481,17 @@ impl Pipeline {
 
     /// Import a captured buffer under a key.
     ///
-    /// **The two interfaces disagree about the descriptor and it is not
-    /// cosmetic.** The first takes ownership on success; the second duplicates
-    /// what it needs and leaves it here. Getting it the wrong way round leaks
-    /// one a frame or closes one the driver still holds.
-    fn take(&mut self, key: u64, fd: OwnedFd, source: Imports<'_>) -> Result<(), Error> {
+    fn take(&mut self, key: u64, source: Imports<'_>) -> Result<(), Error> {
         match self {
             Self::Vulkan(vk) => {
-                let source = Imports {
-                    fd: <OwnedFd as std::os::fd::IntoRawFd>::into_raw_fd(fd),
-                    ..source
-                };
-                let imported = vk.device.import(&source)?;
-                vk.imports.insert(key, imported);
+                vk.imports.insert(key, vk.device.import(source)?);
             }
             Self::VulkanRing(ring) => {
-                let source = Imports {
-                    fd: <OwnedFd as std::os::fd::IntoRawFd>::into_raw_fd(fd),
-                    ..source
-                };
-                let imported = ring.device.import(&source)?;
-                ring.imports.insert(key, imported);
+                ring.imports.insert(key, ring.device.import(source)?);
             }
             Self::Gl(gl) => {
-                let source = Imports {
-                    fd: std::os::fd::AsRawFd::as_raw_fd(&fd),
-                    ..source
-                };
-                let imported = gl.device.import(&source).map_err(Error::Gl)?;
-                drop(fd);
-                gl.imports.insert(key, imported);
+                gl.imports
+                    .insert(key, gl.device.import(&source).map_err(Error::Gl)?);
             }
         }
         Ok(())
@@ -437,6 +555,15 @@ impl Pipeline {
                 gl.ready = Some(digest);
                 Ok(())
             }
+        }
+    }
+
+    /// Convert from here on with these colour steps.
+    fn set_colour(&mut self, colour: &Colour) {
+        match self {
+            Self::Vulkan(vk) => vk.converter.set_colour(colour),
+            Self::VulkanRing(ring) => ring.converter.set_colour(colour),
+            Self::Gl(gl) => gl.converter.set_colour(&gl.device, colour),
         }
     }
 
@@ -529,16 +656,7 @@ impl Pipeline {
     fn release(&mut self, card: &Card) {
         match self {
             Self::Vulkan(vk) => {
-                for (_, imported) in vk.imports.drain() {
-                    vk.device.release(imported);
-                }
-                for target in vk.targets.drain(..) {
-                    match target {
-                        Slot::Nv12(target) => vk.device.release_nv12(target.frame),
-                        Slot::Planar444(target) => vk.device.release_planar_444(target.frame),
-                        Slot::Packed444(target) => vk.device.release_packed_444(target.frame),
-                    }
-                }
+                vk.release();
             }
             Self::VulkanRing(ring) => {
                 // The targets are the encoder's pictures; releasing them is
@@ -631,6 +749,14 @@ pub struct Display {
     /// for an answer that does not change.
     cursor_plane: Option<CursorPlane>,
     cursor: Watcher,
+    /// What the picture's and the pointer's numbers mean. Absent where the
+    /// device will not say, and then both are taken as plain SDR.
+    colour: Option<Reader>,
+    cursor_colour: Option<Reader>,
+    /// The connector alone, and how bright its session draws SDR white and
+    /// black.
+    connector: Option<String>,
+    levels: Option<(u32, u32)>,
     /// Latched when the display changed size, and taken by the loop.
     resized: bool,
     /// What is being captured, by the name one is asked for by.
@@ -734,9 +860,14 @@ impl Display {
             }
         } else {
             match backend {
-                Some(lowlat_capture::Backend::Vulkan) => {
-                    Self::build_vulkan(&node, depth, colour, chroma_444, shape, &register)
-                }
+                Some(lowlat_capture::Backend::Vulkan) => Self::build_vulkan(
+                    &node,
+                    depth,
+                    colour,
+                    chroma_444,
+                    (shape.width, shape.height),
+                    &register,
+                ),
                 Some(lowlat_capture::Backend::Gl) => {
                     Self::build_gl(&node, &card, depth, colour, chroma_444, shape, &register)
                 }
@@ -749,7 +880,14 @@ impl Display {
                 // quietly converting on the wrong interface is a measurement
                 // nobody can trust and a latency nobody asked for.
                 None => {
-                    match Self::build_vulkan(&node, depth, colour, chroma_444, shape, &register) {
+                    match Self::build_vulkan(
+                        &node,
+                        depth,
+                        colour,
+                        chroma_444,
+                        (shape.width, shape.height),
+                        &register,
+                    ) {
                         Err(Error::Convert(
                             vulkan::Error::NoLoader | vulkan::Error::NoDeviceForNode,
                         )) => {
@@ -792,9 +930,28 @@ impl Display {
             pipeline.depth()
         );
 
+        let colour = Reader::new(&card, layout.primary_plane, layout.primary_plane);
+        if colour.is_none() {
+            lowlat_common::log_warn!(
+                "display: the display's colour settings cannot be read; HDR would look washed out"
+            );
+        }
+        let cursor_colour = layout
+            .cursor_plane
+            .as_ref()
+            .and_then(|at| Reader::new(&card, at.plane, layout.primary_plane));
+        let levels = layout
+            .connector
+            .as_deref()
+            .and_then(lowlat_capture::desktop::levels_of);
+
         Ok(Self {
             card,
             pipeline,
+            colour,
+            cursor_colour,
+            connector: layout.connector.clone(),
+            levels,
             plane: layout.primary_plane,
             crtc_index: layout.crtc_index,
             shape,
@@ -822,7 +979,7 @@ impl Display {
         depth: usize,
         colour: lowlat_capture::convert::Depth,
         chroma_444: bool,
-        shape: Shape,
+        (width, height): (u32, u32),
         register: &Register<'_>,
     ) -> Result<Pipeline, Error> {
         let device = vulkan::Device::for_display(node)?;
@@ -837,11 +994,13 @@ impl Display {
             // was allocated, just not with what is reading it.
             let slot = match (chroma_444, register) {
                 (false, _) => {
-                    let frame = device.allocate_planar(shape.width, shape.height, colour)?;
+                    let frame = device.allocate_planar(width, height, colour)?;
                     let registration = match register {
                         // Each encoder is handed the descriptor kind it has a
                         // name for; the allocation is built able to produce
                         // either.
+                        Register::Software if !colour.ten_bit() => Ok(Registration::Software),
+                        Register::Software => Err(Error::NotTogether),
                         Register::Vendor(encoder) => {
                             let (fd, exported) = device.export_nv12(&frame, false)?;
                             Self::register_vendor(encoder, fd, &exported)
@@ -864,7 +1023,7 @@ impl Display {
                 // descriptor leaves by the handle that runtime has a name
                 // for, which has none for the display interface's kind.
                 (true, Register::Vendor(encoder)) => {
-                    let frame = device.allocate_planar_444(shape.width, shape.height, colour)?;
+                    let frame = device.allocate_planar_444(width, height, colour)?;
                     let (fd, exported) = device.export_planar_444(&frame, false)?;
                     let registration = Self::register_vendor(encoder, fd, &exported)?;
                     Slot::Planar444(Target {
@@ -892,7 +1051,7 @@ impl Display {
                     // seconds. Nothing refuses it and the luma stays perfect
                     // throughout, which is what makes it look like a decoder
                     // fault rather than an allocation one.
-                    let (wide, tall) = lowlat_encode::h265::coded_size(shape.width, shape.height);
+                    let (wide, tall) = lowlat_encode::h265::coded_size(width, height);
                     let frame = device.allocate_packed_444(wide, tall, colour)?;
                     let (fd, exported) = device.export_packed_444(&frame, true)?;
                     let registration =
@@ -905,7 +1064,9 @@ impl Display {
                 // The third interface codes no full chroma on any measured
                 // part, so the pairing is refused rather than silently built
                 // subsampled.
-                (true, Register::VulkanRing { .. }) => return Err(Error::NotTogether),
+                (true, Register::VulkanRing { .. } | Register::Software) => {
+                    return Err(Error::NotTogether);
+                }
             };
             targets.push(slot);
         }
@@ -917,13 +1078,8 @@ impl Display {
         })))
     }
 
-    /// The other interface, whose targets are views of regions the display
-    /// device allocated.
-    ///
-    /// **It reaches one encoder, and the other is refused here.** The vendor
-    /// runtime takes an address it was told about, which means importing this
-    /// allocation through that vendor's own compute interface; that interface
-    /// has no name for a descriptor this one can produce.
+    /// GL can import a linear surface for VA-API or provide ordinary NV12
+    /// textures for the CPU encoder. NVENC needs a CUDA registration.
     fn build_gl(
         node: &std::path::Path,
         card: &Card,
@@ -933,9 +1089,9 @@ impl Display {
         shape: Shape,
         register: &Register<'_>,
     ) -> Result<Pipeline, Error> {
-        let Register::Open(display) = register else {
+        if !matches!(register, Register::Open(_) | Register::Software) {
             return Err(Error::NotTogether);
-        };
+        }
         // **This tier codes eight bits at half-resolution chroma and says
         // so.** Its targets are named by the display interface as a two-plane
         // eight-bit layout, and the parts old enough to need this tier encode
@@ -957,6 +1113,13 @@ impl Display {
         let mut targets = Vec::with_capacity(depth);
         let mut regions = Vec::with_capacity(depth);
         for _ in 0..depth {
+            let Register::Open(display) = register else {
+                targets.push(Target {
+                    frame: device.allocate_nv12(width, height).map_err(Error::Gl)?,
+                    registration: Registration::Software,
+                });
+                continue;
+            };
             let (region, fd) = card.allocate_linear(width, height / 2 * 3)?;
             let frame = device
                 .import_nv12(
@@ -1140,14 +1303,13 @@ impl Display {
         // **Asked for nothing means the main screen, not the first one found.**
         // Walking the devices in order answers with whichever card the kernel
         // enumerated first, which on a machine with two is a coin flip and on
-        // this one picks the secondary screen. The desktop's own corner is the
-        // signal that is really there, and a session that cannot say leaves the
-        // walk to decide as before.
+        // this one picks the secondary screen. The session knows which one is
+        // main, and one that cannot say leaves the walk to decide as before.
         if wanted.is_none()
-            && let Some(primary) = lowlat_capture::desktop::at_origin()
+            && let Some(primary) = lowlat_capture::desktop::main_screen()
             && let Ok(found) = Self::walk(Some(&primary))
         {
-            lowlat_common::log_info!("display: {primary} is at the desktop's corner, taking it");
+            lowlat_common::log_info!("display: {primary} is the main screen, taking it");
             return Ok(found);
         }
         Self::walk(wanted)
@@ -1210,11 +1372,12 @@ impl Display {
                     node.display()
                 );
             }
-        }
-        // **Refused rather than fallen back on.** Capturing a different screen
-        // from the one asked for looks like the selection working, and the
-        // person who asked is the one least able to see that it did not.
-        if let Some(wanted) = wanted {
+        } else if let Some(wanted) = wanted {
+            // **Refused rather than fallen back on.** Capturing a different
+            // screen from the one asked for looks like the selection working,
+            // and the person who asked is the one least able to see that it
+            // did not. Only where nothing failed: an output that is lit and
+            // unreadable was named above, and is not dark.
             lowlat_common::log_warn!("display: no output named {wanted} is lit");
         }
         Err(Error::Capture(last))
@@ -1251,7 +1414,8 @@ impl Display {
         // SAFETY: the encoder's context is current on this thread, the
         // descriptor was exported for the platform's opaque kind, and the size
         // is the whole allocation behind it.
-        let taken = unsafe { cuda.import(fd, bytes) }.map_err(|_| Error::Register)?;
+        let taken =
+            unsafe { cuda.import(encoder.context(), fd, bytes) }.map_err(|_| Error::Register)?;
         let plane = taken
             .plane(0, bytes, exported.pitch as usize)
             .map_err(|_| Error::Register)?;
@@ -1260,7 +1424,7 @@ impl Display {
             .map_err(|_| Error::Register)?;
         Ok(Registration::Vendor {
             input,
-            _taken: taken,
+            _taken: plane,
         })
     }
 
@@ -1285,6 +1449,24 @@ impl Display {
     pub fn presented(&self) -> Option<&Registration> {
         let slot = self.next.checked_sub(1)? % self.pipeline.depth().max(1);
         self.pipeline.registration(slot)
+    }
+
+    /// Read a completed 8-bit conversion for an encoder without GPU input.
+    pub(crate) fn read_nv12(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let slot = self.next.checked_sub(1).ok_or(Error::Register)? % self.pipeline.depth().max(1);
+        match &self.pipeline {
+            Pipeline::Vulkan(vk) => {
+                let Some(Slot::Nv12(target)) = vk.targets.get(slot) else {
+                    return Err(Error::Register);
+                };
+                vk.device.read_nv12(&target.frame).map_err(Error::Convert)
+            }
+            Pipeline::Gl(gl) => {
+                let target = gl.targets.get(slot).ok_or(Error::Register)?;
+                gl.device.read_nv12(&target.frame).map_err(Error::Gl)
+            }
+            Pipeline::VulkanRing(_) => Err(Error::NotTogether),
+        }
     }
 
     /// Submit the conversion of what the display is showing now.
@@ -1329,6 +1511,16 @@ impl Display {
         }
 
         let key = self.ensure_import(&fb)?;
+
+        let connector = self.connector.as_deref();
+        self.levels = connector
+            .and_then(lowlat_capture::desktop::told_levels)
+            .or(self.levels);
+        if let Some(colour) = self.colour.as_mut()
+            && colour.refresh(&self.card, self.levels)
+        {
+            self.pipeline.set_colour(colour.colour());
+        }
 
         // The slot is chosen and the cursor advanced before anything is
         // borrowed out of the targets, because the registration handed back
@@ -1402,15 +1594,12 @@ impl Display {
             .collect();
         self.pipeline.take(
             key,
-            fd,
             Imports {
                 width: fb.width,
                 height: fb.height,
                 format: fb.format,
                 modifier: fb.modifier.map_or(0, u64::from),
-                // Replaced inside, because the two interfaces differ over who
-                // owns it.
-                fd: -1,
+                fd,
                 planes: &planes,
             },
         )?;
@@ -1436,6 +1625,11 @@ impl Display {
     /// the same thing to a peer: do not draw one.
     pub fn pointer(&mut self) -> Option<Pointer> {
         let at = self.cursor_plane.as_ref()?;
+        if let Some(colour) = self.cursor_colour.as_mut()
+            && colour.refresh(&self.card, self.levels)
+        {
+            self.cursor.set_colour(colour.colour());
+        }
         match self.cursor.read(&self.card, at) {
             Ok(pointer) => pointer,
             Err(error) => {

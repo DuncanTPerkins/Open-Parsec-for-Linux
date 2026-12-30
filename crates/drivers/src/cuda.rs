@@ -712,12 +712,16 @@ impl Cuda {
 
     /// Retain the device's primary context.
     pub fn retain_primary(&self, device: &Device) -> Result<Context> {
+        self.retain(device.handle)
+    }
+
+    fn retain(&self, device: CUdevice) -> Result<Context> {
         let mut raw: CUcontext = core::ptr::null_mut();
         // SAFETY: the pointer is to a live local for the duration of the call.
-        check(unsafe { (self.primary_ctx_retain)(&raw mut raw, device.handle) })?;
+        check(unsafe { (self.primary_ctx_retain)(&raw mut raw, device) })?;
         Ok(Context {
             raw,
-            device: device.handle,
+            device,
             release: self.primary_ctx_release,
             push_current: self.ctx_push_current,
             pop_current: self.ctx_pop_current,
