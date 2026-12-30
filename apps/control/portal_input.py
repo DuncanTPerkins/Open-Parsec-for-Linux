@@ -8,6 +8,7 @@ import socket
 import stat
 import struct
 import threading
+import time
 
 # libei.so.1 public ABI. Require region mapping support (libei >= 1.1).
 REL, ABS, KEY, SCROLL, BUTTON = 1, 2, 4, 16, 32
@@ -112,8 +113,17 @@ def _region(api, device, stream):
         if mapping:
             if api.ei_region_get_mapping_id(region) != mapping.encode('utf-8'):
                 continue
-        elif tuple(stream.get('position', ())) != rect[:2] or tuple(stream.get('size', ())) != rect[2:]:
+        elif tuple(stream.get('position', ())) != rect[:2]:
             continue
+        elif tuple(stream.get('size', ())) != rect[2:]:
+            # KWin replaces the absolute pointer device on a mode change.
+            # Match the same origin and expected logical size, allowing for
+            # fractional scaling rounded to a Wayland fixed-point number.
+            expected = stream.get('resizing')
+            if not expected or time.monotonic() > expected[0] or any(
+                    abs(a - b) > 4 for a, b in zip(rect[2:], expected[1])):
+                continue
+            stream['size'] = rect[2:]
         if match is not None:
             raise RuntimeError('Ambiguous desktop input region. Share the screens again.')
         match = rect
@@ -141,7 +151,7 @@ class Sender:
             raise RuntimeError('The desktop refused the EIS connection')
         self.fd = api.ei_get_fd(self.context)
 
-    def dispatch(self):
+    def dispatch(self, resizing=False):
         api = self.api
         api.ei_dispatch(self.context)
         while event := api.ei_get_event(self.context):
@@ -157,10 +167,21 @@ class Sender:
                 elif kind in (REMOVED, PAUSED):
                     device = api.ei_event_get_device(event)
                     if device in self.devices.values():
-                        self.revoked.add(device)
-                        raise RuntimeError('The desktop paused or removed an input device')
+                        keys = [k for k, ref in self.devices.items() if ref == device]
+                        # An explicit output change can replace absolute EIS
+                        # regions. Never treat loss of the seat as a resize.
+                        if (resizing and (ABS in keys or SECOND_ABS in keys)
+                                and all(k in (ABS, SECOND_ABS, SCROLL, BUTTON) for k in keys)):
+                            # Plasma can put scroll and buttons on the same device.
+                            self.held = {pair for pair in self.held if pair[0] not in keys}
+                            for key in keys:
+                                api.ei_device_unref(self.devices.pop(key))
+                        else:
+                            self.revoked.add(device)
+                            raise RuntimeError('The desktop paused or removed an input device')
                 elif kind == RESUMED:
                     device = api.ei_event_get_device(event)
+                    known = device in self.devices.values()
                     for cap in CAPS:
                         if not api.ei_device_has_capability(device, cap):
                             continue
@@ -168,6 +189,9 @@ class Sender:
                             self._bind_regions(device)
                         elif cap not in self.devices:
                             self.devices[cap] = api.ei_device_ref(device)
+                    if self.active and not known and device in self.devices.values():
+                        self.sequence = (self.sequence + 1) & 0xffffffff
+                        api.ei_device_start_emulating(device, self.sequence)
             finally:
                 api.ei_event_unref(event)
 
@@ -211,6 +235,8 @@ class Sender:
                 if not (0 < code < 256 or 0x110 <= code <= 0x114):
                     raise ValueError('Unknown input code')
                 cap = KEY if code < 256 else BUTTON
+                if cap not in dev:
+                    continue
                 self.key(cap, code, bool(value))
                 touched.add(dev[cap])
             elif kind in (2, 3):
@@ -218,6 +244,9 @@ class Sender:
             elif kind == 0 and code == 0:  # SYN_REPORT
                 if (3, 0) in axes or (3, 1) in axes:
                     target = SECOND_ABS if secondary else ABS
+                    if target not in dev:
+                        axes.clear()
+                        continue
                     x, y, w, h = self.rect2 if secondary else self.rect
                     a, b = axes.get((3, 0), -1), axes.get((3, 1), -1)
                     if not (0 <= a <= 65535 and 0 <= b <= 65535):
@@ -229,7 +258,7 @@ class Sender:
                     touched.add(dev[REL])
                 # The injector supplies both coarse and high-resolution wheel
                 # events. Send the high-resolution value just once.
-                if (2, 11) in axes or (2, 12) in axes:
+                if SCROLL in dev and ((2, 11) in axes or (2, 12) in axes):
                     api.ei_device_scroll_discrete(dev[SCROLL], axes.get((2, 12), 0), -axes.get((2, 11), 0))
                     touched.add(dev[SCROLL])
                 for device in touched:
@@ -306,6 +335,8 @@ def _packets(buffer, dual):
 class Grant:
     def __init__(self, api, fd, stream, repeat=False):
         self.repeat = repeat
+        self.streams = stream if isinstance(stream, tuple) else (stream,)
+        self.mode_deadline = 0
         self.stop, self.ready = threading.Event(), threading.Event()
         self.state = 'waiting'
         self.thread = threading.Thread(target=self._run, args=(api, fd, stream), daemon=True)
@@ -314,6 +345,12 @@ class Grant:
             error = self.state
             self.close()
             raise RuntimeError(error if error.startswith('error:') else 'No matching EIS devices for the selected display')
+
+    def expect_mode(self, index, size, scale):
+        deadline = time.monotonic() + 4
+        logical = tuple(round(axis / (scale or 1)) for axis in size)
+        self.streams[index]['resizing'] = (deadline, logical)
+        self.mode_deadline = deadline
 
     def status(self):
         return self.state
@@ -335,8 +372,11 @@ class Grant:
                 endpoint = client or server
                 sources = [sender.fd] + ([endpoint] if endpoint else [])
                 ready = select.select(sources, [], [], 0.05)[0]
+                resizing = time.monotonic() < self.mode_deadline
                 if sender.fd in ready:
-                    sender.dispatch()
+                    sender.dispatch(resizing)
+                if server and not resizing and len(sender.devices) != len(CAPS) + int(dual):
+                    raise RuntimeError('The desktop did not restore the selected input regions.')
                 if self.stop.is_set():
                     break
                 if not server and len(sender.devices) == len(CAPS) + int(dual):

@@ -81,6 +81,30 @@ class PortalInputTests(unittest.TestCase):
         del stream['mapping_id']
         self.assertEqual(portal._region(api, 99, stream), (0, 0, 800, 600))
 
+    def test_resize_rebinds_only_the_selected_absolute_device(self):
+        api = mock.Mock()
+        api.ei_setup_backend_fd.return_value = 0
+        api.ei_device_ref.side_effect = lambda device: device
+        api.ei_device_get_region.side_effect = lambda device, i: 4 if i == 0 else None
+        api.ei_region_get_x.return_value = api.ei_region_get_y.return_value = 0
+        api.ei_region_get_width.return_value = 1280
+        api.ei_region_get_height.return_value = 720
+        api.ei_device_has_capability.side_effect = lambda _, cap: cap in (portal.ABS, portal.BUTTON, portal.SCROLL)
+        sender = portal.Sender(api, -1, dict(position=(0, 0), size=(1920, 1080),
+                                           resizing=(float('inf'), (1280, 720))))
+        sender.devices = {portal.KEY: 5, portal.REL: 6, portal.BUTTON: 7, portal.SCROLL: 7, portal.ABS: 7}
+        sender.begin()
+        api.ei_get_event.side_effect = [11, 12, None]
+        api.ei_event_get_type.side_effect = [portal.REMOVED, portal.RESUMED]
+        api.ei_event_get_device.side_effect = [7, 8]
+        sender.dispatch(True)
+        self.assertEqual(sender.rect, (0, 0, 1280, 720))
+        self.assertEqual(sender.devices[portal.ABS], 8)
+        self.assertEqual(sender.devices[portal.KEY], 5)
+        sender.emit([(3,0,65535),(3,1,65535),(0,0,0)])
+        api.ei_device_pointer_motion_absolute.assert_called_with(8,1279,719)
+        sender.close()
+
     def test_two_regions_one_device_or_separate_devices(self):
         for separate in (False, True):
             with self.subTest(separate=separate):

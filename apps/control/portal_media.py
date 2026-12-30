@@ -138,7 +138,7 @@ def packed(buffer, layout, width, height):
 
 
 class Video:
-    """One immutable stream format per guest. Resize ends the grant."""
+    """One capture pipeline per negotiated mode on a selected portal node."""
     def __init__(self, gst, fps=0, encoder='auto', source='pipewiresrc name=source'):
         self.gst = gst
         self.software = encoder == 'software'

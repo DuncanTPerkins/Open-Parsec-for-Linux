@@ -18,6 +18,7 @@ import companion
 
 class PortalTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(portal.portal_modes, 'outputs', return_value=[]))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.permission = Path(folder.name) / 'permission.json'
@@ -62,6 +63,66 @@ class PortalTests(unittest.TestCase):
             return output
         self.video = self.enterContext(patch.object(portal, 'Video', side_effect=video))
         self.addCleanup(portal.stop)
+
+    def test_single_cursor_for_input_and_viewers(self):
+        self.assertEqual(portal.cursor_mode(7, True), 1)
+        self.assertEqual(portal.cursor_mode(7, False), 2)
+        self.assertEqual(portal.cursor_mode(6, True), 4)
+        self.assertEqual(portal.cursor_mode(2, True), 2)
+        self.assertIsNone(portal.cursor_mode(0, False))
+
+    def test_monitor_mode_follows_owner_and_restores_original_on_disconnect(self):
+        self.multi([(7, dict(position=(0, 0)))])
+        original = [1920, 1080, 144000]
+        smaller = [1280, 720, 120000]
+        screen = dict(name='DP-2', uuid='display-id', position=[0, 0], current=original,
+                      modes=[original, smaller, [1280, 720, 60000]], scale=1.0, transform=0)
+        portal.portal_modes.outputs.return_value = [screen]
+        probe = self.enterContext(patch.object(portal.portal_modes, '_probe', return_value={'ok': True}))
+        portal.start(True, fps=144, remember=True)
+        share = portal._share
+        def capture(index, formats):
+            self.assertEqual(index, 0)
+            w, h, hz = share.monitors[0].current
+            video = Mock(width=w, height=h, fps=hz // 1000)
+            video.header.side_effect = lambda bits: portal_media.HEADER.pack(b'OPV2', bits, w, h, hz, 1000)
+            video.pull.return_value = b'pixels'
+            return video, os.open(os.devnull, os.O_RDONLY)
+        share._capture = capture
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(2)
+            peer.connect(str(share.path))
+            peer.sendall(b'S')
+            self.assertTrue(portal_media.HEADER.unpack(peer.recv(24, socket.MSG_WAITALL))[1] & 16)
+            peer.sendall(b'M' + struct.pack('<HH', 720, 1280))
+            self.assertEqual(portal_media.HEADER.unpack(peer.recv(24, socket.MSG_WAITALL))[2:4], (1280, 720))
+            self.assertEqual(share.monitors[0].current, smaller)
+            peer.sendall(b'M' + struct.pack('<HH', 600, 800))
+            self.assertEqual(portal_media.HEADER.unpack(peer.recv(24, socket.MSG_WAITALL))[2:4], (1280, 720))
+            self.assertIn('cannot switch', share.mode_error)
+            peer.sendall(b'K')
+            self.assertEqual(peer.recv(7, socket.MSG_WAITALL), b'Fpixels')
+        for _ in range(100):
+            if share.video.width == 1920:
+                break
+            threading.Event().wait(.01)
+        self.assertEqual((share.video.width, share.video.height), (1920, 1080))
+        self.assertEqual(share.monitors[0].current, original)
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(probe.call_args.args[1:3], ('DP-2', 'display-id'))
+        self.assertEqual(probe.call_args.args[3:], (str(smaller), str(original)))
+
+    def test_matching_never_picks_a_monitor_by_size_alone(self):
+        screen = dict(name='HDMI-1', uuid='abc', current=[1920, 1080, 60000],
+                      position=[0, 0], transform=0, scale=1, modes=[])
+        other = dict(screen, uuid='xyz', name='DP-1', position=[1920, 0])
+        portal.portal_modes.outputs.return_value = [screen, other]
+        videos = [Mock(width=1920,height=1080)]
+        self.assertEqual(portal.portal_modes.bind([(3, {})], videos), {})
+        matched = portal.portal_modes.bind([(3, dict(position=[1920, 0]))], videos)
+        self.assertEqual(matched[0].uuid, 'xyz')
+        other['position'] = [0, 0]
+        self.assertEqual(portal.portal_modes.bind([(3, dict(position=[0, 0]))], videos), {})
 
     def test_multi_waits_for_choice_and_routes_only_selected_video(self):
         streams = [(1, dict(mapping_id='A')), (2, dict(mapping_id='B')), (3, dict(mapping_id='C'))]

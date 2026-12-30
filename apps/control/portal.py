@@ -13,6 +13,7 @@ import time
 
 from gi.repository import Gio, GLib
 import portal_input
+import portal_modes
 import portal_clipboard
 import portal_restore
 from portal_media import DmaFrame, UnsupportedBuffer, Video, dma_formats, plugins as _gst, send_fd
@@ -91,6 +92,12 @@ def _label(index, props):
     return label
 
 
+def cursor_mode(modes, interactive):
+    hidden, embedded, metadata = 1, 2, 4
+    order = (hidden, metadata, embedded) if interactive else (embedded, hidden, metadata)
+    return next((mode for mode in order if modes & mode), None)
+
+
 class Share:
     def __init__(self, enable_input, audio=False, remember=False, clipboard=False, fps=0, encoder='auto', fps2=60):
         self.enable_input = enable_input
@@ -102,6 +109,8 @@ class Share:
         self.choices = {}
         self.labels = {}
         self.selected = []
+        self.monitors = {}
+        self.mode_error = ""
         self.timer = None
         self.other = self.other_fd = None
         self.restore = self.rotated = None
@@ -190,8 +199,12 @@ class Share:
                           types=GLib.Variant('u', 3), **persist)
         else:
             options.update(persist)
-        if _properties(self.bus, CAST).get('AvailableCursorModes', 0) & 2:
-            options['cursor_mode'] = GLib.Variant('u', 2)
+        # Interactive clients draw their own pointer. A view-only stream
+        # needs the host pointer embedded so viewers can follow it.
+        modes = _properties(self.bus, CAST).get('AvailableCursorModes', 0)
+        mode = cursor_mode(modes, self.enable_input)
+        if mode:
+            options['cursor_mode'] = GLib.Variant('u', mode)
         self._request(CAST, 'SelectSources', '(oa{sv})', (self.session,), **options)
         if self.want_clipboard:
             portal_clipboard.request(self.bus, self.session)
@@ -285,6 +298,10 @@ class Share:
             replacement.close()
             os.close(fd)
             raise ValueError('The selected monitor changed during negotiation.')
+        return self._replace(index, replacement, fd)
+
+    def _replace(self, index, replacement, fd):
+        video = self.other if index else self.video
         old = self.other_fd if index else self.fd
         if index:
             self.other, self.other_fd = replacement, fd
@@ -307,9 +324,12 @@ class Share:
             self.input = portal_input.start(self.bus, self.session, targets, self.repeat)
         self.streams = streams
         formats = dma_formats() if self.encoder != 'software' else ()
+        self.formats = formats
         self.video, self.fd = self._capture(0, formats)
         if len(streams) == 2:
             self.other, self.other_fd = self._capture(1, formats)
+        if self.input:
+            self.monitors = portal_modes.bind(streams, (self.video, self.other))
         if self.want_clipboard:
             self.clipboard = portal_clipboard.Clipboard(self.bus, self.session)
         self.listener, self.path = portal_input.listener('open-parsec-portal.sock')
@@ -345,7 +365,8 @@ class Share:
 
             def offer(connection, video, bits):
                 pipes[connection] = video
-                header = video.header(bits)
+                index = int(video is self.other)
+                header = video.header(bits | (16 if index in self.monitors else 0))
                 if not isinstance(video.last, DmaFrame):
                     connection.sendall(header)
                     return
@@ -366,7 +387,54 @@ class Share:
                 if not portal_input.service_peer(other) or other.recv(1) != b'2' or not self._valid():
                     return
                 offer(other, self.other, 0)
-            self._pump(pipes, channels)
+            try:
+                self._pump(pipes, channels)
+            finally:
+                # Restore before closing or accepting a subsequent guest,
+                # including on malformed frames, revoked input and EOF.
+                self._restore_modes()
+
+    def _capture_mode(self, index, formats):
+        monitor = self.monitors[index]
+        expected = monitor.pixels(monitor.current)
+        until = time.monotonic() + 3
+        while self._valid():
+            video, fd = self._capture(index, formats)
+            if (video.width, video.height) == expected:
+                return self._replace(index, video, fd)
+            video.close()
+            os.close(fd)
+            if time.monotonic() >= until:
+                break
+            time.sleep(.05)
+        raise ValueError('The selected PipeWire node did not follow the display mode.')
+
+    def _mode(self, index, size, dma):
+        monitor = self.monitors[index]
+        old = self.other if index else self.video
+        chosen = monitor.select(size)
+        if chosen == monitor.current:
+            return old
+        if chosen:
+            self.input.expect_mode(index, size, monitor.scale)
+        if not chosen or not monitor.apply(chosen):
+            self.mode_error = f'{monitor.name} cannot switch to {size[0]} × {size[1]}.'
+            return old
+        self.mode_error = ''
+        return self._capture_mode(index, self.formats if dma else ())
+
+    def _restore_modes(self):
+        changed = []
+        for index, monitor in self.monitors.items():
+            if monitor.current != monitor.original:
+                self.input.expect_mode(index, monitor.pixels(monitor.original), monitor.scale)
+                if monitor.restore():
+                    changed.append(index)
+                else:
+                    self.mode_error = f'Could not restore {monitor.name}. Check Display Settings.'
+        if changed and self.repeat and self._valid():
+            for index in changed:
+                self._capture_mode(index, self.formats)
 
     def _pump(self, pipes, channels):
         idle = time.monotonic() + IDLE_SECONDS
@@ -376,9 +444,27 @@ class Share:
             for peer in select.select(list(pipes), [], [], .1)[0]:
                 request = peer.recv(1)
                 video = pipes[peer]
+                if request == b'M':
+                    index = int(video is self.other)
+                    if index not in self.monitors:
+                        return
+                    raw = b''
+                    while len(raw) < 4:
+                        part = peer.recv(4 - len(raw))
+                        if not part:
+                            return
+                        raw += part
+                    packed = int.from_bytes(raw, 'little')
+                    video = pipes[peer] = self._mode(index, (packed >> 16, packed & 0xffff), peer in channels)
+                    peer.sendall(video.header(0))
+                    idle = time.monotonic() + 10
+                    continue
                 dma = request in (b'D', b'd')
                 if (dma and peer not in channels) or (not dma and request not in (b'F', b'K')):
                     return
+                if dma and not isinstance(video.last, DmaFrame):
+                    channels[peer].sendall(b'C')
+                    continue
                 if not dma and isinstance(video.last, DmaFrame):
                     video = pipes[peer] = self._packed(video)
                     channels.pop(peer, None)
@@ -491,6 +577,8 @@ def status():
                 width=current.video.width if active else 0, height=current.video.height if active else 0,
                 fps=float(current.video.fps) if active else 0)
     if current and not current.cancelled.is_set():
+        if current.mode_error:
+            info['mode_error'] = current.mode_error
         if current.choices:
             info['choices'] = [dict(id=key, label=current.labels[node])
                                for key, (node, _) in current.choices.items()]

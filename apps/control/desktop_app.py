@@ -697,6 +697,8 @@ class Panel(QObject):
             screens.append(dict(number=i, connector=entry['label'], name=_('Shared screen'),
                                 sourceMemory=entry.get('source_memory', ''),
                                 mode=mode + '  ·  SDR', configurable=False, choices=[], customs=[], modes=[]))
+        if result.get('mode_error') and self.ui.get('message') != result['mode_error']:
+            self.tell(result['mode_error'])
         self.update(choices=result.get('choices', []), portalScreens=screens,
                     sharing=bool(result['active']), remoteInput=bool(result['input']),
                     sharedAudio=bool(result.get('audio')), sharedClipboard=bool(result.get('clipboard')),
