@@ -1,5 +1,5 @@
 name: Package native hosts
-on: workflow_dispatch
+on: [workflow_dispatch, workflow_call]
 permissions:
   contents: read
 jobs:
@@ -19,10 +19,12 @@ jobs:
           cp -a . /home/builder/source
           chown -R builder:builder /home/builder/source
           runuser -u builder -- bash -c 'cd ~/source/arch && makepkg --cleanbuild --noconfirm'
+          version=$(python3 -B scripts/verify_archive.py --version)
           mkdir dist
           cp /home/builder/source/arch/*.pkg.tar.zst dist/
           cd dist
-          pacman -Qp *.pkg.tar.zst
+          test -f "open-parsec-$version-x86_64.pkg.tar.zst"
+          test "$(pacman -Qp *.pkg.tar.zst)" = "open-parsec $version"
           for file in *.pkg.tar.zst; do sha256sum "$file" > "$file.sha256"; done
       - uses: actions/upload-artifact@v4
         with:
@@ -39,9 +41,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm cpio nasm
           sh scripts/build-openparsec.sh release
-          version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{print v "-" $2}' arch/PKGBUILD)
-          sh scripts/package-release.sh "$version"
-          (cd dist && sha256sum -c *.sha256)
+          sh scripts/package-release.sh
+          python3 -B scripts/verify_archive.py
       - uses: actions/upload-artifact@v4
         with:
           name: linux-host
@@ -166,6 +167,36 @@ jobs:
           flatpak install --user --noninteractive --no-related flathub org.gnome.Platform//51
           sh scripts/build-flatpak.sh
           (cd dist && sha256sum -c *.flatpak.sha256)
+      - name: Install the combined bundle and compare all embedded installers
+        run: |
+          flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
+          flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec | tee permissions.txt
+          grep -Fx 'org.kde.StatusNotifierWatcher=talk' permissions.txt
+          grep -Fx 'io.github.DuncanTPerkins.OpenParsecHost=talk' permissions.txt
+          grep -F 'devices=dri;' permissions.txt
+          grep -F 'shared=network;' permissions.txt
+          if grep -Eq 'org.freedesktop.Flatpak|filesystems=|session-bus|system-bus|devices=all' permissions.txt; then exit 1; fi
+          id=io.github.DuncanTPerkins.OpenParsec
+          deployed=$(flatpak info --user --show-location "$id")/files
+          packages="$deployed/share/$id/packages"
+          for file in dist/*.deb dist/*.rpm dist/*.pkg.tar.zst; do
+            cmp "$file" "$packages/${file##*/}"
+            cmp "$file.sha256" "$packages/${file##*/}.sha256"
+          done
+          test "$(find "$packages" -type f | wc -l)" -eq 6
+          test ! -f "$deployed/lib/openparsec/index.html"
+      - name: Run the standalone worker without network access
+        run: |
+          dbus-run-session -- flatpak run --unshare=network --user --command=python3 \
+            --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
+            io.github.DuncanTPerkins.OpenParsec -B - < packaging/flatpak/test-worker.py
+      - name: Exercise the packaged panel and private sign-in handoff with a simulated host
+        run: |
+          for script in tests/qt/smoke.py tests/qt/login.py; do
+            dbus-run-session -- flatpak run --unshare=network --user --command=python3 \
+              --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
+              io.github.DuncanTPerkins.OpenParsec -B - < "$script"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: open-parsec-flatpak

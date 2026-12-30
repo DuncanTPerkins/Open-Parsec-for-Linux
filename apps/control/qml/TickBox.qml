@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 CheckBox {
     id: control
+    Accessible.name: control.text
     spacing: 9
     indicator: Rectangle {
         opacity: control.enabled ? 1 : 0.5

@@ -126,11 +126,13 @@ pub(crate) struct Grant {
     socket: UnixStream,
     dma: Option<UnixStream>,
     packed: AtomicBool,
+    fallback: Mutex<Option<&'static str>>,
     pub(crate) input: bool,
     pub(crate) second: bool,
     video: Mutex<Video>,
     modes: bool,
     requested_size: AtomicU32,
+    last_requested: AtomicU32,
     requested_fps: AtomicU32,
     software: AtomicBool,
     share_clipboard: bool,
@@ -199,9 +201,11 @@ impl Slot {
             socket,
             dma,
             packed: AtomicBool::new(false),
+            fallback: Mutex::new(None),
             video: Mutex::new(video),
             modes: flags & MODES != 0,
             requested_size: AtomicU32::new(0),
+            last_requested: AtomicU32::new(0),
             input: flags & INPUT != 0,
             second: flags & SECOND != 0,
             share_audio: flags & AUDIO != 0,
@@ -227,6 +231,20 @@ impl Slot {
         };
         Ok(Source {
             video: grant.video(),
+            fallback: grant
+                .fallback
+                .lock()
+                .ok()
+                .and_then(|reason| *reason)
+                .or_else(|| {
+                    if grant.offers_dma() {
+                        Some("The encoder could not register the portal GPU surfaces.")
+                    } else {
+                        Some("The portal supplied system-memory NV12.")
+                    }
+                }),
+            convert_ms: None,
+            gpu_wait_ms: None,
             grant: Arc::downgrade(&grant),
             socket,
             dma,
@@ -251,12 +269,21 @@ impl Grant {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(crate) fn last_requested(&self) -> Option<(u32, u32)> {
+        let size = self.last_requested.load(Ordering::Acquire);
+        (size != 0).then_some((size >> 16, size & 0xffff))
+    }
+
     // Only a size crosses the boundary. The desktop agent chooses a mode
     // from the selected monitor's list and owns the restore on EOF.
     pub(crate) fn request_size(&self, width: u32, height: u32) -> bool {
         if !valid_size(width, height) {
             return false;
         }
+        // Retain only validated dimensions. An unsupported request must be
+        // observable without turning it into a compositor command.
+        self.last_requested
+            .store(width << 16 | height, Ordering::Release);
         let video = self.video();
         if (width, height) == (video.width, video.height) {
             return false;
@@ -356,6 +383,9 @@ impl Drop for Grant {
 pub(crate) struct Source {
     pub(crate) video: Video,
     grant: Weak<Grant>,
+    pub(crate) fallback: Option<&'static str>,
+    pub(crate) convert_ms: Option<f64>,
+    pub(crate) gpu_wait_ms: Option<f64>,
     socket: UnixStream,
     dma: Option<UnixStream>,
     pixels: Vec<u8>,
@@ -378,10 +408,15 @@ impl Source {
             .is_some_and(|g| g.requested_size.load(Ordering::Acquire) != 0)
     }
 
-    fn packed(&mut self) {
+    pub(crate) fn packed(&mut self) {
+        self.convert_ms = None;
+        self.gpu_wait_ms = None;
         if self.dma.take().is_some() {
             if let Some(grant) = self.grant.upgrade() {
                 grant.packed.store(true, Ordering::Release);
+                if let Ok(mut reason) = grant.fallback.lock() {
+                    *reason = self.fallback;
+                }
             }
             self.index = 0;
             lowlat_common::log_info!("stream: portal using system-memory NV12");
@@ -410,9 +445,19 @@ impl Source {
             })?;
         match reply {
             dmabuf::Reply::Repeat => return Ok(Some(false)),
-            dmabuf::Reply::Frame(frame) if frame.ready() => {
+            dmabuf::Reply::Frame(frame) => {
+                let began = Time::now();
+                if !frame.ready() {
+                    self.fallback =
+                        Some("The DMA-BUF producer fence was unavailable or timed out.");
+                    self.packed();
+                    return Ok(None);
+                }
+                let ready = Time::now();
+                self.gpu_wait_ms = Some(lowlat_common::clock::diff_ms(began, ready));
                 match gpu.convert(frame.fd, frame.format, frame.modifier, frame.plane, pending) {
                     Ok(()) => {
+                        self.convert_ms = Some(lowlat_common::clock::elapsed_ms(ready));
                         self.activate()?;
                         if first {
                             lowlat_common::log_info!(
@@ -423,12 +468,18 @@ impl Source {
                         }
                         return Ok(Some(true));
                     }
-                    Err(error) => lowlat_common::log_warn!(
-                        "stream: DMA-BUF import or conversion failed: {error}"
-                    ),
+                    Err(error) => {
+                        self.fallback =
+                            Some("Vulkan could not import or convert the DMA-BUF image.");
+                        lowlat_common::log_warn!(
+                            "stream: DMA-BUF import or conversion failed: {error}"
+                        );
+                    }
                 }
             }
-            dmabuf::Reply::Frame(_) | dmabuf::Reply::Packed => {}
+            dmabuf::Reply::Packed => {
+                self.fallback = Some("The capture source switched to packed NV12.");
+            }
         }
         self.packed();
         Ok(None)
@@ -571,10 +622,14 @@ mod tests {
             .unwrap();
         let grant = slot.attach(local).unwrap();
         let source = slot.source().unwrap();
+        assert_eq!(grant.last_requested(), None);
         assert!(!grant.request_size(3440, 1440));
+        assert_eq!(grant.last_requested(), Some((3440, 1440)));
         assert!(!grant.request_size(1921, 1080));
         assert!(!grant.request_size(u32::MAX, 720));
+        assert_eq!(grant.last_requested(), Some((3440, 1440)));
         assert!(grant.request_size(1920, 1080));
+        assert_eq!(grant.last_requested(), Some((1920, 1080)));
         assert!(source.resizing());
         drop(source);
         service.write_all(&header(0, 1920, 1080, 120, 1)).unwrap();

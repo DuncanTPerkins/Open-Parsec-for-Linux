@@ -1,6 +1,6 @@
 # Install Open Parsec from a Flatpak
 
-Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.4-1 release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.4-1). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
+Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [latest release](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/latest). Open it with Discover or GNOME Software on an x86-64 Wayland desktop. Let the software manager install the runtime and graphics extensions. Launch **Open Parsec**.
 
 | | Standard | Enhanced |
 | --- | --- | --- |
@@ -14,8 +14,8 @@ Download **io.github.DuncanTPerkins.OpenParsec.flatpak** from the [0.3.4-1 relea
 
 1. Choose **Set up Standard**, then **Sign in**. The separate sign-in window sends the account details to Parsec. This unofficial app handles your password during authentication. It does not save it.
 2. Review keyboard and mouse, desktop audio, clipboard and saved access. Select **Start and share**. If the host is running, select **Request access**. Approve the desktop dialog. If the desktop grants several monitors, confirm the main and optional second monitor and choose **Start sharing**.
-3. Connect from another device. The owner is admitted automatically by default. Guest access starts disabled. Use **Settings → Connection approval** to require a decision for each untrusted connection.
-4. For later sessions, select **Remember sharing permissions** before sharing. To start automatically, enable **Host → Start hosting at login** and approve the desktop request. The desktop can decline either permission. If secure session storage is unavailable, you can still sign in for the current run.
+3. Connect from another device. The owner is admitted automatically by default. Guest access starts disabled. Use **Access → Permissions → Connection approval** to require a decision for each untrusted connection.
+4. For later sessions, select **Remember sharing permissions** before sharing. To start automatically, enable **Settings → Hosting → Start hosting at login** and approve the desktop request. The desktop can decline either permission. If secure session storage is unavailable, you can still sign in for the current run.
 
 The [sharing guide](PORTAL.md) explains revocation, reconnects and temporary grants. **Stop sharing** ends capture. **Forget access** also clears the saved permission. **Quit** stops the Standard worker. Minimizing or hiding the app keeps it running.
 
@@ -26,25 +26,28 @@ The [sharing guide](PORTAL.md) explains revocation, reconnects and temporary gra
 3. Return to the Flatpak. It waits for the desktop agent. **Check again** retries detection. Select **Start hosting at boot** if desired and choose **Configure host**. Approve the system prompt to assign hosting to your account.
 4. Choose **Sign in**. For portal capture, enable **Use the desktop sharing dialog** and choose **Apply and start**. Review the same permissions as Standard. For direct capture, leave the toggle off and choose **Start host**. Review the checks under **Host**.
 
-The native service, package and desktop agent remain installed when you remove the Flatpak. Use **Host → Uninstall host** first if you want to remove them. This stops hosting and retains settings and saved sign-in. Use **Settings → Sign out** first to revoke the session. Reinstallation opens the matching package in the desktop installer.
+The native service, package and desktop agent remain installed when you remove the Flatpak. Use **Settings → Hosting → Uninstall host** first if you want to remove them. This stops hosting and retains settings and saved sign-in. Use **Settings → Sign out** first to revoke the session. Reinstallation opens the matching package in the desktop installer.
 
 ## Existing installations and switching
 
-Stop hosting before changing modes under **Host**. Turn off automatic startup in the previous mode to avoid two workers competing for the same PC. Standard and Enhanced keep separate sign-ins and streaming settings. An older native agent can still offer basic controls. New sharing options require a matching worker and agent.
+Stop hosting before changing modes under **Settings → Hosting**. If the old mode starts automatically, approve the prompt to disable it. Cancelling keeps the previous mode. Standard and Enhanced keep separate sign-ins and streaming settings. An older native agent can still offer basic controls. New sharing options require a matching worker and agent.
 
 If you used the previous Flatpak to install an archive into **/opt/open-parsec**, first use its **Host → Uninstall host** before upgrading to the new package-based Enhanced installation. If you already upgraded, the [previous Flatpak](https://github.com/DuncanTPerkins/Open-Parsec-for-Linux/releases/tag/v0.3.0-1) contains that uninstaller. The new sandbox has no universal host-command permission. Do not layer an archive and a distribution package on the same computer.
 
 ## Troubleshooting
 
+- If Standard cannot read its settings, restore a backup or reset the host settings. Review the access policy before starting. The original file is kept separately.
+- If sign-out reports an incomplete cleanup, follow the instructions for the desktop keyring or revoke the session in your Parsec account.
+
 - **Access warning**. Select the warning in the title bar to check the host and request missing permissions. For Enhanced, update both the Flatpak and the native package.
 
 - **No screen picker**. Check that the desktop has a running PipeWire session and the matching portal backend for GNOME or KDE Plasma. Permission support varies by desktop.
-- **No video**. Select **Software H.264** in **Settings**, apply, and choose the screen again. See [video limits](ENCODING.md). Graphics drivers and hardware determine the achievable frame rate.
-- **Cannot connect**. Check for an active share in Standard, then inspect **Dashboard**, **Sessions** and **Log**. A local worker connection does not guarantee a successful Parsec connection.
+- **No video**. Select **Software H.264** in **Stream → Screens**, apply, and choose the screen again. See [video limits](ENCODING.md). Graphics drivers and hardware determine the achievable frame rate.
+- **Cannot connect**. Check for an active share in Standard, then inspect **Home** and **Settings → Diagnostics**. A local worker connection does not guarantee a successful Parsec connection.
 - **Installer is missing**. A development build made with `--standalone-only` has no native packages. Use the full release bundle.
 
 ## Permissions and builds
 
 Flatpak grants the app Wayland, networking, the desktop audio socket, graphics devices, the tray watcher and the Open Parsec session agent. Audio capture uses the PulseAudio-compatible socket and is gated in the app. Screen selection, remote input, text clipboard, startup and installer handoff use desktop portals. System actions require the separately installed, narrowly scoped native helper. The app has no general command execution permission on the host and no unrestricted home or system-bus access.
 
-For release builds, stage all three native packages and their SHA-256 files together in `dist/` before running `sh scripts/build-flatpak.sh`. The **Package native hosts** workflow does this after its native installation checks. The **Verify** workflow also tests a smaller Standard-only build and starts its worker offline with a dummy session.
+For release builds, stage all three native packages and their SHA-256 files together in `dist/` before running `sh scripts/build-flatpak.sh`. The **Package native hosts** workflow does this after its native installation checks. The **Verify** workflow checks the same bundle, compares the embedded installers with the native packages and tests the worker and Qt panel offline.

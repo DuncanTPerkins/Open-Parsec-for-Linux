@@ -52,6 +52,8 @@ cp -a usr "%{buildroot}/"
 /usr/share/applications/org.openparsec.Desktop.desktop
 /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service
 /usr/share/polkit-1/actions/org.openparsec.apply.policy
-/usr/share/icons/hicolor/384x384/apps/org.openparsec.Desktop.png
+/usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png
+/usr/share/icons/hicolor/scalable/apps/org.openparsec.Desktop.svg
+/usr/share/icons/hicolor/symbolic/apps/org.openparsec.Desktop-symbolic.svg
 %license /usr/share/licenses/open-parsec
 %doc /usr/share/doc/open-parsec

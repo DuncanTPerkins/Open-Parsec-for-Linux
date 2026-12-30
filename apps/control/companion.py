@@ -11,6 +11,10 @@ import threading
 import secrets
 
 from gi.repository import Gio, GLib
+try:
+    from gi.repository import GioUnix
+except ImportError:
+    GioUnix = Gio
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio
@@ -137,11 +141,56 @@ def configure_host(action, mode):
     return dict(signed_in='signed-in' in result.splitlines(), running=False)
 
 
+def mixer(config, active, action, args):
+    """Only the applied source of a running, audio-authorized host may route apps."""
+    if action == 'audio-stop' and not args:
+        return audio.stop()
+    if action == 'audio-start' and not args:
+        update = True
+    elif action == 'audio-list' and len(args) == 1 and type(args[0]) is bool:
+        update = args[0]
+    elif (action == 'audio-toggle' and len(args) == 2 and isinstance(args[0], str)
+          and 0 < len(args[0]) <= 512 and type(args[1]) is bool):
+        audio.toggle(*args)
+        update = True
+    else:
+        raise ValueError('Invalid mixer operation.')
+    if update:
+        allowed = config['audio_device'] == audio.MONITOR and active()
+        if allowed and config.get('portal_capture'):
+            grant = portal.status()
+            allowed = grant.get('active') and grant.get('audio')
+        if allowed:
+            # Recheck the physical sink and any late-starting applications.
+            audio.ensure()
+        else:
+            audio.stop()
+            if action == 'audio-start':
+                raise ValueError('Apply selected application audio and enable audio sharing first.')
+    if action == 'audio-list':
+        return sorted({audio.plain(name) for _, name, _ in audio.apps()}), audio.selected()
+
+
+def client_command():
+    if os.access('/usr/bin/parsecd', os.X_OK):
+        return ['/usr/bin/parsecd']
+    if os.access('/usr/bin/flatpak', os.X_OK):
+        try:
+            if GioUnix.DesktopAppInfo.new('com.parsecgaming.parsec.desktop'):
+                return ['/usr/bin/flatpak', 'run', 'com.parsecgaming.parsec']
+        except (TypeError, GLib.Error):
+            # PyGObject can raise TypeError on a missing desktop entry.
+            pass
+    return None
+
+
 def request(action, *args):
     # Only explicit operations. No externally supplied commands, paths, units
     # or authentication material. The privileged helper validates settings again.
     if action == 'describe' and not args:
         info = backends.describe()
+        if client_command():
+            info['client'] = 'Parsec'
         return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
                     features=backends.features(info) + ['portal-video', 'portal-multi'] +
                     (['managed-setup'] if CONFIGURE.is_file() else []), backends=info)
@@ -164,16 +213,18 @@ def request(action, *args):
         return portal.status()
     if action == 'portal-select' and len(args) == 2:
         return portal.choose(*args)
-    if action == 'portal-forget' and not args:
-        return portal.forget()
+    if action in ('portal-stop', 'portal-forget') and not args:
+        with apply_lock:
+            result = portal.stop() if action == 'portal-stop' else portal.forget()
+            if audio.RUNTIME.exists() and control.load(DIR).get('portal_capture'):
+                audio.stop(sys.stderr.write)
+            return result
     if ((action == 'portal-start' and len(args) <= 4) or (action == 'portal-resume' and not args)):
         config = control.load(DIR)
         if not config.get('portal_capture'):
             raise ValueError('Apply portal capture before sharing.')
         method = portal.start if action == 'portal-start' else portal.resume
         return method(*args, fps=config['fps'], encoder=config['encoder'], fps2=config['fps2'])
-    if action == 'portal-stop' and not args:
-        return portal.stop()
     if action == 'try-modes':
         return trial.begin(*args)
     if action == 'finish-modes':
@@ -191,24 +242,32 @@ def request(action, *args):
             config = control.checked(previous | config if isinstance(config, dict) else config)
             if config['owner_uid'] != os.getuid():
                 raise ValueError('Invalid owner')
-            portal.stop()
+            # A cancelled authorization must leave an existing grant and mix
+            # intact. The helper restores the installed policy on restart failure.
             try:
                 control.save(DIR, config)
-                return command('/usr/bin/pkexec', HELPER, 'apply-if-running' if on_demand() else 'apply', timeout=300)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                # Cancelling authentication must not leave an unapplied
-                # approval policy visible as the saved configuration.
-                control.save(DIR, previous)
+                result = command('/usr/bin/pkexec', HELPER, 'apply-if-running' if on_demand() else 'apply', timeout=300)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                try:
+                    control.save(DIR, previous)
+                except (OSError, ValueError) as recovery:
+                    raise OSError(f'{error}. Could not restore saved settings ({recovery}).') from error
                 raise
+            portal.stop()
+            if previous['audio_device'] == audio.MONITOR and (
+                    config['audio_device'] != audio.MONITOR or config['portal_capture']):
+                audio.stop(sys.stderr.write)
+            return result
     if action == 'service':
         verb, = args
         if verb not in ('start', 'stop', 'restart'):
             raise ValueError('Invalid service action')
-        if verb in ('stop', 'restart'):
-            portal.stop()
         if verb != 'stop':
             command('systemctl', '--user', 'start', 'open-parsec-session.service')
         command('/usr/bin/pkexec', HELPER, verb, timeout=300)
+        if verb in ('stop', 'restart'):
+            portal.stop()
+            audio.stop(sys.stderr.write)
         if on_demand() and verb == 'stop':
             command('systemctl', '--user', 'stop', 'open-parsec-session.service')
         return
@@ -224,13 +283,14 @@ def request(action, *args):
         return command(LOGIN, '--gui', *extra, timeout=600)
     if action == 'logout' and not args:
         portal.forget()
-        return command('/usr/bin/pkexec', '--disable-internal-agent', LOGIN, '--logout', timeout=300)
+        result = command('/usr/bin/pkexec', '--disable-internal-agent', LOGIN, '--logout', timeout=300)
+        audio.stop(sys.stderr.write)
+        return result
     if action == 'client' and not args:
-        if Path('/usr/bin/parsecd').is_file():
-            subprocess.Popen(['/usr/bin/parsecd'])
-        else:
-            command('/usr/bin/flatpak', 'info', 'com.parsecgaming.parsec')
-            subprocess.Popen(['/usr/bin/flatpak', 'run', 'com.parsecgaming.parsec'])
+        argv = client_command()
+        if not argv:
+            raise ValueError('The Parsec client is not installed.')
+        subprocess.Popen(argv)
         return
     if action == 'clipboard':
         if not args:
@@ -248,22 +308,10 @@ def request(action, *args):
                        '--format=csv,noheader,nounits')
     if action == 'hardware':
         return video.probe()
-    if action == 'audio-start':
-        audio.ensure()
-        return
-    if action == 'audio-stop':
-        if audio.RUNTIME.exists():
-            audio.teardown()
-        return
-    if action == 'audio-list':
-        update, = args
-        if update is True:
-            audio.apply()
-        return sorted({audio.plain(name) for _, name, _ in audio.apps()}), audio.selected()
-    if action == 'audio-toggle':
-        name, active = args
-        if isinstance(name, str) and len(name) <= 512 and type(active) is bool:
-            return audio.toggle(name, active)
+    if action in ('audio-start', 'audio-stop', 'audio-list', 'audio-toggle'):
+        with apply_lock:
+            config = {} if action == 'audio-stop' else control.load(DIR)
+            return mixer(config, lambda: request('active'), action, args)
     raise ValueError('Unknown host operation')
 
 

@@ -1,7 +1,7 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
-pkgver=0.3.4
-pkgrel=1
+pkgver=0.4.0
+pkgrel=2
 pkgdesc='Experimental Parsec host with a Qt 6 control panel and KDE Plasma support'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Open-Parsec-for-Linux'
@@ -87,8 +87,7 @@ package() {
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" packaging/openparsec/org.openparsec.apply.policy
   install -Dm644 -t "$pkgdir/usr/share/dbus-1/services" packaging/openparsec/io.github.DuncanTPerkins.OpenParsecHost.service
   install -Dm644 -t "$pkgdir/usr/share/applications" packaging/openparsec/org.openparsec.Desktop.desktop
-  install -Dm644 apps/control/assets/openparsec.png \
-    "$pkgdir/usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png"
+  sh scripts/install-icons.sh "$pkgdir/usr/share/icons/hicolor" org.openparsec.Desktop
   # Remote keyboard, mouse and gamepads go through uinput.
   echo uinput | install -Dm644 /dev/stdin "$pkgdir/etc/modules-load.d/open-parsec.conf"
 

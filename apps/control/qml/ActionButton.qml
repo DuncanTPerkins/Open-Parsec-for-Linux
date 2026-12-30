@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Button {
     id: button
+    Accessible.name: button.text
     property bool primary: false
     property bool danger: false
     readonly property color base: primary ? look.colors.accent : look.colors.button

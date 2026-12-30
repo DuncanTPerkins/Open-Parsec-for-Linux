@@ -47,16 +47,20 @@ fn client(id: u32, m: Metrics, now: Instant, before: Option<&Sample>) -> Value {
         "retransmits_nack":m.video.fast_rts,
         "retransmits_timeout":m.video.slow_rts,
         "dropped_frames":m.dropped_frames,
-        "encode_ms":m.encoder_ms,
-        "capture_to_bitstream_ms":m.video.encode_ms,
         "audio_mbps":m.audio.bitrate_mbps,
-        "audio_encode_ms":m.audio.encode_ms,
         "audio_drops":m.audio_drops,
         "stale":m.stale,
         "congestion_events":m.cg_events,
     });
-    if m.capture_ms > 0.0 {
+    // The counters distinguish startup defaults from a real measurement
+    // rounded down to zero. Never seed a timing window with startup zeros.
+    if m.frames > 0 {
         v["capture_ms"] = json!(m.capture_ms);
+        v["encode_ms"] = json!(m.encoder_ms);
+        v["capture_to_bitstream_ms"] = json!(m.video.encode_ms);
+    }
+    if m.audio.packets_sent > 0 {
+        v["audio_encode_ms"] = json!(m.audio.encode_ms);
     }
     if m.video.decode_ms > 0.0 {
         v["decode_ms"] = json!(m.video.decode_ms);
@@ -391,6 +395,27 @@ mod tests {
         m.sample(&guests, &HashSet::new(), now + Duration::from_secs(2));
         assert_eq!(m.telemetry["clients"], json!([]));
         assert!(m.previous.is_empty());
+    }
+
+    #[test]
+    fn client_timings_require_a_real_picture_or_audio_packet() {
+        let now = Instant::now();
+        let mut m = Metrics::default();
+        let empty = client(7, m, now, None);
+        for key in [
+            "capture_ms",
+            "encode_ms",
+            "capture_to_bitstream_ms",
+            "audio_encode_ms",
+        ] {
+            assert!(empty.get(key).is_none());
+        }
+        m.frames = 1;
+        m.audio.packets_sent = 1;
+        let measured = client(7, m, now, None);
+        assert_eq!(measured["encode_ms"], 0.0);
+        assert_eq!(measured["capture_ms"], 0.0);
+        assert_eq!(measured["audio_encode_ms"], 0.0);
     }
 
     #[test]

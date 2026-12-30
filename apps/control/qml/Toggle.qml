@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Switch {
     id: control
+    Accessible.name: control.text
     spacing: 10
     implicitHeight: Math.max(34, contentItem.implicitHeight + 8)
     indicator: Rectangle {

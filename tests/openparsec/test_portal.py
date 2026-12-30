@@ -19,6 +19,7 @@ import companion
 class PortalTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(portal.portal_modes, 'outputs', return_value=[]))
+        self.enterContext(patch.object(portal, '_last_restores', ()))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.permission = Path(folder.name) / 'permission.json'
@@ -104,6 +105,12 @@ class PortalTests(unittest.TestCase):
             peer.sendall(b'M' + struct.pack('<HH', 600, 800))
             self.assertEqual(portal_media.HEADER.unpack(peer.recv(24, socket.MSG_WAITALL))[2:4], (1280, 720))
             self.assertIn('cannot switch', share.mode_error)
+            details = portal.status()['screens'][0]
+            self.assertTrue(details['mode_available'])
+            self.assertEqual(details['mode_requested'], dict(width=800, height=600))
+            self.assertEqual(details['mode_applied'], dict(width=1280, height=720, refresh=120))
+            self.assertEqual(details['current'], details['mode_applied'])
+            self.assertIn('cannot switch', details['mode_error'])
             peer.sendall(b'K')
             self.assertEqual(peer.recv(7, socket.MSG_WAITALL), b'Fpixels')
         for _ in range(100):
@@ -112,10 +119,98 @@ class PortalTests(unittest.TestCase):
             threading.Event().wait(.01)
         self.assertEqual((share.video.width, share.video.height), (1920, 1080))
         self.assertEqual(share.monitors[0].current, original)
+        self.assertTrue(portal.status()['mode_restores'][0]['ok'])
         self.assertEqual(attempts, [0, 0, 0])
         self.assertEqual(probe.call_count, 2)
         self.assertEqual(probe.call_args.args[1:3], ('DP-2', 'display-id'))
         self.assertEqual(probe.call_args.args[3:], (str(smaller), str(original)))
+
+    def test_failed_restore_survives_cancellation_revoke_and_monitor_removal(self):
+        original, remote = [3440, 1440, 240000], [1920, 1080, 120000]
+        screen = dict(name='DP-2', uuid='display-id', position=[0, 0], current=original,
+                      modes=[original, remote], scale=1.0, transform=0)
+        for unplugged in (False, True):
+            with self.subTest(unplugged=unplugged), patch.object(portal, '_share', portal.Share(True)):
+                active = portal._share
+                active.input = Mock()
+                monitor = portal.portal_modes.Monitor(screen)
+                monitor.current = remote
+                active.monitors[0] = monitor
+                active.repeat = True
+                if unplugged:
+                    active.revoke()
+                else:
+                    active.cancel()
+                manual = [1280, 720, 60000]
+                portal.portal_modes.outputs.return_value = [] if unplugged else [dict(screen, current=manual)]
+                with patch.object(portal.portal_modes, '_probe', return_value=None) as probe:
+                    active._restore_modes()
+                probe.assert_called_once_with('kde-mode', 'DP-2', 'display-id', str(remote), str(original))
+                self.assertFalse(active.repeat)
+                self.assertEqual(monitor.current, remote)
+                for current in (active, None):
+                    with patch.object(portal, '_share', current):
+                        status = portal.status()
+                    self.assertFalse(status['active'])
+                    self.assertIn('DP-2', status['mode_error'])
+                    result = status['mode_restores'][0]
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(result['original'], dict(width=3440, height=1440, refresh=240))
+                    self.assertEqual(result['current'], None if unplugged else dict(width=1280, height=720, refresh=60))
+
+    def test_mode_capability_requires_input_and_an_unambiguous_screen(self):
+        self.assertIn('View-only', portal.portal_modes.unavailable(False, None))
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP='GNOME'):
+            self.assertIn('KDE', portal.portal_modes.unavailable(True, None))
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP='KDE'):
+            self.assertIn('unique monitor', portal.portal_modes.unavailable(True, None))
+        monitor = portal.portal_modes.Monitor(dict(
+            name='DP-1', uuid='screen', scale=1, transform=1, current=[1920, 1080, 59940],
+            modes=[[1920, 1080, 59940], [1280, 720, 120000], [1280, 720, 59940]]))
+        self.assertFalse(portal.portal_modes.unavailable(True, monitor))
+        self.assertFalse(portal.portal_modes.fits((5120, 1440), 'software'))
+        self.assertTrue(portal.portal_modes.fits((5120, 1440), 'nvenc'))
+        self.assertEqual(portal.portal_modes.describe(monitor, monitor.select((720, 1280))),
+                         dict(width=720, height=1280, refresh=59.94))
+
+    def test_slow_secondary_never_holds_the_primary_or_blocks_revocation(self):
+        self.multi([(1, dict(mapping_id='A')), (2, dict(mapping_id='B'))])
+        a, b = [x['id'] for x in portal.start(fps=120, fps2=30)['choices']]
+        portal.choose(a, b)
+        share = portal._share
+        waiting, release = threading.Event(), threading.Event()
+
+        def slow(force):
+            waiting.set()
+            release.wait(2)
+            return bytes(3440 * 1440 * 3 // 2)
+
+        share.other.pull.side_effect = slow
+        with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+            for peer, command in ((first, b'S'), (second, b'2')):
+                peer.settimeout(1)
+                peer.connect(str(share.path))
+                peer.sendall(command)
+                self.assertEqual(len(peer.recv(24, socket.MSG_WAITALL)), 24)
+            second.sendall(b'K')
+            self.assertTrue(waiting.wait(1))
+            try:
+                first.sendall(b'K')
+                self.assertEqual(first.recv(2), b'Fx')
+            finally:
+                release.set()
+            # Leave the secondary response unread so sendall fills its
+            # socket. The next primary frame must still pass.
+            self.assertEqual(second.recv(1), b'F')
+            first.sendall(b'F')
+            self.assertEqual(first.recv(2), b'Fx')
+            status = portal.status()['screens']
+            self.assertIn('source_ms', status[0]['frame_timings'])
+            self.assertIn('transfer_ms', status[0]['frame_timings'])
+            self.assertFalse(status[1]['frame_timings'])
+            share.revoke()
+            self.assertTrue(share.finished.wait(1))
+            self.assertEqual(first.recv(1), b'')
 
     def test_matching_never_picks_a_monitor_by_size_alone(self):
         screen = dict(name='HDMI-1', uuid='abc', current=[1920, 1080, 60000],
@@ -567,6 +662,31 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(portal.resume()['active'])
         portal._share.revoke()
         self.assertFalse(portal.status()['remembered'])
+
+    def test_portal_restart_interrupts_only_the_current_saved_share(self):
+        self.multi([(2, {})])
+        portal_restore.save('old', False, False, False)
+        interrupted = threading.Event()
+        self.assertTrue(portal.resume(on_interrupted=interrupted.set)['active'])
+        old = portal._share
+        callback = old.bus.signal_subscribe.call_args_list[0].args[-1]
+
+        def owner_change(previous, current):
+            callback(old.bus, None, None, None, None,
+                     portal.GLib.Variant('(sss)', (portal.DESKTOP, previous, current)))
+
+        owner_change('', ':1.4')
+        self.assertTrue(portal.status()['active'])
+        owner_change(':1.4', '')
+        self.assertTrue(interrupted.wait(2))
+        self.assertTrue(portal.status()['interrupted'])
+        self.assertTrue(portal.status()['remembered'])
+        self.assertTrue(portal.resume()['active'])
+        owner_change(':1.4', ':1.7')
+        self.assertTrue(portal.status()['active'])
+        portal._share.revoke()
+        self.assertFalse(portal.status()['remembered'])
+        self.assertNotIn('interrupted', portal.status())
 
     def test_denied_restore_is_not_prompted_again(self):
         self.multi([(2, {})])

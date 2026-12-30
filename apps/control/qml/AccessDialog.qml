@@ -15,7 +15,11 @@ Dialog {
     readonly property bool sharing: win.s.sharing
     property bool attempted: false
     onProgressChanged: if (visible && progress) attempted = true
-    onClosed: attempted = false
+    property Item origin
+    onClosed: {
+        attempted = false
+        if (origin && origin.enabled && origin.visible) origin.forceActiveFocus()
+    }
     onSharingChanged: if (sharing && opened) close()
     background: Rectangle { radius: 12; color: win.c.card; border.color: win.c.line }
     header: Label {
@@ -70,7 +74,7 @@ Dialog {
                         accessWindow.close()
                         if (win.phase === "login") panel.login(win.inWizard)
                         else if (win.phase === "start") panel.service("start")
-                        else if (win.phase === "restart") panel.service("restart")
+                        else if (win.phase === "restart") win.restart()
                         else win.navigate("host")
                     }
                 }

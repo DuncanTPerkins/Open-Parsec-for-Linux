@@ -540,7 +540,7 @@ pub(crate) struct Shared {
     capture_us: AtomicU32,
     // Only the encode thread writes this. A negotiated buffer can still
     // fail import, registration or submission.
-    frame_transport: AtomicU8,
+    frame_input: std::sync::Mutex<FrameInput>,
     encoder_us: AtomicU32,
     /// What one guest is allowed to send, in the decimal megabits the
     /// boundary reports, as `f32` bits.
@@ -1645,7 +1645,7 @@ impl Stream {
             sound: SoundCells::new(&config),
             encode_us: AtomicU32::new(0),
             capture_us: AtomicU32::new(0),
-            frame_transport: AtomicU8::new(0),
+            frame_input: std::sync::Mutex::default(),
             encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
@@ -1918,16 +1918,25 @@ impl Stream {
         self.shared.rotation()
     }
 
-    /// How frames currently reach the encoder, after the first accepted input.
-    pub(crate) fn frame_transport(&self) -> Option<&'static str> {
+    /// Encoder and transport after the first accepted input of this run.
+    pub(crate) fn frame_input(&self) -> FrameInput {
+        let mut report = self
+            .shared
+            .frame_input
+            .lock()
+            .map(|input| *input)
+            .unwrap_or_default();
         if self.shared.portal.attended {
-            self.shared.portal.current()?;
+            let Some(grant) = self.shared.portal.current() else {
+                return FrameInput::default();
+            };
+            report.mode_requested = grant.last_requested();
         }
-        match self.shared.frame_transport.load(Ordering::Relaxed) {
-            FRAME_DMA_BUF => Some("dma-buf"),
-            FRAME_SYSTEM => Some("system-memory"),
-            _ => None,
-        }
+        report
+    }
+
+    pub(crate) fn frame_transport(&self) -> Option<&'static str> {
+        self.frame_input().transport
     }
 
     /// What size the stream is really producing, once it is known.
@@ -4098,6 +4107,9 @@ mod slot_tests {
 /// moves there and this goes away, which is the point at which a type parameter
 /// would have earned its place.
 trait FromDevice {
+    // The concrete encoder reports its own name, including auto fallbacks.
+    const NAME: Option<&'static str> = None;
+
     fn submit_display(
         &mut self,
         desktop: &crate::display::Display,
@@ -4129,15 +4141,36 @@ impl FromDevice for tests::Fake {
     }
 }
 
-const FRAME_DMA_BUF: u8 = 1;
-const FRAME_SYSTEM: u8 = 2;
+/// Latest completed measurements. A missing value means that stage has
+/// not run on this input path. Zero is a valid duration.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameInput {
+    pub encoder: Option<&'static str>,
+    pub transport: Option<&'static str>,
+    pub reason: Option<&'static str>,
+    pub mode_requested: Option<(u32, u32)>,
+    pub capture_ms: Option<f64>,
+    pub convert_ms: Option<f64>,
+    pub gpu_wait_ms: Option<f64>,
+    pub encode_ms: Option<f64>,
+    pub collect_ms: Option<f64>,
+}
 
-/// Reset the live indicator on every exit, including a codec rebuild.
-struct ActiveTransport<'a>(&'a AtomicU8);
+/// The loop never waits for a reader while publishing a sample. Clear the
+/// complete snapshot on every exit, including codec or transport changes.
+struct ActiveTransport<'a>(&'a std::sync::Mutex<FrameInput>);
+
+impl ActiveTransport<'_> {
+    fn reset(&self) {
+        if let Ok(mut stats) = self.0.lock() {
+            *stats = FrameInput::default();
+        }
+    }
+}
 
 impl Drop for ActiveTransport<'_> {
     fn drop(&mut self) {
-        self.0.store(0, Ordering::Relaxed);
+        self.reset();
     }
 }
 
@@ -4189,7 +4222,7 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
         .is_some_and(|display| display.shows_window());
     #[cfg(not(windows))]
     let holds_output = false;
-    let transport = ActiveTransport(&shared.frame_transport);
+    let transport = ActiveTransport(&shared.frame_input);
     // A full NVENC ring can hold several frame intervals of stale input when
     // encoding takes longer than the requested interval. Leave the newest
     // image in PipeWire until we have retired the previous submission.
@@ -4395,6 +4428,7 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
         // else.** Switching sound off while a host runs arrives the same way.
         reconcile_sound(shared, active.len(), &config);
         if active.is_empty() {
+            transport.reset();
             if portal.is_some() {
                 return Exit::Rediscover("portal guest left");
             }
@@ -4725,10 +4759,8 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
                 },
                 None => None,
             };
-            stages.convert.record(lowlat_common::clock::diff_ms(
-                convert_began,
-                lowlat_common::clock::Time::now(),
-            ));
+            let conversion = lowlat_common::clock::elapsed_ms(convert_began);
+            stages.convert.record(conversion);
             // **Where the display says when it composed, the next deadline is
             // on its refresh** ([`Slots`]). A tick that took nothing new waits
             // again at once, so a composition is taken as it lands rather than
@@ -4928,7 +4960,7 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
                     match source.acquire_gpu(gpu, in_flight.len()) {
                         Ok(Some(changed)) => device_frame = Some(changed),
                         Ok(None) => {
-                            transport.0.store(0, Ordering::Relaxed);
+                            transport.reset();
                             portal_gpu = None;
                         }
                         Err(_) => return Exit::Failed(status::CAPTURE_UNAVAILABLE),
@@ -5040,6 +5072,7 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
             // **Not an early return.** The wait at the foot of the loop is what
             // keeps this thread off the processor, and skipping it to skip a
             // frame would turn a suppressed stream into a spinning one.
+            let system = cpu_frame.is_some() || E::NAME == Some("software");
             let queued = match (send, &cpu_frame, display.as_deref_mut()) {
                 (false, _, _) => false,
                 (true, Some(frame), _) => match encoder.submit(frame, force_keyframe) {
@@ -5070,7 +5103,12 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
                             true
                         } else {
                             // The next request must be a complete NV12 frame.
-                            transport.0.store(0, Ordering::Relaxed);
+                            if let Some(source) = portal.as_mut() {
+                                source.fallback =
+                                    Some("The encoder rejected a registered GPU surface.");
+                                source.packed();
+                            }
+                            transport.reset();
                             portal_gpu = None;
                             force_keyframe = true;
                             false
@@ -5081,13 +5119,25 @@ fn encode_loop_with_gpu<E: Encoder + FromDevice>(
                 }
             };
             if queued {
-                if from_portal || display.is_some() {
-                    let path = if cpu_frame.is_some() || config.backend == Some(Backend::Software) {
-                        FRAME_SYSTEM
+                if (from_portal || display.is_some())
+                    && let Ok(mut input) = transport.0.try_lock()
+                {
+                    input.encoder = E::NAME;
+                    input.transport = Some(if system { "system-memory" } else { "dma-buf" });
+                    input.reason = if E::NAME == Some("software") {
+                        Some("Software encoding requires system memory.")
+                    } else if system {
+                        portal.as_ref().and_then(|source| source.fallback)
                     } else {
-                        FRAME_DMA_BUF
+                        None
                     };
-                    transport.0.store(path, Ordering::Relaxed);
+                    input.capture_ms = Some(capture_ms);
+                    input.convert_ms = if display.is_some() {
+                        Some(conversion)
+                    } else {
+                        portal.as_ref().and_then(|source| source.convert_ms)
+                    };
+                    input.gpu_wait_ms = portal.as_ref().and_then(|source| source.gpu_wait_ms);
                 }
                 if refreshing {
                     refreshes.sent = refreshes.sent.saturating_add(1);
@@ -5816,6 +5866,7 @@ fn collect<E: Encoder>(
     let mut wanted = false;
     let (mut coded, mut largest) = (0usize, 0usize);
     loop {
+        let poll_at = lowlat_common::clock::Time::now();
         match encoder.poll() {
             Err(_) => {
                 lowlat_common::log_error!("stream: collect failed");
@@ -5850,16 +5901,22 @@ fn collect<E: Encoder>(
                     }
                     continue;
                 }
+                let collected_at = lowlat_common::clock::Time::now();
                 stream_dump(bitstream, keyframe);
                 coded += len;
                 largest = largest.max(len);
-                let collected_at = lowlat_common::clock::Time::now();
                 // The oldest picture in the encoder is the one that came back.
                 let (captured_at, submitted_at) = in_flight
                     .pop_front()
                     .unwrap_or((collected_at, collected_at));
                 let encoder_ms = lowlat_common::clock::diff_ms(submitted_at, collected_at);
                 stages.encode.record(encoder_ms);
+                if let Ok(mut input) = shared.frame_input.try_lock()
+                    && input.transport.is_some()
+                {
+                    input.encode_ms = Some(encoder_ms);
+                    input.collect_ms = Some(lowlat_common::clock::diff_ms(poll_at, collected_at));
+                }
                 shared
                     .encoder_us
                     .store(micros(encoder_ms), Ordering::Relaxed);
@@ -6297,7 +6354,7 @@ mod tests {
                 pool: Pool::new(slots, max_frame_bytes()),
                 encode_us: AtomicU32::new(0),
                 capture_us: AtomicU32::new(0),
-                frame_transport: AtomicU8::new(0),
+                frame_input: std::sync::Mutex::default(),
                 encoder_us: AtomicU32::new(0),
                 audio_encode_us: AtomicU32::new(0),
                 allowed_bits: AtomicU32::new(0),
@@ -6398,7 +6455,7 @@ mod tests {
             pool: Pool::new(POOL_SLOTS, max_frame_bytes()),
             encode_us: AtomicU32::new(0),
             capture_us: AtomicU32::new(0),
-            frame_transport: AtomicU8::new(0),
+            frame_input: std::sync::Mutex::default(),
             encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
@@ -6883,6 +6940,21 @@ mod tests {
             "system-memory"
         };
         assert_eq!(stream.frame_transport(), Some(transport));
+        let input = stream.frame_input();
+        assert_eq!(
+            input.encoder,
+            Some(match backend {
+                Backend::Vendor => "nvenc",
+                Backend::Open => "vaapi",
+                Backend::Software => "software",
+            })
+        );
+        assert_eq!(input.reason.is_some(), dma.is_none());
+        assert!(
+            input.capture_ms.is_some() && input.encode_ms.is_some() && input.collect_ms.is_some()
+        );
+        assert_eq!(input.gpu_wait_ms.is_some(), dma.is_some());
+        assert_eq!(input.convert_ms.is_some(), dma.is_some());
         assert_eq!(stream.video().fps, expected_fps);
         assert!(grant.clipboard());
         let mut live = stream.video();
@@ -6907,6 +6979,8 @@ mod tests {
         assert_eq!(seat.kicked(), Some(status::CAPTURE_UNAVAILABLE));
         assert!(!grant.clipboard());
         assert_eq!(stream.frame_transport(), None);
+        assert_eq!(stream.frame_input().encoder, None);
+        assert_eq!(stream.frame_input().capture_ms, None);
         if let Some(requests) = feed.join().unwrap() {
             assert_eq!(requests, if backend == Backend::Software { 1 } else { 2 });
         } else {
@@ -7480,7 +7554,7 @@ mod tests {
             pool: Pool::new(2, 64),
             encode_us: AtomicU32::new(0),
             capture_us: AtomicU32::new(0),
-            frame_transport: AtomicU8::new(0),
+            frame_input: std::sync::Mutex::default(),
             encoder_us: AtomicU32::new(0),
             audio_encode_us: AtomicU32::new(0),
             allowed_bits: AtomicU32::new(0),
@@ -7892,7 +7966,7 @@ mod tests {
         let shared = Arc::new(Shared {
             portal: crate::portal::Slot::default(),
             capture_us: AtomicU32::new(0),
-            frame_transport: AtomicU8::new(0),
+            frame_input: std::sync::Mutex::default(),
             encoder_us: AtomicU32::new(0),
             audio: crate::audio::pool(),
             sound: SoundCells::new(&test_config(Codec::H264)),

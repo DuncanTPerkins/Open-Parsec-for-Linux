@@ -13,6 +13,7 @@ ColumnLayout {
     readonly property var options: panel.shareOptions
     readonly property bool requesting: win.phase === "request"
     readonly property bool picking: win.phase === "confirm"
+    readonly property bool canStop: state.sharing || state.waitingDisplays
     readonly property bool hasInput: state.features.includes("portal-input")
     readonly property bool canRemember: state.features.includes("portal-restore")
     readonly property string main: state.choices.some(x => x.id === win.mainKey) ? win.mainKey :
@@ -74,7 +75,7 @@ ColumnLayout {
         text: (!access.hasInput ? access.t("Keyboard and mouse access is unavailable.") + " " :
               !access.options.input && access.state.features.includes("portal-clipboard") ?
               access.t("Clipboard sync requires keyboard and mouse access.") + " " : "") +
-              (access.options.audio ? access.t("Audio includes all apps on the selected output.") + " " : "") +
+              (access.options.audio ? access.t(panel.activeSettings.audio_device === panel.monitorName() ? "Selected apps" : "Audio includes all apps on the selected output.") + " " : "") +
               (access.options.remember ? access.t("Allow the desktop to remember this choice. Sharing resumes when hosting starts.") :
                access.t("Sharing ends on disconnect or after two minutes without a client."))
         compact: true; muted: true
@@ -155,12 +156,12 @@ ColumnLayout {
         ActionButton {
             visible: !access.picking
             objectName: access.controlName("portalShare")
-            primary: !access.state.sharing
-            enabled: access.state.sharing || access.requesting
-            text: access.t(access.state.sharing ? "Stop sharing" :
+            primary: !access.canStop
+            enabled: access.canStop || access.requesting
+            text: access.t(access.canStop ? "Stop sharing" :
                            access.state.remembered && access.options.remember ? "Resume sharing" :
                            !panel.live.online ? "Start and share" : "Request access")
-            onClicked: access.state.sharing ? panel.stopShare() : panel.requestAccess()
+            onClicked: access.canStop ? panel.stopShare() : panel.requestAccess()
         }
     }
 }

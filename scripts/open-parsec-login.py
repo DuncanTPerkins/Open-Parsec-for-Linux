@@ -136,6 +136,7 @@ def graphical_login(no_start, standard_fd=None):
     ui = login_ui_dir()
     sys.path.insert(0, str(ui))
     from PySide6.QtCore import QObject, Property, Signal, Slot, Qt
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -211,6 +212,7 @@ def graphical_login(no_start, standard_fd=None):
     QQuickStyle.setStyle("Fusion")
     app = QApplication([sys.argv[0]])
     app.setApplicationName("Open Parsec")
+    app.setWindowIcon(QIcon(str(ui / "assets/openparsec.svg")))
     login = Login()
     look = Appearance(app, "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
     engine = QQmlApplicationEngine()

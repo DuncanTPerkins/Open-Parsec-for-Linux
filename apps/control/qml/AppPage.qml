@@ -8,6 +8,20 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    function focusFirst() {
+        contentItem.contentY = 0
+        function visit(item) {
+            if (!item.enabled || !item.visible) return false
+            if (item.activeFocusOnTab) {
+                item.forceActiveFocus(Qt.TabFocusReason)
+                return true
+            }
+            for (const child of item.children)
+                if (visit(child)) return true
+            return false
+        }
+        visit(body)
+    }
     function t(text) { return panel.trText(text) }
     ColumnLayout {
         id: body

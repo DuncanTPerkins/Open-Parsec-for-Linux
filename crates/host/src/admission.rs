@@ -1792,6 +1792,20 @@ impl Admission {
         self.stream.as_ref().and_then(Stream::picture)
     }
 
+    /// Worker measurements for the main and optional second monitor.
+    pub fn frame_inputs(&self) -> [crate::stream::FrameInput; 2] {
+        [
+            self.stream
+                .as_ref()
+                .map(Stream::frame_input)
+                .unwrap_or_default(),
+            self.second
+                .as_ref()
+                .map(|(_, stream)| stream.frame_input())
+                .unwrap_or_default(),
+        ]
+    }
+
     /// Current encoder input for the main and optional second monitor.
     pub fn frame_transports(&self) -> [Option<&'static str>; 2] {
         [

@@ -17,7 +17,11 @@ Choosing an encoder explicitly keeps that choice. A client that only accepts H.2
 
 The companion preserves the source size where possible, aligns to even pixel pairs and scales larger sources down proportionally. It never enlarges a smaller picture to meet a preset. The transport accepts at least 64 pixels per side, at most 8192 per side and at most 7680 × 4320 pixels in total. Actual codec, GPU and client limits can be lower. For a monitor wider than 3840 pixels on a machine that needs CPU encoding, choose **Software** before starting the share. An automatic fallback cannot change the dimensions already announced to the guest.
 
-On KDE Plasma, the owner can request a supported monitor resolution when keyboard and mouse access is enabled. The encoder follows the new screen size. Disconnecting restores the previous display mode. If a display change interrupts capture, the app tries to restore saved access.
+### Client resolution requests
+
+On KDE Plasma, the owner can request a supported monitor size when keyboard and mouse access is enabled and the portal stream matches one physical output. The request specifies width and height in the screen's displayed orientation. The host prefers the original refresh rate in Hz, then the highest supported rate at that size. The stream FPS limit is independent of this choice. View-only sessions and GNOME portal sharing keep the current display mode.
+
+The host checks the connector, monitor UUID and expected current mode before applying a change. It attempts to restore the original mode on disconnect, cancellation or desktop revocation. If that fails, sharing ends and the status retains the monitor name and original size and refresh. Check **Display Settings** before sharing again. The host avoids automatically writing a second time after a failed restore.
 
 ## DMA-BUF
 
@@ -28,6 +32,8 @@ During a stream, check **DMA-BUF active** or **DMA-BUF off · System memory** on
 Software encoding, scaling and unsupported imports use packed NV12 from the same selected monitor. No additional desktop permissions are required.
 
 ## Local transport
+
+Each selected screen has its own sender and bounded socket writes. A slow secondary receiver can no longer hold up the main sender's write or frame pull. Each appsink keeps the newest pending frame. The current DMA-BUF sample remains leased through conversion. KWin changes are serialized, both senders stop together on disconnect, and restoration waits until both have stopped.
 
 The worker reserves one share with the byte `S` over the per-user Unix socket. The companion replies with a 24-byte little-endian header in Python struct format `<4sB3xIIII`.
 
@@ -48,6 +54,8 @@ Older workers ignore the optional socket. For packed NV12, the first request and
 VA-API requires host-supplied sequence parameters. The portal path selects picture and sample-rate levels using the H.264 macroblock and HEVC coded luma limits. The level tables can be checked against FFmpeg's [H.264](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_levels.c) and [HEVC](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h265_profile_level.c) implementations.
 
 ## Synthetic checks
+
+Run `python3 -B tests/portal-latency.py` to measure the main sender with and without an 80 ms delay on a second screen. It compares packed 1080p and ultrawide frames with a descriptor-only path using a dummy file descriptor. Each case reports the median and p95 of 20 socket round trips and how often the 120 FPS frame interval was exceeded. The test isolates socket scheduling. It does not measure real GPU execution, frame drops or network latency.
 
 The default tests use socket pairs, generated NV12 pixels and OpenH264. They check bounds, native and capped pacing, revocation, full frames after rebuild, guest metadata and interrupted reads.
 

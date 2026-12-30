@@ -152,6 +152,7 @@ class Video:
         self.sink = self.pipeline.get_by_name('frames')
         self.target = self.pipeline.get_by_name('target')
         self.formats = ()
+        self.scaled = False
         self.expected = self.error = self.last = None
         self.source_rate = self.fps = Fraction(0)
         self.width = self.height = 0
@@ -191,6 +192,7 @@ class Video:
                 caps = source.get_structure(0)
                 size = caps.get_int('width')[1], caps.get_int('height')[1]
                 dimensions = geometry(*size, self.software)
+                self.scaled = dimensions != size
                 dma = source.get_features(0).contains('memory:DMABuf')
                 if dma and (dimensions != size or caps.get_string('drm-format') not in self.formats):
                     self.error = UnsupportedBuffer('The monitor needs scaling or a different format.')

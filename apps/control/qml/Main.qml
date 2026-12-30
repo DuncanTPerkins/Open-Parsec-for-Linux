@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: win
     objectName: "OpenParsec"
-    title: panel.issues.length ? "Open Parsec (!)" : "Open Parsec"
+    title: panel.access.permission ? "Open Parsec (!)" : "Open Parsec"
     width: Math.min(1100, Screen.desktopAvailableWidth * 0.94)
     height: Math.min(760, Screen.desktopAvailableHeight * 0.93)
     minimumWidth: 740; minimumHeight: 515
@@ -34,6 +34,7 @@ ApplicationWindow {
     property var config: panel.settings
     property bool compact: width < 955
     readonly property bool inWizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
+    readonly property bool setupPage: inWizard && routes[current] === "host" && !s.needsReview
     readonly property string phase: panel.access.phase
     readonly property bool portalStep: ["request","confirm","sharing"].includes(phase)
     readonly property string sharedFeatures: [t(s.remoteInput ? "Keyboard and mouse" : "View only"),
@@ -42,18 +43,39 @@ ApplicationWindow {
     property string mainKey: ""
     property string secondKey: ""
     function showAccess() {
+        readiness.origin = win.activeFocusItem
         panel.check_host()
         readiness.open()
     }
-    readonly property var routes: ["home","screens","profiles","sessions","audio","journal","host","settings"]
-    readonly property var titles: ["Dashboard","Screens","Profiles","Sessions","Audio","Log","Host","Settings"]
+    readonly property var routes: ["home","screens","profiles","sessions","audio","journal","host","settings","access","diagnostics"]
+    readonly property var groups: ["home","stream","access","settings"]
+    readonly property var titles: ["Home","Stream","Access","Settings"]
+    readonly property var sections: [["home"],["screens","profiles","audio"],["access","sessions"],["settings","host","diagnostics","journal"]]
+    readonly property var labels: ({screens:"Screens", profiles:"Profiles", audio:"Audio", access:"Permissions",
+                                    sessions:"Sessions", settings:"General", host:"Hosting", diagnostics:"Diagnostics", journal:"Log"})
+    readonly property int group: sections.findIndex(row => row.includes(routes[current]))
+    readonly property color statusColor: ["idle","active"].includes(panel.access.badge) ? c.ok :
+                                         panel.access.badge === "offline" ? c.dim : c.warn
+    function interrupt(action, callback) {
+        if (panel.access.count)
+            confirm(action + "?", t("Connected clients will be disconnected."), action, true, callback)
+        else callback()
+    }
+    function restart() { interrupt(t("Restart"), () => panel.service("restart")) }
     property int current: 0
     function t(text) { return panel.trText(text) }
     function navigate(key) {
+        if (!routes.includes(key)) return
         current = routes.indexOf(key)
         panel.selected(key)
+        Qt.callLater(function() {
+            if (question.visible || readiness.visible || mode.visible || pages.currentIndex < 0) return
+            const page = pages.itemAt(pages.currentIndex)
+            if (page && page.focusFirst) page.focusFirst()
+        })
     }
     function confirm(title, message, action, danger, callback) {
+        question.origin = win.activeFocusItem
         question.title = title
         question.body = message
         question.action = action
@@ -66,6 +88,15 @@ ApplicationWindow {
     Connections {
         target: panel
         function onPageRequested(key) { win.navigate(key) }
+        function onRestartRequested() { win.restart() }
+        function onQuitRequestedByUser() { win.interrupt(t("Quit"), () => panel.quitHost()) }
+        function onStopRequested() { win.interrupt(t("Stop hosting"), () => panel.service("stop")) }
+        function onSwitchRequested(mode) {
+            win.confirm(t("Disable automatic startup?"),
+                        t(s.standard ? "Disable hosting at login before switching to Enhanced." :
+                          "Disable Enhanced hosting at boot before switching to Standard."),
+                        t("Disable and switch"), true, () => panel.disableStartupAndSwitch(mode))
+        }
         function onModeRequested(label) {
             mode.label = label; mode.remaining = 15; mode.open()
         }
@@ -74,7 +105,7 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
         Rectangle {
-            visible: s.available
+            visible: s.available && !win.setupPage
             Layout.preferredWidth: compact ? 70 : 216
             Layout.fillHeight: true
             color: c.side
@@ -87,11 +118,11 @@ ApplicationWindow {
                     Layout.preferredHeight: 58
                     Layout.leftMargin: compact ? 6 : 9
                     spacing: 11
-                    Image { source: "../assets/openparsec.png"; sourceSize: Qt.size(36,36) }
+                    Image { source: "../assets/openparsec.svg"; sourceSize: Qt.size(36,36) }
                     Caption { text: "Open Parsec"; heading: true; visible: !win.compact }
                 }
                 Repeater {
-                    model: routes
+                    model: win.groups
                     ItemDelegate {
                         id: nav
                         required property int index
@@ -99,11 +130,11 @@ ApplicationWindow {
                         objectName: "nav-" + modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(win.height < 580 ? 36 : 43, implicitHeight)
-                        highlighted: current === index
+                        highlighted: win.group === index
                         text: win.t(win.titles[index])
                         Accessible.name: text
                         display: compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
-                        icon.source: "icons/" + modelData + ".svg"
+                        icon.source: "icons/" + ["home","screens","sessions","settings"][index] + ".svg"
                         icon.width: 21; icon.height: 21
                         spacing: 13
                         icon.color: highlighted ? c.on_accent : c.text
@@ -121,7 +152,7 @@ ApplicationWindow {
                         }
                         ToolTip.visible: hovered && compact
                         ToolTip.text: text
-                        onClicked: win.navigate(modelData)
+                        onClicked: win.navigate(win.sections[index][0])
                     }
                 }
                 Item { Layout.fillHeight: true }
@@ -130,16 +161,16 @@ ApplicationWindow {
                     Layout.leftMargin: compact ? 18 : 12
                     Layout.preferredHeight: 45
                     spacing: 10
-                    Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 5; color: !live.online ? c.dim : panel.issues.length ? c.warn : c.ok }
+                    Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 5; color: win.statusColor }
                     Caption {
                         visible: !win.compact
-                        text: !live.online ? t("Offline") : panel.issues.length ? t("Host running") : t("Online")
+                        text: panel.access.headline
                         compact: true
                     }
                 }
             }
         }
-        Rectangle { visible: s.available; implicitWidth: 1; Layout.fillHeight: true; color: c.line }
+        Rectangle { visible: s.available && !win.setupPage; implicitWidth: 1; Layout.fillHeight: true; color: c.line }
         ColumnLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0
             spacing: 0
@@ -148,14 +179,14 @@ ApplicationWindow {
                 Layout.leftMargin: 24; Layout.rightMargin: 24
                 Layout.preferredHeight: 78
                 spacing: 9
-                Image { visible: !s.available; source: "../assets/openparsec.png"; sourceSize: Qt.size(38,38) }
+                Image { visible: !s.available || win.setupPage; source: "../assets/openparsec.svg"; sourceSize: Qt.size(38,38) }
                 Caption {
-                    text: s.available ? win.t(titles[current]) : win.t("Host setup")
+                    text: s.available && !win.setupPage ? win.t(titles[win.group]) : win.t("Host setup")
                     font.pointSize: Qt.application.font.pointSize * 1.55; font.bold: true
                 }
                 ToolButton {
                     objectName: "permissionWarning"
-                    visible: s.available && panel.issues.length > 0
+                    visible: s.available && panel.access.permission
                     text: win.t(win.phase === "confirm" ? "Confirm monitors" :
                                 win.phase === "request" ? "Screen access" : "Check access")
                     icon.source: "icons/alert.svg"
@@ -176,27 +207,76 @@ ApplicationWindow {
                     onClicked: win.showAccess()
                 }
                 ActionButton {
-                    objectName: "hideToTray"
-                    visible: s.available && s.trayAvailable && s.minimizeToTray
-                    enabled: !s.busy
-                    text: t("Hide to tray")
-                    onClicked: panel.hideToTray()
-                }
-                ActionButton {
-                    visible: s.available && live.online && !win.inWizard
-                    enabled: !s.busy
-                    text: t("Restart")
-                    onClicked: panel.service("restart")
-                }
-                ActionButton {
                     objectName: "serviceButton"
-                    visible: s.available && (!win.inWizard || live.online); enabled: !s.busy
-                    text: live.online ? t("Stop") : t("Start")
-                    primary: !live.online
-                    onClicked: panel.service(live.online ? "stop" : "start")
+                    visible: s.available && !s.needsReview && live.online
+                    enabled: !s.busy
+                    text: t("Stop hosting")
+                    onClicked: win.interrupt(text, () => panel.service("stop"))
+                }
+                ToolButton {
+                    objectName: "hostMenu"
+                    visible: s.available
+                    text: "•••"
+                    Accessible.name: t("Host actions")
+                    onClicked: actions.popup()
+                    Menu {
+                        id: actions
+                        MenuItem {
+                            visible: win.setupPage
+                            height: visible ? implicitHeight : 0
+                            text: t("Open Home")
+                            onTriggered: win.navigate("home")
+                        }
+                        MenuItem { text: t("Restart"); enabled: live.online && !s.busy; onTriggered: win.restart() }
+                        MenuItem {
+                            visible: win.setupPage
+                            height: visible ? implicitHeight : 0
+                            text: t(s.standard ? "Switch to Enhanced" : "Switch to Standard")
+                            enabled: !live.online && !s.busy
+                            onTriggered: panel.chooseHosting(s.standard ? "enhanced" : "standard")
+                        }
+                        MenuItem { text: t("Diagnostics"); onTriggered: win.navigate("diagnostics") }
+                        MenuItem {
+                            objectName: "hideToTray"
+                            enabled: s.trayAvailable && s.minimizeToTray && !s.busy
+                            text: t("Hide to tray")
+                            onTriggered: panel.hideToTray()
+                        }
+                    }
                 }
             }
             Divider {}
+            TabBar {
+                id: tabs
+                visible: s.available && !win.setupPage && win.group > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: win.compact ? 16 : 26
+                Layout.rightMargin: Layout.leftMargin
+                background: Item {}
+                currentIndex: win.sections[win.group].indexOf(win.routes[win.current])
+                Repeater {
+                    model: win.sections[win.group]
+                    TabButton {
+                        required property string modelData
+                        id: tab
+                        Accessible.name: text
+                        objectName: "tab-" + modelData
+                        implicitHeight: Math.max(42, contentItem.implicitHeight + 18)
+                        font.bold: checked
+                        palette.buttonText: checked ? c.text : c.dim
+                        background: Rectangle {
+                            color: tab.hovered ? c.hover : "transparent"
+                            border.width: tab.visualFocus ? 2 : 0; border.color: c.accent
+                            Rectangle {
+                                anchors.bottom: parent.bottom; width: parent.width
+                                height: tab.checked ? 3 : 1; color: tab.checked ? c.accent : c.line
+                            }
+                        }
+                        text: win.t(win.labels[modelData] || "Home")
+                        onClicked: win.navigate(modelData)
+                    }
+                }
+            }
             Rectangle {
                 visible: panel.dirty && s.available
                 color: c.notice; Layout.fillWidth: true
@@ -204,9 +284,15 @@ ApplicationWindow {
                 RowLayout {
                     id: pending; anchors.fill: parent; anchors.margins: 9; anchors.leftMargin: 24; anchors.rightMargin: 24
                     enabled: !s.busy
-                    Caption { text: t("Unapplied changes. Applying restarts the service and disconnects the current session.") }
+                    Caption { text: t(panel.access.count ? "Applying changes restarts hosting." : "Unapplied changes") }
                     ActionButton { text: t("Cancel"); onClicked: panel.discard() }
-                    ActionButton { text: t("Apply"); primary: true; onClicked: panel.apply() }
+                    ActionButton { objectName: "applyChanges"; text: t(s.needsReview ? "Review settings" : "Apply"); primary: true
+                        onClicked: {
+                            if (!s.needsReview) win.interrupt(text, () => panel.apply())
+                            else if (win.routes[win.current] !== "access") win.navigate("access")
+                            else win.confirm(t("Confirm access settings"), t("Check guest access, trusted accounts and sharing options below before hosting."),
+                                             t("Apply"), false, () => panel.apply())
+                        } }
                 }
             }
             StackLayout {
@@ -223,6 +309,8 @@ ApplicationWindow {
                 Journal {}
                 Host {}
                 SettingsPage {}
+                AccessPage {}
+                Diagnostics {}
             }
             Divider { visible: footerRow.visible }
             RowLayout {
@@ -241,6 +329,8 @@ ApplicationWindow {
     Dialog {
         id: question
         objectName: "confirmation"
+        property Item origin
+        onClosed: if (origin && origin.visible && origin.enabled) origin.forceActiveFocus()
         property string body
         property string action
         property bool danger

@@ -278,7 +278,28 @@ def custom_modes(name, specs):
 
 
 def systemctl(verb):
-    sys.exit(subprocess.run(["/usr/bin/systemctl", verb, UNIT]).returncode)
+    return subprocess.run(["/usr/bin/systemctl", verb, UNIT], stdout=subprocess.DEVNULL).returncode
+
+
+def apply_settings(updated, on_demand):
+    # Preserve the host's actual installed policy. A panel-side settings file
+    # may contain a draft or predate a change made by another installation.
+    with open(TARGET, encoding="utf-8") as stream:
+        previous = stream.read()
+    status = systemctl("is-active")
+    if status not in (0, 3):
+        fail("Cannot determine the current service state. No settings changed.")
+    write(updated)
+    try:
+        if systemctl("try-restart" if on_demand else "restart") == 0:
+            return
+    except OSError:
+        pass
+    write(previous)
+    restore = "restart" if status == 0 else "stop"
+    if systemctl(restore):
+        fail("Apply failed. Previous settings restored, but the service could not be recovered.")
+    fail("Apply failed. Previous settings and service state restored.")
 
 
 def main():
@@ -291,9 +312,8 @@ def main():
         fail("usage: openparsec-apply " + "|".join(verbs) + " | modes SCREEN [WxH@HZ ...]")
     uid = caller()
     if sys.argv[1] in ("apply", "apply-if-running"):
-        write(environment(checked(read_settings(uid), uid)))
-        systemctl("try-restart" if sys.argv[1] == "apply-if-running" else "restart")
-    systemctl(sys.argv[1])
+        return apply_settings(environment(checked(read_settings(uid), uid)), sys.argv[1] == "apply-if-running")
+    sys.exit(systemctl(sys.argv[1]))
 
 
 if __name__ == "__main__":

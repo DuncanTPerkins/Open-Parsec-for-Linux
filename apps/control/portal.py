@@ -110,7 +110,13 @@ class Share:
         self.labels = {}
         self.selected = []
         self.monitors = {}
-        self.mode_error = ""
+        self.mode_error = ''
+        self.mode_lock = threading.Lock()
+        self.mode_results = [{}, {}]
+        self.formats = ()
+        self.reasons = ['', '']
+        self.frame_timings = [{}, {}]
+        self.sockets = ()
         self.timer = None
         self.other = self.other_fd = None
         self.restore = self.rotated = None
@@ -128,6 +134,7 @@ class Share:
 
     def cancel(self, *_):
         self.cancelled.set()
+        self._interrupt_io()
         if self.input:
             self.input.cancel()
         if self.clipboard:
@@ -135,6 +142,19 @@ class Share:
         if self.client is not None:
             with suppress(OSError):
                 self.client.shutdown(socket.SHUT_RDWR)
+
+    def owner_changed(self, _bus, _sender, _path, _interface, _signal, parameters, *_):
+        # The portal service can restart on wake. Its initial activation and
+        # callbacks queued for a previous share must leave this session alone.
+        _, old, _ = parameters.unpack()
+        if not old:
+            return
+        with _lock:
+            if _share is not self or self.cancelled.is_set():
+                return
+            self.interrupted = self.ready.is_set() and self.repeat
+            self.cancel()
+        self.expire()
 
     def revoke(self, *_):
         # A desktop-side revocation also disarms restoration. A queued
@@ -245,7 +265,7 @@ class Share:
         # saved consent. Only Session.Closed on a live share revokes it.
         self.owner_signal = self.bus.signal_subscribe(
             'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
-            '/org/freedesktop/DBus', DESKTOP, Gio.DBusSignalFlags.NONE, self.cancel)
+            '/org/freedesktop/DBus', DESKTOP, Gio.DBusSignalFlags.NONE, self.owner_changed)
         streams = self._authorize()
         keys = [_identity(props) for _, props in streams]
         self.labels = {node: _label(i, props) for i, (node, props) in enumerate(streams)}
@@ -301,9 +321,10 @@ class Share:
     def _capture(self, index, formats):
         try:
             return self._open_video(index, formats)
-        except UnsupportedBuffer:
+        except UnsupportedBuffer as error:
             if not formats or self.cancelled.is_set():
                 raise
+            self.reasons[index] = str(error)
             return self._open_video(index)
 
     def _packed(self, video):
@@ -315,6 +336,8 @@ class Share:
             replacement.close()
             os.close(fd)
             raise ValueError('The selected monitor changed during negotiation.')
+        if not self.reasons[index]:
+            self.reasons[index] = 'The worker requested packed NV12 instead of DMA-BUF.'
         return self._replace(index, replacement, fd)
 
     def _replace(self, index, replacement, fd):
@@ -324,6 +347,9 @@ class Share:
             self.other, self.other_fd = replacement, fd
         else:
             self.video, self.fd = replacement, fd
+        self.frame_timings[index] = {}
+        if isinstance(replacement.last, DmaFrame):
+            self.reasons[index] = ''
         video.close()
         os.close(old)
         return replacement
@@ -385,7 +411,8 @@ class Share:
             def offer(connection, video, bits):
                 pipes[connection] = video
                 index = int(video is self.other)
-                header = video.header(bits | (16 if index in self.monitors else 0))
+                available = not portal_modes.unavailable(bool(self.input), self.monitors.get(index), self.encoder)
+                header = video.header(bits | (16 if available else 0))
                 if not isinstance(video.last, DmaFrame):
                     connection.sendall(header)
                     return
@@ -435,87 +462,183 @@ class Share:
     def _mode(self, index, size, dma):
         monitor = self.monitors[index]
         old = self.other if index else self.video
-        chosen = monitor.select(size)
-        if chosen == monitor.current:
-            self.mode_error = ''
-            return old
-        if chosen:
-            self.input.expect_mode(index, size, monitor.scale)
-        if not chosen or not monitor.apply(chosen):
-            self.mode_error = f'{monitor.name} cannot switch to {size[0]} × {size[1]}.'
-            return old
+        chosen = monitor.select(size) if portal_modes.fits(size, self.encoder) else None
+        result = dict(mode_requested=dict(width=size[0], height=size[1]), mode_error='')
         self.mode_error = ''
+        if chosen != monitor.current:
+            if chosen:
+                self.input.expect_mode(index, size, monitor.scale)
+            if not chosen or not monitor.apply(chosen):
+                self.mode_error = f'{monitor.name} cannot switch to {size[0]} × {size[1]}.'
+                result['mode_error'] = self.mode_error
+                result['mode_applied'] = portal_modes.describe(monitor, monitor.observed)
+                self.mode_results[index] = result
+                return old
+        result['mode_applied'] = portal_modes.describe(monitor, monitor.current)
+        self.mode_results[index] = result
+        if (old.width, old.height) == size:
+            return old
         return self._capture_mode(index, self.formats if dma else ())
 
     def _restore_modes(self):
-        changed = []
+        global _last_restores
+        changed, results = [], []
         for index, monitor in self.monitors.items():
-            if monitor.current != monitor.original:
-                self.input.expect_mode(index, monitor.pixels(monitor.original), monitor.scale)
-                if monitor.restore():
-                    changed.append(index)
-                else:
-                    self.mode_error = f'Could not restore {monitor.name}. Check Display Settings.'
+            if monitor.current == monitor.original:
+                continue
+            original = portal_modes.describe(monitor, monitor.original)
+            self.input.expect_mode(index, monitor.pixels(monitor.original), monitor.scale)
+            # kde-mode compares connector, UUID and the last mode we set
+            # before writing. Never adopt a manual change as the old mode.
+            ok = monitor.restore()
+            if ok:
+                changed.append(index)
+            error = '' if ok else (f"Could not restore {monitor.name} to {original['width']} × "
+                                   f"{original['height']} at {original['refresh']:g} Hz. Check Display Settings.")
+            results.append(dict(monitor=monitor.name, original=original, ok=ok, error=error,
+                                current=portal_modes.describe(monitor, getattr(monitor, 'observed', None))))
+        if results:
+            _last_restores = tuple(results)
+            self.mode_error = ' '.join(row['error'] for row in results if not row['ok'])
+            if self.mode_error:
+                # An unplug or manual edit invalidates the original binding.
+                # Do not issue a second write on a subsequent connection.
+                self.repeat = False
         if changed and self.repeat and self._valid():
             for index in changed:
                 self._capture_mode(index, self.formats)
 
+    def _screen(self, index, node, video):
+        monitor = self.monitors.get(index)
+        reason = portal_modes.unavailable(bool(self.input), monitor, self.encoder)
+        dma = isinstance(video.last, DmaFrame)
+        fallback = self.reasons[index]
+        if not dma and not fallback:
+            if self.encoder == 'software':
+                fallback = 'Software encoding requires system memory.'
+            elif getattr(video, 'scaled', False) is True:
+                fallback = 'Scaling the selected monitor requires system memory.'
+            elif not self.formats:
+                fallback = 'No compatible DMA-BUF import formats were found.'
+            else:
+                fallback = 'PipeWire negotiated system memory.'
+        result = dict(label=self.labels[node], width=video.width, height=video.height,
+                      fps=float(video.fps), mode_available=not reason, mode_reason=reason,
+                      mode_requested=None, mode_applied=None, mode_error='',
+                      current=portal_modes.describe(monitor, monitor.observed) if monitor else None,
+                      transport_reason='' if dma else fallback, frame_timings=self.frame_timings[index],
+                      source_memory='dma-buf' if dma else 'system-memory')
+        result.update(self.mode_results[index])
+        return result
+
     def _pump(self, pipes, channels):
-        idle = time.monotonic() + IDLE_SECONDS
-        while self._valid() and time.monotonic() < idle:
-            for video in pipes.values():
-                video.check()
-            for peer in select.select(list(pipes), [], [], .1)[0]:
-                request = peer.recv(1)
-                video = pipes[peer]
-                if request == b'M':
-                    index = int(video is self.other)
-                    if index not in self.monitors:
+        # One bounded writer per selected node. An appsink keeps only the
+        # newest pending sample. No queue ever owns a second in-flight lease.
+        done = threading.Event()
+        errors = []
+        deadline = time.monotonic() + IDLE_SECONDS
+        self.sockets = tuple(pipes) + tuple(channels.values())
+        self.frame_timings = [{}, {}]
+
+        def send(index, peer, video, channel):
+            nonlocal deadline
+            try:
+                while not done.is_set() and self._valid() and time.monotonic() < deadline:
+                    video.check()
+                    if not select.select([peer], [], [], .1)[0]:
+                        continue
+                    request = peer.recv(1)
+                    if done.is_set() or not self._valid():
                         return
-                    raw = b''
-                    while len(raw) < 4:
-                        part = peer.recv(4 - len(raw))
-                        if not part:
+                    if request == b'M':
+                        if portal_modes.unavailable(bool(self.input), self.monitors.get(index), self.encoder):
                             return
-                        raw += part
-                    packed = int.from_bytes(raw, 'little')
-                    video = pipes[peer] = self._mode(index, (packed >> 16, packed & 0xffff), peer in channels)
-                    peer.sendall(video.header(0))
-                    idle = time.monotonic() + 10
-                    continue
-                dma = request in (b'D', b'd')
-                if (dma and peer not in channels) or (not dma and request not in (b'F', b'K')):
-                    return
-                if dma and not isinstance(video.last, DmaFrame):
-                    channels[peer].sendall(b'C')
-                    continue
-                if not dma and isinstance(video.last, DmaFrame):
-                    video = pipes[peer] = self._packed(video)
-                    channels.pop(peer, None)
-                try:
-                    frame = video.pull(force=request in (b'K', b'D'))
-                except UnsupportedBuffer:
-                    if not dma:
-                        raise
-                    channels[peer].sendall(b'C')
-                    continue
-                if not self._valid():
-                    return
-                if dma:
+                        raw = b''
+                        while len(raw) < 4:
+                            part = peer.recv(4 - len(raw))
+                            if not part:
+                                return
+                            raw += part
+                        packed = int.from_bytes(raw, 'little')
+                        # Allow the same 12-second mode barrier as the
+                        # worker even if the sibling stream is paused.
+                        deadline = time.monotonic() + 12
+                        # Serialize KWin changes, never the other sender.
+                        with self.mode_lock:
+                            if done.is_set() or not self._valid():
+                                return
+                            video = self._mode(index, (packed >> 16, packed & 0xffff), channel is not None)
+                        peer.sendall(video.header(0))
+                        deadline = time.monotonic() + 10
+                        continue
+
+                    dma = request in (b'D', b'd')
+                    if (dma and channel is None) or (not dma and request not in (b'F', b'K')):
+                        return
+                    if dma and not isinstance(video.last, DmaFrame):
+                        channel.sendall(b'C')
+                        continue
+                    if not dma and isinstance(video.last, DmaFrame):
+                        video = self._packed(video)
+                        channel = None
+                    started = time.monotonic_ns()
+                    try:
+                        frame = video.pull(force=request in (b'K', b'D'))
+                    except UnsupportedBuffer as error:
+                        if not dma:
+                            raise
+                        self.reasons[index] = str(error)
+                        channel.sendall(b'C')
+                        continue
+                    pulled = time.monotonic_ns()
+                    if done.is_set() or not self._valid():
+                        return
                     if frame is None:
-                        channels[peer].sendall(b'=')
+                        (channel if dma else peer).sendall(b'=')
+                    elif dma:
+                        send_fd(channel, b'D' + frame.layout, frame.fd)
                     else:
-                        send_fd(channels[peer], b'D' + frame.layout, frame.fd)
-                elif frame is None:
-                    peer.sendall(b'=')
-                else:
-                    sent = peer.sendmsg([b'F', frame])
-                    if not sent:
-                        raise OSError('Frame socket closed.')
-                    if sent < len(frame) + 1:
-                        peer.sendall(memoryview(frame)[sent - 1:])
-                del frame
-                idle = time.monotonic() + 10
+                        sent = peer.sendmsg([b'F', frame])
+                        if not sent:
+                            raise OSError('Frame socket closed.')
+                        if sent < len(frame) + 1:
+                            peer.sendall(memoryview(frame)[sent - 1:])
+                    if frame is not None:
+                        self.frame_timings[index] = dict(
+                            source_ms=(pulled - started) / 1e6,
+                            transfer_ms=(time.monotonic_ns() - pulled) / 1e6)
+                    # Video.last still owns a DMA sample until the next pull.
+                    del frame
+                    deadline = time.monotonic() + 10
+            except Exception as error:
+                if not done.is_set():
+                    errors.append(error)
+            finally:
+                done.set()
+                self._interrupt_io()
+
+        writers = [(i, peer, video, channels.get(peer)) for i, (peer, video) in enumerate(pipes.items())]
+        other = None
+        try:
+            if len(writers) == 2:
+                other = threading.Thread(target=send, args=writers[1], name='portal-secondary', daemon=True)
+                other.start()
+            send(*writers[0])
+        finally:
+            done.set()
+            self._interrupt_io()
+            if other and other.ident is not None:
+                other.join()
+            self.sockets = ()
+            self.frame_timings = [{}, {}]
+        if errors:
+            raise errors[0]
+
+    def _interrupt_io(self):
+        for peer in self.sockets:
+            with suppress(OSError):
+                peer.shutdown(socket.SHUT_RDWR)
+
 
     def _serve(self):
         deadline = time.monotonic() + IDLE_SECONDS
@@ -552,7 +675,8 @@ class Share:
             pass
         finally:
             with _lock:
-                self.interrupted = self.repeat and not self.cancelled.is_set()
+                if not self.cancelled.is_set():
+                    self.interrupted = self.repeat
             self.close()
             if self.interrupted and self.on_interrupted:
                 self.on_interrupted()
@@ -594,6 +718,8 @@ class Share:
 
 _lock = threading.Lock()
 _share = None
+# Immutable snapshots survive cancellation and a subsequent portal restart.
+_last_restores = ()
 
 
 def status():
@@ -609,17 +735,19 @@ def status():
         elif current.interrupted or not current.cancelled.is_set():
             # Wait for the old listener and EIS devices to close before resuming.
             info['releasing'] = True
+    restores = _last_restores
+    if restores:
+        info['mode_restores'] = list(restores)
+    failure = ' '.join(row['error'] for row in restores if not row['ok'])
+    if failure or current and current.mode_error:
+        info['mode_error'] = failure or current.mode_error
     if current and not current.cancelled.is_set():
-        if current.mode_error:
-            info['mode_error'] = current.mode_error
         if current.choices:
             info['choices'] = [dict(id=key, label=current.labels[node])
                                for key, (node, _) in current.choices.items()]
         if active and current.selected:
-            info['screens'] = [dict(label=current.labels[node], width=video.width, height=video.height,
-                                    fps=float(video.fps),
-                                    source_memory='dma-buf' if isinstance(video.last, DmaFrame) else 'system-memory')
-                               for node, video in zip(current.selected, (current.video, current.other))]
+            info['screens'] = [current._screen(index, node, video)
+                               for index, (node, video) in enumerate(zip(current.selected, (current.video, current.other)))]
     return info
 
 

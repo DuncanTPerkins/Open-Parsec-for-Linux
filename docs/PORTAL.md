@@ -1,10 +1,10 @@
 # Share monitors through the desktop portal
 
-**Standard** runs the host under your desktop account inside the Flatpak. **Enhanced** can use the same portal flow through the native companion. Enable portal capture in **Screens** and apply the change before sharing in Enhanced. Both require a signed-in graphical session. For login-screen access, see the authority required by [Enhanced direct capture](PRIVILEGES.md).
+**Standard** runs the host under your desktop account inside the Flatpak. **Enhanced** can use the same portal flow through the native companion. Enable portal capture in **Access → Permissions** and apply the change before sharing in Enhanced. Both require a signed-in graphical session. For login-screen access, see the authority required by [Enhanced direct capture](PRIVILEGES.md).
 
 ## Choose what to share
 
-Review permissions in the setup wizard or **Screens**. Select **Start and share** or, if the host is already running, **Request access**. GNOME and KDE Plasma control the system dialog and the available sources. Open Parsec requests separate monitor streams. If the desktop returns several, choose the main screen and optionally a second screen, then select **Start sharing** within two minutes. Only those monitors feed the encoders. The owner can stream both screens with a compatible client. Guests receive only the main screen. The desktop may ask separately about input or clipboard access. A guest must still pass the host's connection policy.
+Review permissions in the setup wizard or **Access → Permissions**. Select **Start and share** or, if the host is already running, **Request access**. GNOME and KDE Plasma control the system dialog and the available sources. Open Parsec requests separate monitor streams. If the desktop returns several, choose the main screen and optionally a second screen, then select **Start sharing** within two minutes. Only those monitors feed the encoders. The owner can stream both screens with a compatible client. Guests receive only the main screen. The desktop may ask separately about input or clipboard access. A guest must still pass the host's connection policy.
 
 * For view-only sharing, clear **Keyboard and mouse**. The wizard preselects remote input and remembered access where available. Review those choices before requesting access. A temporary grant waits up to two minutes for one reservation. Disconnecting ends that share.
 * Keyboard and pointer control requires the RemoteDesktop portal, both device permissions and a matching EIS region for every selected monitor. The app matches the portal mapping ID, or exact logical position and size if the portal has no mapping ID. The pointer uses the selected stream’s own image dimensions and the desktop’s logical coordinates. If a region is missing or ambiguous, try a new share or choose view-only. Input can reach other applications on your desktop. Gamepads and secure attention requests are disabled.
@@ -13,17 +13,21 @@ Review permissions in the setup wizard or **Screens**. Select **Start and share*
 
 The companion waits for a real frame from each monitor before announcing availability. It reads pixel dimensions and timing from PipeWire, including on rotated or scaled displays. See [encoding and limits](ENCODING.md) for frame pacing, aspect ratio, color and hardware support. On KDE Plasma, enable **Keyboard and mouse** to let the owner request a resolution that the shared monitor supports. Open Parsec restores the previous display mode on disconnect.
 
-Select **Set up sharing** on the dashboard or the warning in the title bar to review access. If the desktop denies access, check the message and try again.
+Select **Choose screen** on Home or the warning in the title bar to review access. If the desktop denies access, check the message and try again.
+
+## Client resolution
+
+**Stream → Screens** shows the host mode, the client request and the mode applied. Plasma requires keyboard and mouse permission, a unique monitor match and a supported resolution. View-only and GNOME portal shares keep the host mode fixed. If restoring a monitor fails after disconnect, Home shows its previous mode. Check Display Settings before reconnecting.
 
 ## Remember or revoke access
 
 **Remember sharing permissions** asks the desktop to remember the monitors and selected permissions. If granted, the active session waits without a two-minute cutoff and stays available between connections. Only one guest can use it at a time. The sharing indicator stays active even while waiting. PipeWire capture and conversion can keep using resources during that time.
 
-**Stop sharing** ends the current capture. Select **Resume sharing** to use saved access again. Hosting also restores saved access at startup. **Forget access** ends the share and deletes Open Parsec's saved permission. Starting a successful temporary share also replaces any previously saved permission. Use the desktop's own permission controls to clear any separate system record.
+**Stop sharing** ends the current capture. Select **Resume sharing** to use saved access again. A manual pause remains in effect through changes and restarts. An active saved share can resume at startup. **Forget access** ends the share and deletes Open Parsec's saved permission. Starting a successful temporary share also replaces any previously saved permission. Use the desktop's own permission controls to clear any separate system record.
 
 A saved Parsec sign-in and the portal permission are separate. When restoring, the app consumes its saved token once and asks the desktop to authorize the same options. Open Parsec restores the chosen order only when it can match the saved monitor identities. A missing or ambiguous selection requires local confirmation. The desktop can ask you to choose again, deny the request or omit the replacement token. A failed or cancelled restore does not trigger repeated prompts. Without a replacement token, a successful share lasts for one connection.
 
-Stopping the session from the desktop's sharing indicator revokes the active grant and removes its saved token. If a display change interrupts capture, Open Parsec tries to restore saved access. A denied request requires manual approval. Portal capture never falls back to direct display capture, virtual input devices or a desktop clipboard helper.
+Stopping the session from the desktop's sharing indicator revokes the active grant and removes its saved token. If sleep or a display change interrupts capture, Open Parsec waits for the displays to return before it tries to restore saved access once. **Stop sharing** cancels the wait. If the desktop ends the session and removes access, choose a screen again. Portal capture never falls back to direct display capture, virtual input devices or a desktop clipboard helper.
 
 ## Requirements and local boundaries
 

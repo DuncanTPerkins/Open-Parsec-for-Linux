@@ -89,12 +89,25 @@ class CombinedSettingsTests(unittest.TestCase):
         with mock.patch.object(helper, 'caller', return_value=1000), \
                 mock.patch.object(helper, 'read_settings', return_value={}), \
                 mock.patch.object(helper, 'write') as write, \
-                mock.patch.object(helper, 'systemctl', side_effect=SystemExit) as service, \
+                mock.patch('builtins.open', mock.mock_open(read_data='prior')), \
+                mock.patch.object(helper, 'systemctl', side_effect=[3, 0]) as service, \
                 mock.patch.object(sys, 'argv', [HELPER, 'apply-if-running']):
-            with self.assertRaises(SystemExit):
-                helper.main()
+            helper.main()
             write.assert_called_once()
-            service.assert_called_once_with('try-restart')
+            self.assertEqual(service.call_args_list, [mock.call('is-active'), mock.call('try-restart')])
+
+    def test_failed_restart_restores_installed_policy_and_prior_service_state(self):
+        for status, action in [(0, 'restart'), (3, 'stop')]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(helper, 'TARGET', str(Path(tmp) / 'settings.env')), \
+                    mock.patch.object(helper, 'systemctl', side_effect=[status, 1, 0]) as service, \
+                    mock.patch('sys.stderr'):
+                helper.write('OPEN_PARSEC_REQUIRE_APPROVAL=1')
+                with self.assertRaises(SystemExit):
+                    helper.apply_settings('OPEN_PARSEC_REQUIRE_APPROVAL=0', False)
+                self.assertEqual(Path(helper.TARGET).read_text(), 'OPEN_PARSEC_REQUIRE_APPROVAL=1')
+                self.assertEqual(service.call_args_list,
+                                 [mock.call('is-active'), mock.call('restart'), mock.call(action)])
 
 
 class EdidTests(unittest.TestCase):

@@ -1111,6 +1111,8 @@ pub(super) fn portal_level(codec: Codec, width: u32, height: u32, fps: u32) -> O
 }
 
 impl FromDevice for lowlat_encode::nvenc::Encoder<'_> {
+    const NAME: Option<&'static str> = Some("nvenc");
+
     fn submit_from_device(
         &mut self,
         registration: &crate::display::Registration,
@@ -1126,6 +1128,8 @@ impl FromDevice for lowlat_encode::nvenc::Encoder<'_> {
 }
 
 impl FromDevice for lowlat_encode::vaapi::Encoder<'_> {
+    const NAME: Option<&'static str> = Some("vaapi");
+
     fn submit_from_device(
         &mut self,
         registration: &crate::display::Registration,
@@ -1139,6 +1143,8 @@ impl FromDevice for lowlat_encode::vaapi::Encoder<'_> {
 }
 
 impl FromDevice for lowlat_encode::vulkan::Encoder<'_> {
+    const NAME: Option<&'static str> = Some("vulkan");
+
     fn submit_from_device(
         &mut self,
         registration: &crate::display::Registration,
@@ -1153,6 +1159,8 @@ impl FromDevice for lowlat_encode::vulkan::Encoder<'_> {
     }
 }
 impl FromDevice for lowlat_encode::software::Encoder {
+    const NAME: Option<&'static str> = Some("software");
+
     fn submit_display(
         &mut self,
         desktop: &crate::display::Display,

@@ -56,8 +56,7 @@ install -Dm644 -t /opt/open-parsec/apps/control/qml apps/control/qml/*.qml
 install -Dm644 -t /opt/open-parsec/apps/control/qml/icons apps/control/qml/icons/*.svg
 install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
-install -d /usr/share/icons/hicolor/256x256/apps
-install -m 644 apps/control/assets/openparsec.png /usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png
+sh scripts/install-icons.sh /usr/share/icons/hicolor org.openparsec.Desktop
 install -Dm644 -t /usr/share/dbus-1/services packaging/openparsec/io.github.DuncanTPerkins.OpenParsecHost.service
 install -m 644 packaging/openparsec/org.openparsec.Desktop.desktop /usr/share/applications/
 rm -f /usr/share/applications/open-parsec.desktop

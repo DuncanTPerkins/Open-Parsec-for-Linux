@@ -19,28 +19,34 @@ On Ubuntu 24–26, Fedora, Arch or an Arch derivative such as CachyOS, choose on
 | Command | Hosting behavior |
 | --- | --- |
 | `./install.sh` | Start the service at boot and the tray at desktop login. Quitting the panel leaves the service running. |
-| `./install.sh --on-demand` | Start hosting with **Start** in the panel. **Stop** and **Quit** stop hosting. Closing the window keeps the tray available. |
+| `./install.sh --on-demand` | Start hosting with **Start hosting** on Home. **Stop hosting** and **Quit** stop hosting. Closing the window keeps the tray available. |
 
 The source installer uses sudo for packages and system files, installs under `/opt/open-parsec`, and lets the active local installer account control the service through Polkit. First-time sign-in opens a separate native window. It sends the password and optional 2FA code to Parsec and asks for administrator approval to store a session. This unofficial helper still handles the password. Arch users can also build a [pacman package](arch/README.md). See [installation, upgrades and troubleshooting](docs/INSTALL.md).
 
 ## Use the panel
 
-The Flatpak and native installation use the same desktop panel. **Settings → Appearance → Follow the system** is the default. It tracks light and dark mode, desktop accents and high contrast through the desktop settings portal. Plasma can also supply custom palette colours. Light, Dark and Open Parsec purple are available as overrides. Existing profiles and language choices are preserved.
+The Flatpak and native installation use the same Qt panel.
 
-- **Settings → System tray** lets you minimize to the tray and choose separately whether closing the window keeps the panel running. Hover over the icon for live stream and encoder information. Click to open the panel or right-click to restart the host, switch profiles or quit. With on-demand hosting, **Quit** stops the host.
-- **Screens** lists all connected displays, including disabled ports. Select up to two active outputs and set resolution, refresh rate, stream FPS, bitrate and codec. The panel refreshes on hotplug. Use **Reload screens** to refresh manually. Plasma uses KScreen, GNOME uses Mutter and compatible Wayland compositors can use wlr-randr.
-- **Audio** supports whole-output capture through native PipeWire with pw-cat and WirePlumber. Selected applications use a private PulseAudio or PipeWire Pulse mix. Start playback, enable selection, choose the apps and press **Apply**. Refresh the list when playback streams change. The physical output still plays the selected apps locally.
-- **Sessions** offers keyboard, mouse and gamepad controls per client. The default allows one connection from the owner account. Enabling guests allows eligible accounts to request access. Set the limit from 1 to 16.
-- **Profiles** saves stream settings and optionally display modes. Applying host settings restarts an active session and disconnects clients.
-- **Settings** includes account sign-in, theme, color range, clipboard and video hardware. Select Automatic, NVIDIA NVENC, VA-API or Software H.264. The OpenH264 fallback supports up to 60 FPS and 100 Mbit/s. Use **Test video hardware** or `open-parsec test-hardware` with FFmpeg installed. NVDEC is a local decoder diagnostic. The native panel also offers Wi-Fi control and a pacman updater.
+- **Home** shows whether the host is ready. Approve or deny requests, disconnect a client or stop sharing here. Open the menu to restart hosting.
+- **Stream** groups screens, profiles and audio. Set FPS, bitrate and codec for each screen. Load a profile to preview the settings, then select **Apply**. Applying changes restarts a running host. Direct capture can also save configurable display modes.
+- **Access** contains sign-in, screen sharing, clipboard, guest approval and trusted accounts. **Sessions** lists connected clients and available input controls. Guest access starts disabled.
+- **Settings** controls appearance, language, tray behavior and startup. The panel follows the system theme by default. Language changes take effect on the next launch. Select **Hosting** to manage the installation or **Diagnostics** to check the host and recent connection events. **Log** shows the full host log.
 
-**Leave HDR enabled on your monitor.** On detected HDR10/PQ displays the host automatically tone maps the stream to SDR. Highlights roll off gradually, leaving more detail in bright scenes. SDR displays pass through unchanged. To prioritize bright desktop whites, turn off **Settings → Video hardware → HDR tone mapping**. This switches the stream back to clipping highlights at SDR white. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
+With an active client, **Home → Details** shows measurements for each available stage. **DMA-BUF active** means the encoder accepted a GPU buffer. **DMA-BUF available** means the portal offered one. See [stream measurements](docs/TELEMETRY.md).
+
+**Stream → Screens** shows the current display mode in Hz where available. Native FPS follows the display. The measured frame rate appears on Home. On Plasma, an interactive portal share can switch a uniquely matched monitor to a supported client resolution. The host attempts to restore its previous mode after disconnect. See [portal requirements](docs/PORTAL.md).
+
+For application audio, enable desktop audio in **Access**. Select **Stream → Audio → Stream only selected applications**, apply the change, then select apps while they play. The mix uses PulseAudio or PipeWire Pulse.
+
+Hover over the tray icon for connection and stream information. Right-click for host controls, profiles and **Quit**. Quitting stops on-demand hosting.
+
+**Leave HDR enabled on your monitor.** On detected HDR10/PQ displays the host automatically tone maps the stream to SDR. Highlights roll off gradually, leaving more detail in bright scenes. SDR displays pass through unchanged. To prioritize bright desktop whites, turn off **Stream → Screens → Video hardware → HDR tone mapping**. This switches the stream back to clipping highlights at SDR white. Actual capture and encoding depend on the graphics driver. See [client decoder compatibility](docs/CLIENT-COMPATIBILITY.md).
 
 ## Build and test
 
 ```sh
 sh scripts/build-openparsec.sh release
-cargo test --locked --release --workspace
+cargo test --locked --release --workspace --lib --bins
 python3 -m unittest discover -s tests/openparsec
 python3 -m unittest discover -s tests
 PYTHONPATH=apps/control python3 tests/qt/smoke.py
@@ -62,7 +68,7 @@ The Tanju42 and btquan branch tips were already in the cottarts history at integ
 
 ## Licenses
 
-Host and Linux application code use the [MIT](LICENSE), with [upstream attribution and pinned commit](UPSTREAM.md). The unchanged iPadOS OpenParsec logo has a separate [GPL-3.0 notice](docs/LOGO-NOTICE.md) and [license](docs/LICENSE.GPL-3.0).
+Host and Linux application code use the [MIT](LICENSE), with [upstream attribution and pinned commit](UPSTREAM.md). The [previous icon](docs/LOGO-NOTICE.md) has a separate [GPL-3.0 license](docs/LICENSE.GPL-3.0).
 
 The software encoder bundles [OpenH264](packaging/native/OpenH264-LICENSE.txt) and its [Rust bindings](packaging/native/openh264-rs-LICENSE.txt).
 

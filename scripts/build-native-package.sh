@@ -9,12 +9,9 @@ case "${1:-}" in
     *) echo "Usage: $0 deb|rpm" >&2; exit 2 ;;
 esac
 test "$(uname -m)" = x86_64 || { echo 'x86-64 build required.' >&2; exit 2; }
-version=$(sed -n 's/^pkgver=//p' arch/PKGBUILD)
-release=$(sed -n 's/^pkgrel=//p' arch/PKGBUILD)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$release" =~ ^[0-9]+$ ]]
-grep -Fxq "VERSION = '$version-$release'" apps/control/host_setup.py || {
-    echo 'The package and host versions disagree.' >&2; exit 1
-}
+full=$(python3 -B scripts/verify_archive.py --version)
+version=${full%-*}
+release=${full##*-}
 for binary in bin/open-parsecd bin/open-parsec-probe; do
     [[ -x $binary ]] || { echo 'Run sh scripts/build-openparsec.sh release first.' >&2; exit 1; }
 done
@@ -35,7 +32,7 @@ install -Dm644 -t "$lib" scripts/setup-desktop.py "$policy/49-openparsec.rules"
 printf '%s-%s\n' "$version" "$release" > "$lib/VERSION"
 printf '%s\n' "$manager" > "$lib/PACKAGE_MANAGER"
 install -Dm644 -t "$desktop" apps/control/{*.py,app.js,index.html,style.css}
-install -Dm644 -t "$desktop/assets" apps/control/assets/{*.png,LICENSE.GPL-3.0,NOTICE.md}
+install -Dm644 -t "$desktop/assets" apps/control/assets/{openparsec.svg,LICENSE.GPL-3.0,NOTICE.md}
 install -Dm644 -t "$desktop/qml" apps/control/qml/*.qml
 install -Dm644 -t "$desktop/qml/icons" apps/control/qml/icons/*.svg
 install -Dm755 scripts/open-parsec-login.py "$usr/bin/open-parsec-login"
@@ -43,7 +40,7 @@ install -Dm755 -t "$usr/bin" arch/open-parsec-setup
 ln -s ../lib/open-parsec/open-parsec "$usr/bin/open-parsec"
 install -Dm644 -t "$usr/share/licenses/open-parsec" "$native"/*-LICENSE.txt LICENSE UPSTREAM.md apps/control/assets/{LICENSE.GPL-3.0,NOTICE.md}
 install -Dm644 -t "$usr/share/doc/open-parsec" docs/{DISTRIBUTION,HARDWARE-MATRIX}.md
-install -Dm644 apps/control/assets/openparsec.png "$usr/share/icons/hicolor/384x384/apps/org.openparsec.Desktop.png"
+sh scripts/install-icons.sh "$usr/share/icons/hicolor" org.openparsec.Desktop
 echo uinput | install -Dm644 /dev/stdin "$usr/lib/modules-load.d/open-parsec.conf"
 for target in lib/systemd/system/open-parsecd.service lib/systemd/user/{open-parsec-session,openparsec-clipboard}.service \
     share/applications/org.openparsec.Desktop.desktop share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service \

@@ -185,32 +185,43 @@ def ensure():
     if loops and held.get("target") == target:
         held["loop"] = loops[0]
     else:
+        # Keep playback through the previous output until the replacement
+        # loopback is usable and its ownership record is safely on disk.
+        replacement = None
+        try:
+            replacement = _pactl(
+                "load-module", "module-loopback",
+                "source=" + MONITOR, "sink=" + target, "latency_msec=20",
+            ).strip()
+            held.update(loop=replacement, target=target)
+            _write(RUNTIME, held)
+        except (RuntimeError, OSError):
+            for ident in (replacement, held["sink"] if created else None):
+                if ident:
+                    _pactl("unload-module", ident)
+            raise
         for ident in loops:
             try:
                 _pactl("unload-module", ident)
             except RuntimeError:
                 pass
-        try:
-            held["loop"] = _pactl(
-                "load-module", "module-loopback",
-                "source=" + MONITOR, "sink=" + target, "latency_msec=20",
-            ).strip()
-        except (RuntimeError, OSError):
-            if created:
-                _pactl("unload-module", held["sink"])
-            raise
-        held["target"] = target
-    _write(RUNTIME, held)
-    apply()
+    try:
+        apply()
+    except (RuntimeError, OSError):
+        if created:
+            teardown()
+        raise
     return held
 
 
 def teardown():
     """Move applications back to the physical output and remove the mix."""
     held = _held()
-    target = held.get("target") or _default_sink()
+    target = _default_sink()
+    if not target or target == MIX:
+        target = held.get("target")
     mix = _sink_index(MIX)
-    if mix is not None:
+    if mix is not None and target:
         for ident, _name, sink in apps():
             if sink == mix:
                 try:
@@ -218,15 +229,30 @@ def teardown():
                 except RuntimeError:
                     pass
     # Numeric module IDs can be reused after the sound server restarts.
+    failed = False
     for ident in _modules_matching("module-loopback") + _modules_matching("module-null-sink"):
         try:
             _pactl("unload-module", ident)
         except RuntimeError:
-            pass
+            failed = True
+    if failed and (_modules_matching("module-loopback") or _modules_matching("module-null-sink")):
+        # Keep the ownership record so an explicit stop can retry later.
+        raise RuntimeError("The sound server could not remove the application mix.")
     try:
         RUNTIME.unlink()
     except OSError:
         pass
+
+
+def stop(report=None):
+    """A completed host change stays committed if the audio server disappears."""
+    try:
+        if RUNTIME.exists():
+            teardown()
+    except (RuntimeError, OSError) as error:
+        if report is None:
+            raise
+        report(f"Could not restore local audio: {error}\n")
 
 
 def toggle(name, on):
@@ -235,5 +261,6 @@ def toggle(name, on):
         chosen.add(plain(name))
     else:
         chosen.discard(plain(name))
+    # Store the choice even when access has not been granted. The host
+    # gates actual moves on the applied source and live desktop permission.
     set_selected(chosen)
-    apply()

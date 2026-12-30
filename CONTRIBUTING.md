@@ -4,6 +4,6 @@ Please report reproducible bugs with distribution and version, desktop/session t
 
 Edit the checked-out source directly and run the [build and tests](GUIDE.md#build-and-test). Include the desktop, GPU and client used for any live streaming checks. Preserve upstream license notices and the separate logo license.
 
-The historical archive checks use `python3 scripts/verify_archive.py` and `python3 -m unittest discover -s tests`. New application changes belong in the source tree.
+Run `python3 scripts/verify_archive.py --version` to check release metadata. Build and verify a fresh archive from the candidate commit using the [release checklist](docs/PUBLISH.md).
 
 See [SECURITY.md](SECURITY.md) for vulnerability reports.

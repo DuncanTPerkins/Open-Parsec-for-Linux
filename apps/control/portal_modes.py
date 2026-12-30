@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from portal_media import geometry
+
 PROBE = Path(__file__).resolve().parent.parent.parent / 'bin/open-parsec-probe'
 
 
@@ -50,7 +52,7 @@ def bind(streams, videos):
 class Monitor:
     def __init__(self, output):
         self.uuid, self.name = output['uuid'], output['name']
-        self.original = self.current = output['current']
+        self.original = self.current = self.observed = output['current']
         self.transform = output['transform']
         self.modes = output['modes']
         self.scale = output['scale']
@@ -70,13 +72,45 @@ class Monitor:
             return False
         reply = _probe('kde-mode', self.name, self.uuid, json.dumps(self.current), json.dumps(mode))
         if reply and reply.get('ok'):
-            self.current = mode
+            self.current = self.observed = mode
             return True
-        # An IPC timeout can race a successful compositor change.
-        if any(o['uuid'] == self.uuid and o['current'] == mode for o in outputs()):
+        # A timeout can race a successful compositor change. Never adopt
+        # a user-selected mode as the expected state for a later restore.
+        self.observed = next((o['current'] for o in outputs()
+                              if o['uuid'] == self.uuid and o['name'] == self.name), None)
+        if self.observed == mode:
             self.current = mode
             return True
         return False
 
     def restore(self):
         return self.apply(self.original)
+
+
+def describe(monitor, mode):
+    """KWin's refresh unit is millihertz. Sizes follow the rotated stream."""
+    if mode is None:
+        return None
+    width, height = monitor.pixels(mode)
+    return dict(width=width, height=height, refresh=mode[2] / 1000)
+
+
+def fits(size, encoder):
+    """A switched output must be capturable at precisely the requested size."""
+    try:
+        return geometry(*size, software=encoder == 'software') == size
+    except ValueError:
+        return False
+
+
+def unavailable(interactive, monitor, encoder='auto'):
+    if not interactive:
+        return 'View-only sharing cannot change the monitor mode.'
+    if monitor is None:
+        if 'KDE' not in os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':'):
+            return 'Client mode changes require KDE Plasma.'
+        return 'Plasma did not identify a unique monitor for this stream.'
+    if not any(monitor.pixels(mode) != monitor.pixels(monitor.original)
+               and fits(monitor.pixels(mode), encoder) for mode in monitor.modes):
+        return 'The monitor offers no other resolution for this encoder.'
+    return ''

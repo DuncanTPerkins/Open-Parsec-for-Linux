@@ -4,8 +4,9 @@ cd "$(dirname "$0")/.."
 install -m 644 apps/control/*.py apps/control/index.html apps/control/app.js apps/control/style.css /opt/open-parsec/apps/control/
 install -d /opt/open-parsec/apps/control/assets
 install -m 644 apps/control/assets/* /opt/open-parsec/apps/control/assets/
-install -d /usr/share/icons/hicolor/256x256/apps
-install -m 644 apps/control/assets/openparsec.png /usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png
+install -Dm644 -t /opt/open-parsec/apps/control/qml apps/control/qml/*.qml
+install -Dm644 -t /opt/open-parsec/apps/control/qml/icons apps/control/qml/icons/*.svg
+sh scripts/install-icons.sh /usr/share/icons/hicolor org.openparsec.Desktop
 install -m 755 scripts/open-parsec-login.py /usr/local/bin/open-parsec-login
 install -Dm644 -t /usr/share/dbus-1/services packaging/openparsec/io.github.DuncanTPerkins.OpenParsecHost.service
 install -m 644 packaging/openparsec/org.openparsec.Desktop.desktop /usr/share/applications/

@@ -1,6 +1,6 @@
 # Installation and troubleshooting
 
-Open the release Flatpak in Discover or GNOME Software. In **Open Parsec**, choose **Set up Standard** to share a screen through the desktop picker, or **Set up Enhanced** for a native system service. See the [Flatpak guide](FLATPAK.md) and [native packages](DISTRIBUTION.md) for graphical setup, checks and removal.
+Open the release Flatpak in Discover or GNOME Software. Use the combined release bundle for graphical installation of the matching native packages. In **Open Parsec**, choose **Set up Standard** to share a screen through the desktop picker, or **Set up Enhanced** for a native system service. See the [Flatpak guide](FLATPAK.md) and [native packages](DISTRIBUTION.md) for graphical setup, checks and removal.
 
 For a source installation, follow the [checkout and startup options](../GUIDE.md#install) in the graphical session of the user who will host. This installer needs sudo, systemd, Python 3 and stable Rust. On KDE, install the package providing `kscreen-doctor` for display mode changes. GNOME uses Mutter.
 
@@ -17,7 +17,7 @@ The two modes have separate sign-ins. Sign out of each one you used before retir
 
 For an existing installation under `/opt/open-parsec`, exit the tray application and run the source installer from the updated checkout. Use the same startup option you want after the upgrade. The installer preserves the host settings and reuses an existing session for the same owner. Reopen the desktop launcher, review **Screens** and **Settings**, and apply your choices. A user-local launcher may take precedence over the installed one until desktop setup runs.
 
-For a Flatpak update, open the new bundle in your software manager. Update the optional native service separately through its package manager or the Enhanced installer. If you installed the native host with an older Flatpak under `/opt/open-parsec`, use that version’s Host page to remove it before switching to a distribution package. The 0.3.1 sandbox cannot run the old archive uninstaller.
+For a Flatpak update, open the new bundle in your software manager. Update the optional native service separately through its package manager or the Enhanced installer. If you installed the native host with an older Flatpak under `/opt/open-parsec`, use that version’s Host page to remove it before switching to a distribution package. The Flatpak sandbox cannot run the old archive uninstaller.
 
 For an existing pacman installation, see the [Arch package](../arch/README.md). Keep only one native installation at a time.
 
@@ -39,7 +39,7 @@ For an accepted connection with no video, check for capture or conversion errors
 
 ## Diagnose without changing configuration
 
-Start with **Host** and **Log**. In Standard, check the worker, desktop portal and active share. Choose a screen, then grant only the input, audio and clipboard access you need. A missing portal or a declined picker prevents sharing. For Enhanced, return to the installer after package installation, check the companion and finish setup. An inactive on-demand service is normal until you start hosting.
+Start with **Settings → Diagnostics** and **Settings → Log**. In Standard, check the worker, desktop portal and active share. Choose a screen, then grant only the input, audio and clipboard access you need. A missing portal or a declined picker prevents sharing. For Enhanced, return to the installer after package installation, check the companion and finish setup. An inactive on-demand service is normal until you start hosting.
 
 The following optional commands apply to native installations.
 
@@ -61,7 +61,7 @@ Before sharing logs, remove tokens, account details, hostnames, IP addresses and
 
 The hardware test needs FFmpeg. It uses synthetic frames and checks each render node separately. A failed VA-API encode on an NVIDIA node is expected when the driver only supports decoding. Use Automatic or NVENC on that GPU.
 
-If sign-in expired, choose **Settings → Sign in**. The native terminal alternative is `sudo open-parsec-login --install --no-start` to save a new session without starting an on-demand service.
+If sign-in expired, choose **Access → Permissions → Sign in**. The native terminal alternative is `sudo open-parsec-login --install --no-start` to save a new session without starting an on-demand service.
 
 ## Remove the application
 

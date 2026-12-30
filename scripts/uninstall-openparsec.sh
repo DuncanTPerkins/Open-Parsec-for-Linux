@@ -9,6 +9,8 @@ rm -f /etc/systemd/system/open-parsecd.service /etc/systemd/user/open-parsec-ses
 rm -f /usr/share/dbus-1/services/io.github.DuncanTPerkins.OpenParsecHost.service
 rm -f /usr/share/applications/org.openparsec.Desktop.desktop /usr/share/applications/open-parsec.desktop
 rm -f /usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png
+rm -f /usr/share/icons/hicolor/scalable/apps/org.openparsec.Desktop.svg
+rm -f /usr/share/icons/hicolor/symbolic/apps/org.openparsec.Desktop-symbolic.svg
 rm -f /usr/local/bin/open-parsec /usr/local/bin/open-parsec-login
 rm -f /etc/polkit-1/rules.d/49-openparsec.rules /usr/share/polkit-1/actions/org.openparsec.apply.policy /usr/local/libexec/openparsec-apply
 rm -rf /opt/open-parsec

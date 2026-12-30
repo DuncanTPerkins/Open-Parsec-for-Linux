@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <title>Open Parsec</title>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#8dfaff"/>
+      <stop offset=".35" stop-color="#04e4f5"/>
+      <stop offset="1" stop-color="#009ddb"/>
+    </linearGradient>
+    <linearGradient id="backLip" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#bafcff"/>
+      <stop offset="1" stop-color="#30f3ff"/>
+    </linearGradient>
+    <linearGradient id="shadeTop" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#16076a" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#16076a" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#16076a" stop-opacity=".36"/>
+    </linearGradient>
+    <linearGradient id="shadeSide" xlink:href="#shadeTop" x1="1" y1="0" x2="0" y2="0"/>
+    <radialGradient id="shadeCorner" gradientUnits="userSpaceOnUse" cx="94" cy="44" r="21">
+      <stop offset=".619" stop-color="#16076a" stop-opacity=".36"/>
+      <stop offset=".81" stop-color="#16076a" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#16076a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glint" x1="0" y1="0" x2=".8" y2=".3">
+      <stop stop-color="white" stop-opacity=".20"/>
+      <stop offset=".6" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#63009d"/>
+      <stop offset=".6" stop-color="#37068e"/>
+      <stop offset="1" stop-color="#25068d"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="0" x2=".98" y2=".18">
+      <stop stop-color="#ff9cff"/>
+      <stop offset=".48" stop-color="#d77dff"/>
+      <stop offset="1" stop-color="#9059ff"/>
+    </linearGradient>
+    <linearGradient id="display" x1=".1" y1="0" x2=".9" y2=".78">
+      <stop stop-color="#dc4af8"/>
+      <stop offset=".36" stop-color="#a01cfa"/>
+      <stop offset=".72" stop-color="#6906f3"/>
+      <stop offset="1" stop-color="#3904de"/>
+    </linearGradient>
+    <linearGradient id="pointer" x1="0" y1="0" x2=".48" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#f4f5ff"/>
+    </linearGradient>
+    <path id="cursor" d="M35 48.5 Q34.3 43.5 39 46 L77 70.2 Q81.3 73.4 76 74.7 L63.9 75.5 L73.4 90.8 Q75 93.5 72.4 95.1 L66.5 98.7 Q63.9 100.3 62.1 97.6 L52 81.7 L44.2 90.1 Q41.1 93.2 40.3 88.8 Z"/>
+  </defs>
+
+  <rect x="20" y="16" width="100" height="80" rx="13" fill="#006894"/>
+  <rect x="20" y="16" width="100" height="76" rx="13" fill="url(#backLip)"/>
+  <rect x="20" y="18.5" width="100" height="74" rx="13" fill="url(#back)"/>
+  <path d="M20 31 Q20 26 23.5 23 H94 V31Z" fill="url(#shadeTop)"/>
+  <path d="M94 23 H115 V44 H94Z" fill="url(#shadeCorner)"/>
+  <path d="M107 44 H115 V93 Q111 96 107 96Z" fill="url(#shadeSide)"/>
+
+  <rect x="8" y="31" width="99" height="81" rx="13" fill="url(#base)"/>
+  <rect x="8" y="31" width="99" height="76" rx="13" fill="url(#lip)"/>
+  <rect x="8" y="33.5" width="99" height="74" rx="13" fill="url(#display)"/>
+  <rect x="8" y="33.5" width="99" height="74" rx="13" fill="url(#glint)"/>
+  <g fill="#200064" stroke="#200064" stroke-linejoin="round">
+    <use xlink:href="#cursor" y="3.5" stroke-width="7" opacity=".03"/>
+    <use xlink:href="#cursor" y="3" stroke-width="5" opacity=".055"/>
+    <use xlink:href="#cursor" y="2.5" stroke-width="3" opacity=".085"/>
+    <use xlink:href="#cursor" y="2" stroke-width="1" opacity=".12"/>
+    <use xlink:href="#cursor" y="1" stroke-width=".5" opacity=".14"/>
+  </g>
+  <use xlink:href="#cursor" fill="url(#pointer)"/>
+</svg>

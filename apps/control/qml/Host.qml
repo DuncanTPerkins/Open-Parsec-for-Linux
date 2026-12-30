@@ -4,24 +4,41 @@ import QtQuick.Layouts
 
 AppPage {
     id: hostView
-    leftPadding: !s.available ? Math.max(22, (win.width - 740) / 2) : (win.compact ? 16 : 26)
+    leftPadding: !s.available || win.setupPage ? Math.max(22, (win.width - 740) / 2) : (win.compact ? 16 : 26)
     property var info: s.health
     property bool missing: info.kind === "missing"
-    readonly property bool wizard: win.inWizard
+    readonly property bool wizard: !s.needsReview && (win.inWizard || (s.available && win.phase === "login"))
     readonly property bool wizardShare: wizard && win.portalStep && !!config.portal_capture && !panel.dirty
     property bool configuring: s.sandbox && !s.standard && s.available && s.features.includes("managed-setup")
     Surface {
+        visible: s.recovery
+        Caption { heading: true; text: t("Recover host settings") }
+        Caption { text: t("Settings could not be read. Hosting is stopped. The old file will be kept for recovery.") }
+        ActionButton {
+            objectName: "restoreBackup"
+            visible: s.backup; primary: true
+            text: t("Restore last backup")
+            onClicked: panel.recoverSettings(true)
+        }
+        ActionButton {
+            objectName: "resetSettings"
+            text: t("Reset host settings")
+            onClicked: win.confirm(t("Reset host settings?"), t("Review the defaults before starting the host."),
+                                   text, true, () => panel.recoverSettings(false))
+        }
+    }
+    Surface {
         visible: s.sandbox && !s.mode
-        Caption { heading: true; text: t("Standard") }
+        Caption { heading: true; text: t("Standard · Recommended") }
         Caption { text: t("Share up to two monitors after you sign in. No administrator access required.") }
         ActionButton { objectName: "chooseStandard"; primary: true; text: t("Set up Standard"); onClicked: panel.chooseHosting("standard") }
         Divider {}
         Caption { heading: true; text: t("Enhanced") }
-        Caption { text: t("Host at boot and change display modes. Requires a native package and administrator approval.") }
+        Caption { text: t("Host before login. Requires a native package and administrator approval.") }
         ActionButton { objectName: "chooseEnhanced"; text: t("Set up Enhanced"); onClicked: panel.chooseHosting("enhanced") }
     }
     Surface {
-        visible: !!s.mode && !s.available && !missing
+        visible: !s.recovery && !!s.mode && !s.available && !missing
         Caption { text: t(s.checking ? "Checking this computer…" : "Could not check the host"); heading: true }
         ActionButton { visible: !s.checking; text: t("Try again"); onClicked: panel.check_host() }
     }
@@ -52,7 +69,7 @@ AppPage {
         }
     }
     Surface {
-        visible: hostView.configuring && !hostView.wizard
+        visible: hostView.configuring && !win.inWizard
         Caption { heading: true; text: t(s.step === "configure" ? "Configure Enhanced hosting" : "Manage installation") }
         Caption { text: t("Administrator approval assigns this computer’s hosting service to your account. Leave boot hosting off to start manually."); muted: true }
         TickBox { id: boot; text: t("Start hosting at boot"); checked: Boolean(info.boot) }
@@ -89,7 +106,7 @@ AppPage {
             text: t(win.phase === "login" ? "The sign-in window sends your details directly to Parsec." :
                     panel.dirty ? "Apply the new capture settings before sharing." :
                     win.phase === "unavailable" ? "The screen sharing portal is unavailable." :
-                    live.online ? "Review the system check before connecting." : "Start the host to accept connections.")
+                    live.online ? "Check your connection on Home." : "Start the host to accept connections.")
             muted: true
         }
         Toggle {
@@ -105,7 +122,7 @@ AppPage {
             ActionButton {
                 objectName: "wizardNext"; primary: true
                 text: t(win.phase === "login" ? "Sign in" : panel.dirty ? "Apply and start" :
-                        win.phase === "unavailable" ? "Check again" : !live.online ? "Start host" : "Open dashboard")
+                        win.phase === "unavailable" ? "Check again" : !live.online ? "Start host" : "Open Home")
                 onClicked: {
                     if (win.phase === "login") panel.login(true)
                     else if (win.phase === "unavailable" && !panel.dirty) panel.check_host()
@@ -117,7 +134,7 @@ AppPage {
         }
     }
     Surface {
-        visible: s.standard
+        visible: s.standard && s.available && !hostView.wizard
         RowLayout {
             Caption { text: t("Start hosting at login"); heading: true }
             Toggle {
@@ -136,70 +153,13 @@ AppPage {
         }
     }
     Surface {
-        visible: !!info.kind && !missing && info.kind !== "legacy"
-        RowLayout {
-            Caption { text: t("System check"); heading: true }
-            BusyIndicator { visible: !!s.checking; running: visible; implicitWidth: 26; implicitHeight: 26 }
-            ActionButton { text: t("Check again"); enabled: !s.checking; onClicked: panel.check_host() }
-        }
-        Repeater {
-            model: s.checks
-            RowLayout {
-                required property var modelData
-                spacing: 12
-                Rectangle {
-                    implicitHeight: 9; implicitWidth: 9; radius: 5
-                    color: modelData.state === "idle" ? c.dim : modelData.state === "ok" ? c.ok : c.warn
-                }
-                Caption { text: modelData.title }
-                Caption {
-                    text: modelData.value; horizontalAlignment: Text.AlignRight
-                    color: modelData.state === "warn" ? c.warn : c.text
-                }
-            }
-        }
-        RowLayout {
-            visible: live.online && !!live.signaling
-            Caption { text: t("Parsec connection") }
-            Label {
-                text: t(live.signaling === "online" ? "Connected" : live.signaling === "connecting" ? "Connecting…" : "Offline")
-                color: live.signaling === "online" ? c.ok : c.warn
-            }
-        }
-        Caption { text: t("Connect from another device to test remote access."); muted: true; compact: true }
-        VideoTest { visible: !!info.companion && s.available && !s.standard }
-        ActionButton { visible: !!info.companion && s.available && !live.online && !hostView.wizard; text: t("Sign in"); onClicked: panel.login(true) }
-    }
-    Surface {
-        visible: s.sandbox && !!s.mode
+        visible: !s.recovery && s.sandbox && !!s.mode && !hostView.wizard
         Caption { text: t(s.standard ? "Need access before login?" : "Prefer desktop sharing?"); heading: true }
         Caption { visible: s.available && !hostView.configuring && !s.standard; text: t("This native installation has its own installer. Use its original uninstaller to remove it."); muted: true }
         ActionButton {
             objectName: "switchMode"
             text: t(s.standard ? "Switch to Enhanced" : "Switch to Standard")
             onClicked: panel.chooseHosting(s.standard ? "enhanced" : "standard")
-        }
-    }
-    Surface {
-        visible: s.available && !hostView.wizard && s.api !== ""
-        RowLayout {
-            Caption { text: t(s.standard ? "Flatpak" : "Desktop agent"); heading: true }
-            Label { text: s.hostVersion + "   ·   API " + s.api; color: c.dim }
-        }
-        Repeater {
-            model: [["Displays","display"],["Capture","capture"],["Audio","audio"],["Remote input","input"],
-                    ["Video hardware","encoders"],["Colour","color"],["Protocol","protocol"]]
-            RowLayout {
-                required property var modelData
-                visible: Boolean(s.backends[modelData[1]])
-                Caption { text: t(modelData[0]); muted: true }
-                Caption { text: (s.backends[modelData[1]] || "").replace(",", ", "); horizontalAlignment: Text.AlignRight }
-            }
-        }
-        Caption {
-            visible: s.api === "1.0"
-            text: t("This host supports basic controls. Update the host to enable approval and detailed connection diagnostics.")
-            muted: true
         }
     }
 }

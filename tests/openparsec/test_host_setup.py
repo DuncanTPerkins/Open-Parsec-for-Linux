@@ -44,6 +44,32 @@ class StreamingAccessTests(unittest.TestCase):
         self.ui['sharedClipboard'] = False
         self.assertEqual(len(self.access()['issues']), 1)
 
+    def test_common_status_preserves_live_sessions_and_permissions(self):
+        def check(title, action, warning=False, count=0):
+            result = host_page.readiness(self.ui, self.live, dict(portal_capture=True))
+            self.assertEqual((result['headline'], result['action'], result['permission'], result['count']),
+                             (title, action, warning, count))
+
+        self.live.update(online=False)
+        check('Hosting stopped', 'start')
+        self.live.update(online=True)
+        check('Choose a screen to share', 'share', True)
+        self.ui.update(remembered=True, paused=True)
+        check('Sharing paused', 'share')
+        self.ui.update(paused=False, sharing=True, remoteInput=True, sharedAudio=True, sharedClipboard=True)
+        check('Ready to stream', 'share')
+        self.live.update(signaling='offline')
+        check('Parsec offline', 'diagnostics')
+        self.live.update(guests=[dict(name='Laptop', connected=True), dict(name='Waiting', connected=False)])
+        check('Streaming · reconnecting to Parsec', 'sessions', count=1)
+        self.live.update(signaling='online')
+        check('Connected · Laptop', 'sessions', count=1)
+        self.live.update(pending=[dict(id='next')])
+        check('Connection request', 'home', count=1)
+        self.live.update(guests=[], pending=[])
+        self.ui.update(sharedAudio=False)
+        check('Check access', 'share', True)
+
     def test_restoring_access_does_not_warn_or_request_new_permissions(self):
         self.ui.update(remembered=True, restoring=True)
         self.assertEqual(self.access(), dict(phase='restoring', issues=[]))

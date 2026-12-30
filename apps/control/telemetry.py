@@ -17,12 +17,12 @@ def aggregate(state, clients, now=None):
     rows = [row for row in telemetry.get('clients', []) if isinstance(row, dict) and row.get('id') in clients]
     result = {}
     for key in ('mbps', 'mbps2', 'delivered_mbps', 'audio_mbps', 'audio_drops', 'dropped_frames',
-                'frames', 'retransmits', 'packets_sent', 'fps', 'encode_ms', 'capture_ms', 'rtt',
+                'frames', 'retransmits', 'packets_sent', 'fps', 'fps2', 'encode_ms', 'capture_ms', 'rtt',
                 'capture_to_bitstream_ms', 'decode_ms', 'congestion_events', 'audio_encode_ms'):
         nums = [row[key] for row in rows if type(row.get(key)) in (int, float)
                 and 0 <= row[key] <= 2**64 and math.isfinite(row[key])]
         if nums:
-            reduce = min if key == 'fps' else max if key.endswith('_ms') or key == 'rtt' else sum
+            reduce = min if key in ('fps', 'fps2') else max if key.endswith('_ms') or key == 'rtt' else sum
             result[key] = round(reduce(nums), 3 if key == 'audio_mbps' else 2)
     return result
 
@@ -68,3 +68,30 @@ class History:
 
     def save(self):
         atomic(self.path, json.dumps(dict(after=self.after, items=self.items)))
+
+
+class RecentTimings:
+    """Bounded percentiles of observed worker samples, not per-frame traces."""
+    def __init__(self):
+        from collections import deque
+        self.rows = deque(maxlen=60)
+        self.stamp = None
+
+    def observe(self, state, metrics):
+        stamp = state.get('telemetry', {}).get('timestamp_ms')
+        if stamp is None or not metrics:
+            self.rows.clear()
+            self.stamp = None
+            return {}
+        if stamp != self.stamp:
+            self.stamp = stamp
+            self.rows.append({key: metrics[key] for key in ('capture_ms', 'encode_ms', 'capture_to_bitstream_ms', 'rtt')
+                              if key in metrics})
+        result = {}
+        for key in self.rows[-1]:
+            values = sorted(row[key] for row in self.rows if key in row)
+            n = len(values)
+            if n >= 2:
+                result[key] = dict(median=round((values[(n-1)//2] + values[n//2])/2, 2),
+                                   p95=values[math.ceil(n*.95)-1], count=n)
+        return result

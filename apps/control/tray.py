@@ -1,5 +1,5 @@
 """Qt status notifier shared by the native panel and the Flatpak."""
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QWindow
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from gi.repository import Gio, GLib
@@ -10,42 +10,24 @@ WATCHER = 'org.kde.StatusNotifierWatcher'
 BADGES = {'offline': '#959ca5', 'idle': '#48aff4', 'connecting': '#ffc24c', 'active': '#46dd89'}
 
 
-def summary(online, state, metrics, encoder):
-    """Report established sessions separately from connection attempts."""
-    if not online:
-        return 'offline', _('Offline'), []
-    guests = state.get('guests', [])
-    clients = [g for g in guests if g.get('connected')]
-    if not clients:
-        if state.get('pending'):
-            return 'connecting', _('Connection request'), []
-        if state.get('signaling') == 'offline':
-            return 'offline', _('Host running · Parsec offline'), []
-        if state.get('signaling') == 'connecting':
-            return 'connecting', _('Connecting to Parsec…'), []
-        if guests:
-            return 'connecting', _('Connecting…'), []
-        return 'idle', _('Online  ·  waiting for a client'), []
-
-    if len(clients) == 1:
-        # A peer name must not add lines, rich text or menu accelerators.
-        name = ' '.join(str(clients[0].get('name') or '').split())[:36]
-        name = name.translate(str.maketrans('<>&', '‹›＆'))
-        title = _('Connected') + ('  ·  ' + name if name else '')
-    else:
-        title = _('Online  ·  {} session(s)').format(len(clients))
+def stream_details(state, metrics):
+    """Use measured FPS if available and label configured rates separately."""
     feeds = [state]
-    if state.get('secondary') and any(g.get('owner') for g in clients):
+    if state.get('secondary') and any(g.get('owner') and g.get('connected') for g in state.get('guests', [])):
         feeds.append(state['secondary'])
-        title += _('  ·  dual screen')
 
     lines = []
-    for feed, key in zip(feeds, ('mbps', 'mbps2')):
+    for feed, suffix in zip(feeds, ('', '2')):
+        key, fps = 'mbps' + suffix, 'fps' + suffix
         parts = []
         if feed.get('width') and feed.get('height'):
             parts.append(f"{feed['width']} × {feed['height']}")
-        if feed.get('fps'):
-            parts.append(f"{feed['fps']} FPS")
+        if feed.get('active_encoder'):
+            parts.append(feed['active_encoder'].upper())
+        if metrics.get(fps) is not None:
+            parts.append(str(metrics[fps]) + ' FPS')
+        elif feed.get('fps'):
+            parts.append(f"{_('Target')} {feed['fps']} FPS")
         if feed.get('codec'):
             codec = feed['codec'].lower()
             parts.append({'h264': 'H.264', 'h265': 'HEVC'}.get(codec, codec.upper()))
@@ -55,29 +37,32 @@ def summary(online, state, metrics, encoder):
             lines.append('  ·  '.join(parts))
 
     details = []
-    if 'nvenc' in metrics and encoder not in ('vaapi', 'software'):
-        details.append(f"NVENC {metrics['nvenc']}%")
+    if 'nvenc' in metrics:
+        details.append(f"{_('GPU-wide NVENC')} {metrics['nvenc']}%")
     if 'encode_ms' in metrics:
         details.append(f"{_('Encoding')} {metrics['encode_ms']:.1f} ms")
     if 'rtt' in metrics:
         details.append(f"RTT {metrics['rtt']:.1f} ms")
     if details:
         lines.append('  ·  '.join(details))
-    return 'active', title, lines
+    return lines
 
 
 def status_icon(logo, status):
-    """Keep the existing logo recognisable at panel sizes and add a status dot."""
-    pixmap = QPixmap(96, 96)
-    pixmap.fill(Qt.transparent)
-    with QPainter(pixmap) as painter:
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        painter.drawPixmap(-23, -20, 130, 130, logo.pixmap(192, 192))
-        painter.setPen(QPen(QColor('#19191c'), 5))
-        painter.setBrush(QColor(BADGES[status]))
-        painter.drawEllipse(61, 60, 31, 31)
-    return QIcon(pixmap)
+    """Render each tray size from the vector, keeping the badge outside the pointer."""
+    icon = QIcon()
+    for size in (16, 22, 24, 32, 48, 64, 96):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        with QPainter(pixmap) as painter:
+            logo.paint(painter, pixmap.rect())
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.scale(size / 32, size / 32)
+            painter.setPen(QPen(QColor('#19191c'), 2))
+            painter.setBrush(QColor(BADGES[status]))
+            painter.drawEllipse(QRectF(20, 20, 10, 10))
+        icon.addPixmap(pixmap)
+    return icon
 
 
 class Tray:
@@ -95,15 +80,15 @@ class Tray:
         self.details.setEnabled(False)
         self.menu.addSeparator()
         self.open = self.menu.addAction(_('Open app'), self.show)
-        self.restart = self.menu.addAction(_('Restart host'), lambda: panel.service('restart'))
-        self.service = self.menu.addAction('', lambda: panel.service('stop' if panel.online else 'start'))
+        self.restart = self.menu.addAction(_('Restart host'), self.request_restart)
+        self.service = self.menu.addAction('', self.toggle_host)
         self.presets = self.menu.addMenu(_('Profiles'))
         self.client = self.menu.addAction(_('Parsec client'), panel.openClient)
         self.menu.addSeparator()
         self.quit = self.menu.addAction(_('Quit'), lambda: panel.close(True))
         self.fill_profiles()
         panel.profilesChanged.connect(self.fill_profiles)
-        panel.liveChanged.connect(self.update_status)
+        panel.readinessChanged.connect(self.update_status)
         panel.uiChanged.connect(self.update_actions)
         panel.focusRequested.connect(self.show)
         window.visibilityChanged.connect(self.visibility_changed)
@@ -170,19 +155,34 @@ class Tray:
         for item in self.panel.savedProfiles:
             self.presets.addAction(item['label'], lambda checked=False, name=item['name']: self.panel.applyProfile(name))
 
+    def toggle_host(self):
+        if self.panel.online and self.panel.access['count']:
+            self.show()
+            self.panel.stopRequested.emit()
+        else:
+            self.panel.service('stop' if self.panel.online else 'start')
+
+    def request_restart(self):
+        if self.panel.access['count']:
+            self.show()
+        self.panel.restartRequested.emit()
+
     def update_actions(self):
         panel = self.panel
         busy = bool(panel.ui['busy'] or panel.mode_trial)
         ready = panel.ui['available'] and not busy
         self.restart.setEnabled(ready and panel.online)
-        self.service.setEnabled(ready)
+        self.service.setEnabled(ready and not panel.ui['needsReview'])
+        self.client.setVisible(panel.clientAvailable)
         self.client.setEnabled(ready)
-        self.presets.setEnabled(ready)
+        self.presets.setEnabled(ready and not panel.dirty)
         self.quit.setEnabled(not busy)
 
     def update_status(self):
         panel = self.panel
-        badge, title, lines = summary(panel.online, panel.state, panel.metrics, panel.applied['encoder'])
+        access = panel.access
+        badge, title = access['badge'], access['headline']
+        lines = stream_details(panel.state, panel.metrics) if access['count'] else []
         if badge != self.badge:
             self.icon.setIcon(status_icon(self.logo, badge))
             self.badge = badge

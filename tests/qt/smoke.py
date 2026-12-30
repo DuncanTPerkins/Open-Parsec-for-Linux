@@ -12,7 +12,7 @@ os.environ['QT_QUICK_BACKEND'] = 'software'
 os.environ['QML_DISABLE_DISK_CACHE'] = '1'
 
 from PySide6.QtCore import QObject, Qt, QPointF
-from PySide6.QtGui import QIcon, QPalette
+from PySide6.QtGui import QAccessible, QIcon, QPalette
 from PySide6.QtWidgets import QSystemTrayIcon
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
@@ -61,6 +61,11 @@ def control(name):
 
 
 def click(name):
+    groups = {'screens': 'stream', 'profiles': 'stream', 'audio': 'stream', 'sessions': 'access',
+              'host': 'settings', 'journal': 'settings', 'diagnostics': 'settings'}
+    if name.startswith('nav-') and name[4:] in groups:
+        click('nav-' + groups[name[4:]])
+        name = 'tab-' + name[4:]
     item = control(name)
     assert item.isVisible() and item.isEnabled(), name
     pos = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
@@ -126,7 +131,7 @@ def test_panel():
     panel.kick(17)
     panel.channel.request.assert_called_with({'kick': 17})
 
-    click('nav-settings')
+    click('nav-screens')
     control('toneMapping').click()
     assert panel.settings['hdr_tonemap'] is False and panel.dirty
     panel.render(True, state)
@@ -177,7 +182,7 @@ def test_panel():
     wait_for_jobs()
     QTest.qWait(300)
     assert not any(entry.args[0] == 'stats' for entry in d.host.call_args_list)
-    assert panel.metrics['mbps'] == 12.5 and panel.page == 'sessions'
+    assert panel.metrics['mbps'] == 12.5 and panel.page == 'home'
     assert panel.events[0]['stage'] == 'admission'
     click('acceptOnce')
     panel.channel.request.assert_called_with({'approval': {'id': 'unique-id', 'allow': True}})
@@ -194,11 +199,29 @@ def test_panel():
     assert panel.config['trusted_users'] == ['12345'] and panel.dirty
     panel.trustAccount('12345', False)
     assert not panel.dirty
-    click('nav-settings')
+    click('nav-access')
     control('requireApproval').click()
     assert panel.config['require_approval'] and panel.dirty
+    d.host.reset_mock()
+    panel.applyProfile('Gaming')
+    assert panel.dirty and not panel.activeSettings['require_approval']
+    assert not any(c.args[0] == 'apply' for c in d.host.call_args_list)
+    QTest.qWait(80)
+    assert panel.access['count'] == 1
+    click('applyChanges')
+    assert control('confirmation').property('visible')
+    click('cancelAction')
+    QTest.qWait(150)
+    assert panel.dirty
     panel.discard()
     panel.render(True, state)
+    for route, names in [('settings', ('themeChoice', 'hostName', 'minimizeToTray')),
+                         ('access', ('requireApproval',)), ('screens', ('bitrate', 'toneMapping'))]:
+        click('nav-' + route)
+        for name in names:
+            item = control(name)
+            assert item.isVisible(), name
+            assert QAccessible.queryAccessibleInterface(item).text(QAccessible.Text.Name), name
     click('nav-home')
     wait_for_jobs()
     test_portal()
@@ -206,6 +229,18 @@ def test_panel():
     click('nav-host')
     wait_for_jobs()
     assert panel.status['health']['current']
+    panel.render(False, {})
+    wait_for_jobs()
+    d.bridge.manage.return_value = dict(info, boot=True, service='inactive')
+    with patch.object(panel, 'reopen') as restart:
+        panel.chooseHosting('standard')
+        wait_for_jobs()
+        assert control('confirmation').property('visible')
+        click('cancelAction')
+        QTest.qWait(160)
+        restart.assert_not_called()
+        assert d.i18n.saved('hosting_mode') != 'standard'
+    d.bridge.manage.return_value = info.copy()
     d.bridge.manage.reset_mock()
     control('removeHost').click()
     QTest.qWait(170)
@@ -247,20 +282,17 @@ def test_panel():
     wait_for_jobs()
     d.host.assert_any_call('setup-login')
     assert panel.status['step'] == 'start'
-    click('permissionWarning')
-    wait_for_jobs()
-    QTest.qWait(150)
-    assert not control('access-portalShare').isVisible()
-    assert control('accessPrerequisite').property('text') == 'Start host'
-    click('accessPrerequisite')
+    assert not control('permissionWarning').isVisible()
+    control('wizardNext').click()
     wait_for_jobs()
     assert not control('accessDetails').property('visible')
     d.host.assert_any_call('service', 'start')
     assert panel.status['step'] == 'verify'
-    panel.update(mode='standard', standard=True, requested={}, features=['portal-video', 'portal-capture',
+    panel.update(mode='standard', standard=True, paused=False, requested={}, features=['portal-video', 'portal-capture',
                  'portal-multi', 'portal-input', 'portal-restore', 'portal-clipboard'])
     responses['describe']['features'] = panel.status['features']
-    panel.applied = panel.config = dict(d.control.DEFAULT, portal_capture=True, fps=0)
+    panel.applied = dict(d.control.DEFAULT, portal_capture=True, fps=0)
+    panel.config = dict(panel.applied)
     panel.configChanged.emit()
     panel.render(False, {})
     QTest.qWait(60)
@@ -321,7 +353,9 @@ def test_panel():
     other.setProperty('currentIndex', 1)
     other.activated.emit(1)
     QTest.qWait(25)
-    screens = [dict(label='Ultrawide', width=3440, height=1440, fps=144, source_memory='dma-buf'),
+    screens = [dict(label='Ultrawide', width=3440, height=1440, fps=144, source_memory='dma-buf',
+                    current=dict(width=3440, height=1440, refresh=143.98), mode_available=True,
+                    mode_requested=dict(width=1920, height=1080), mode_error='Rejected size'),
                dict(label='Portrait', width=1080, height=1920, fps=60, source_memory='system-memory')]
     responses['portal-status'] = responses['portal-select'] = dict(active=True, input=True, audio=False, remembered=True,
                                      clipboard=True, width=3440, height=1440, fps=144, screens=screens)
@@ -335,10 +369,22 @@ def test_panel():
     assert panel.page == 'home' and control('dashboardAccess').isVisible()
     assert not control('permissionWarning').isVisible(), panel.issues
     assert len(panel.status['portalScreens']) == 2
+    assert panel.status['portalScreens'][0]['current']['refresh'] == 143.98
+    assert panel.status['portalScreens'][0]['mode_error'] == 'Rejected size'
+    assert not panel.tray.client.isVisible()
+    assert panel.saveProfile('Portal test', True)
+    assert 'modes' not in panel.custom_profiles()['Portal test']
+    assert 'Single screen' not in {p['name'] for p in panel.savedProfiles}
+    panel.deleteProfile('Portal test')
     previous = panel.state
     idle = dict(capture_backend='portal', signaling='online', guests=[])
     panel.render(True, idle)
     QTest.qWait(60)
+    panel.render(True, dict(idle, signaling='offline'))
+    assert not control('permissionWarning').isVisible()
+    assert panel.tray.badge == 'offline' and panel.tray.status.text() == 'Parsec offline'
+    assert control('readinessHeadline').property('text') == panel.tray.status.text()
+    panel.render(True, idle)
     assert control('dashboardTransport0').isVisible()
     assert control('dashboardTransport0').property('text') == 'DMA-BUF available · Idle'
     assert control('dashboardTransport1').property('text') == 'System memory · Idle'
@@ -387,7 +433,7 @@ def test_panel():
     QTest.qWait(170)
     responses['portal-status'] = dict(active=False, input=False, remembered=True)
     panel.portal_result(responses['portal-status'])
-    assert control('permissionWarning').isVisible() and not panel.status['portalScreens']
+    assert not control('permissionWarning').isVisible() and not panel.status['portalScreens']
     panel.update(requested={})
     responses['portal-status'] = dict(active=True, input=False)
     panel.portal_result(responses['portal-status'])
@@ -395,9 +441,46 @@ def test_panel():
     recovered = dict(active=True, input=False, remembered=True, width=1920, height=1080)
     panel.portal_result(recovered)
     interrupted = dict(active=False, input=False, remembered=True, interrupted=True)
-    with patch.object(d, 'host', return_value=recovered) as reconnect:
+    panel.render(True, idle)
+    click('nav-home')
+
+    def settle():
+        # Drive each quiet interval without sleeping through a real suspend.
+        assert panel.display_timer.isActive()
+        panel.display_timer.stop()
+        panel.display_timer.timeout.emit()
+
+    output = (('DP-1', (0, 0, 3440, 1440)),)
+    with patch.object(d, 'QApplication') as qt:
+        qt.platformName.return_value = 'wayland'
+        placeholder, monitor = Mock(), Mock()
+        for screen, name in [(placeholder, ''), (monitor, 'DP-1')]:
+            screen.name.return_value = name
+            screen.geometry.return_value.isEmpty.return_value = False
+            screen.geometry.return_value.getRect.return_value = output[0][1]
+        qt.screens.return_value = [placeholder]
+        assert d.display_state()[0] == ()
+        qt.screens.return_value = [placeholder, monitor]
+        assert d.display_state()[0] == output
+    with patch.object(d, 'host', return_value=recovered) as reconnect, \
+            patch.object(d, 'display_state', return_value=(output, 0)) as desktop:
         panel.portal_result(interrupted)
         assert panel.access['phase'] == 'restoring' and not panel.issues
+        assert panel.access['headline'] == 'Waiting for displays…'
+        assert control('homeStopSharing').isVisible() and not control('permissionWarning').isVisible()
+        # A pre-suspend timeout arrives before the compositor updates Qt.
+        desktop.return_value = output, 497
+        settle()
+        desktop.return_value = (), 497
+        panel.display_changed()
+        settle()
+        panel.render(True, idle)
+        panel.watch()
+        panel.portal_result(interrupted)
+        desktop.return_value = output, 497
+        settle()
+        assert not any(c.args[0] in ('portal-start', 'portal-resume') for c in reconnect.call_args_list)
+        settle()
         wait_for_jobs()
         assert panel.status['sharing'] and panel.status['remembered']
         panel.portal_result(interrupted)
@@ -408,9 +491,68 @@ def test_panel():
         panel.portal_result(dict(active=False, input=False, remembered=True, releasing=True))
         assert panel.access['phase'] == 'restoring' and not panel.issues
         panel.portal_result(interrupted)
+        settle()
         wait_for_jobs()
         assert panel.status['sharing']
         assert [c.args[0] for c in reconnect.call_args_list].count('portal-resume') == 2
+    responses['portal-status'] = dict(active=False, input=False, remembered=False)
+    panel.portal_result(dict(recovered, width=3440, height=1440))
+    panel.portal_result(interrupted)
+    assert panel.display_timer.isActive()
+    panel.portal_result(responses['portal-status'])
+    assert not panel.display_timer.isActive() and not panel.resume_pending
+    panel.share_error('GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: Invalid session (9)')
+    wait_for_jobs()
+    assert panel.status['message'] == 'The desktop ended screen sharing. Choose a screen again.'
+    assert panel.access['permission'] and panel.access['phase'] == 'request'
+    panel.portal_result(recovered)
+    # The service reply and the worker channel are independent. An old
+    # queued update cannot authorize restoration on a superseded worker.
+    panel.render(True, idle)
+    panel.update(features=['portal-restore', 'portal-capture', 'portal-video'])
+    responses['portal-resume'] = responses['portal-status'] = recovered
+    for reconnect_first in (False, True):
+        wait_for_jobs()
+        d.host.reset_mock()
+        panel.change('bitrate', 52 if reconnect_first else 51)
+        panel.apply()
+        if reconnect_first:
+            panel.render(False, {})
+            panel.render(True, idle)
+        wait_for_jobs()
+        if not reconnect_first:
+            panel.render(True, idle)
+            wait_for_jobs()
+            assert not any(c.args[0] == 'portal-resume' for c in d.host.call_args_list)
+            panel.render(False, {})
+            panel.render(True, idle)
+        wait_for_jobs()
+        panel.render(True, idle)
+        assert [c.args[0] for c in d.host.call_args_list].count('portal-resume') == 1
+        assert panel.status['sharing']
+    responses['portal-stop'] = responses['portal-status'] = dict(
+        active=False, input=False, remembered=True, mode_restores=[dict(ok=False, error='Restore DP-2')])
+    panel.portal_result(interrupted)
+    assert panel.display_timer.isActive()
+    d.host.reset_mock()
+    click('homeStopSharing')
+    wait_for_jobs()
+    assert not panel.display_timer.isActive()
+    panel.displays_settled()
+    panel.render(True, idle)
+    assert not any(c.args[0] == 'portal-resume' for c in d.host.call_args_list)
+    assert panel.status['paused'] and panel.status['restoreFailure'] == 'Restore DP-2'
+    assert d.i18n.saved('paused_standard')
+    d.host.reset_mock()
+    panel.change('bitrate', 57)
+    panel.apply()
+    wait_for_jobs()
+    assert panel.activeSettings['bitrate'] == 57 and not panel.dirty
+    assert panel.status['paused'] and panel.status['remembered'] and not panel.status['sharing']
+    assert not any(c.args[0] in ('portal-resume', 'portal-start') for c in d.host.call_args_list)
+    panel.language('fr')
+    assert not any(c.args[0] == 'service' for c in d.host.call_args_list)
+    panel.language('en')
     print('Standard and Enhanced first-run wizard and ultrawide sharing controls passed.')
     test_access_startup()
 
@@ -444,10 +586,11 @@ def test_access_startup():
 def test_portal():
     features = panel.ui['features']
     panel.update(features=features + ['portal-capture', 'portal-input'])
+    responses["describe"]["features"] = panel.ui["features"]
     responses.update({'portal-status': dict(active=False, input=False),
                       'portal-start': dict(active=True, input=False),
                       'portal-stop': dict(active=False, input=False)})
-    click('nav-screens')
+    click('nav-access')
     wait_for_jobs()
     control('portalMode').click()
     QTest.qWait(50)
@@ -472,6 +615,7 @@ def test_portal():
     assert not panel.config['portal_capture']
     panel.render(True, previous)
     panel.update(features=features)
+    responses["describe"]["features"] = features
     click('nav-home')
     wait_for_jobs()
 
@@ -479,7 +623,19 @@ def test_portal():
 def test_tray(state):
     click('nav-settings')
     assert not control('minimizeToTray').isEnabled()
-    tray = panel.tray = d.Tray(panel, win, QIcon(str(d.LOGO)))
+    from tray import BADGES, status_icon
+    logo = QIcon(str(d.LOGO))
+    assert not logo.isNull()
+    for badge, color in BADGES.items():
+        icon = status_icon(logo, badge)
+        for size in icon.availableSizes():
+            image = icon.pixmap(size, 1.0).toImage()
+            edge = size.width()
+            center = edge * 25 // 32
+            assert image.pixelColor(0, 0).alpha() == 0
+            assert image.pixelColor(edge // 3, edge // 2).alpha() == 255
+            assert image.pixelColor(center, center).name() == color
+    tray = panel.tray = d.Tray(panel, win, logo)
     with patch.object(tray.icon, 'setVisible'):
         tray.set_available(True)
     assert not tray.icon.icon().isNull()
@@ -492,7 +648,7 @@ def test_tray(state):
     assert win.isVisible() and win.windowState() != Qt.WindowMinimized
     click('minimizeToTray')
     assert d.i18n.saved('minimize_to_tray') is True
-    assert control('hideToTray').isVisible()
+    assert control('hideToTray').isEnabled()
     win.showMinimized()
     QTest.qWait(60)
     assert not win.isVisible() and not panel.visible
@@ -533,11 +689,20 @@ def test_tray(state):
     assert win.isVisible() and not control('minimizeToTray').isEnabled()
     with patch.object(tray.icon, 'setVisible'):
         tray.set_available(True)
+    click('hostMenu')
     click('hideToTray')
     assert not win.isVisible()
     quit_requests = []
     panel.quitRequested.connect(lambda: quit_requests.append(True))
     panel.update(onDemand=True)
+    panel.render(True, state)
+    tray.quit.trigger()
+    QTest.qWait(140)
+    assert control('confirmation').property('visible') and not quit_requests
+    click('cancelAction')
+    QTest.qWait(140)
+    assert not quit_requests
+    panel.render(True, dict(guests=[]))
     responses['active'] = True
     tray.quit.trigger()
     wait_for_jobs()

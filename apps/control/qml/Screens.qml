@@ -4,38 +4,7 @@ import QtQuick.Layouts
 
 AppPage {
     Surface {
-        visible: s.features.includes("portal-capture") || Boolean(config.portal_capture)
-        RowLayout {
-            Caption { heading: true; text: t(win.phase === "confirm" ? "Confirm monitors" : s.standard ? "Screen sharing" : "Screen capture") }
-            Toggle {
-                objectName: "portalMode"; visible: !s.standard
-                text: t("Use the desktop sharing dialog")
-                checked: Boolean(config.portal_capture)
-                enabled: checked || s.features.includes("portal-capture")
-                onToggled: panel.change("portal_capture", checked)
-            }
-        }
-        Caption {
-            visible: !config.portal_capture
-            text: t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
-            muted: true; compact: true
-        }
-        PortalAccess { visible: Boolean(config.portal_capture && win.portalStep) }
-        RowLayout {
-            visible: Boolean(config.portal_capture && !win.portalStep)
-            Caption {
-                text: panel.dirty ? t("Apply the new capture settings before sharing.") : panel.issues.join("\n")
-                muted: true
-            }
-            ActionButton {
-                visible: !panel.dirty
-                text: t("Check access")
-                onClicked: win.showAccess()
-            }
-        }
-    }
-    Surface {
-        visible: !s.standard
+        visible: !config.portal_capture
         RowLayout {
             Caption { text: t("Connected displays"); heading: true }
             ActionButton { text: t("Reload screens"); onClicked: panel.refresh_screens() }
@@ -68,6 +37,7 @@ AppPage {
             id: editor
             required property var modelData
             property var screenData: modelData
+            function label(key) { return t(key) + " · " + t(second ? "Second screen" : "Main screen") + " · " + screenData.connector }
             property bool second: screenData.number === 1
             property string fpsKey: second ? "fps2" : "fps"
             property string rateKey: second ? "bitrate2" : "bitrate"
@@ -82,6 +52,7 @@ AppPage {
                 text: editor.screenData.mode || ""
                 muted: true
             }
+            DisplayStatus { screen: editor.screenData }
             FrameTransport {
                 objectName: "screenTransport" + editor.screenData.number
                 screenData: editor.screenData
@@ -96,6 +67,7 @@ AppPage {
                 Label { visible: !config.portal_capture; text: t("Screen"); Layout.preferredWidth: 154 }
                 Choice {
                     visible: !config.portal_capture; Layout.fillWidth: true
+                    Accessible.name: editor.label("Screen")
                     model: editor.screenData.choices.map(x => x || t("Automatic") + "  ·  " + editor.screenData.drm)
                     currentIndex: editor.screenData.choices.indexOf(editor.screenData.selected)
                     onActivated: panel.change(editor.second ? "output2" : "output", editor.screenData.choices[currentIndex])
@@ -104,7 +76,7 @@ AppPage {
                 RowLayout {
                     visible: editor.screenData.configurable
                     Choice {
-                        id: modes; Layout.fillWidth: true
+                        id: modes; Accessible.name: editor.label("Screen mode"); Layout.fillWidth: true
                         model: editor.screenData.modes
                         textRole: "label"; valueRole: "id"
                         currentIndex: editor.screenData.modes.findIndex(m => m.current)
@@ -117,13 +89,14 @@ AppPage {
                 Label { text: t("Stream FPS") }
                 RowLayout {
                     TickBox {
+                        Accessible.name: editor.label("Native")
                         text: editor.nativeHz ? t("Native ({} Hz)").replace("{}",editor.nativeHz) : t("Native")
                         checked: config[editor.fpsKey] === 0
                         onToggled: panel.change(editor.fpsKey, checked ? 0 : customFps.value)
                     }
                     NumberBox {
-                        id: customFps; objectName: editor.fpsKey; Layout.fillWidth: true; from: 15; to: 240
-                        enabled: config[editor.fpsKey] !== 0
+                        id: customFps; Accessible.name: editor.label("Stream FPS"); objectName: editor.fpsKey; Layout.fillWidth: true; from: 15; to: 240
+                        visible: config[editor.fpsKey] !== 0
                         value: config[editor.fpsKey] || editor.nativeHz || 60
                         onValueModified: panel.change(editor.fpsKey, value)
                     }
@@ -131,7 +104,7 @@ AppPage {
                 Label { text: t("Max bitrate (Mbit/s)") }
                 RowLayout {
                     NumberBox {
-                        objectName: editor.rateKey
+                        objectName: editor.rateKey; Accessible.name: editor.label("Max bitrate (Mbit/s)")
                         Layout.fillWidth: true
                         value: config[editor.rateKey]
                         onValueModified: panel.change(editor.rateKey,value)
@@ -140,6 +113,7 @@ AppPage {
                         model: [10,20,50,100]
                         ActionButton {
                             required property int modelData
+                            Accessible.name: editor.label("Max bitrate (Mbit/s)") + " · " + modelData
                             text: modelData; leftPadding: 10; rightPadding: 10
                             onClicked: panel.change(editor.rateKey, modelData)
                         }
@@ -148,6 +122,7 @@ AppPage {
                 Label { text: t("Codec") }
                 Choice {
                     Layout.fillWidth: true
+                    Accessible.name: editor.label("Codec")
                     model: [t("H.264  (most compatible)"),t("HEVC / H.265  (better picture at the same bitrate)")]
                     enabled: config.encoder !== "software"
                     currentIndex: enabled && config[editor.codecKey] === "hevc" ? 1 : 0
@@ -187,11 +162,11 @@ AppPage {
                 Flow {
                     Layout.fillWidth: true; spacing: 8
                     Label { text: t("Width"); height: 34; verticalAlignment: Text.AlignVCenter }
-                    NumberBox { id: cw; from: 640; to: 4095; value: editor.screenData.current ? editor.screenData.current.width : 1920 }
+                    NumberBox { id: cw; Accessible.name: editor.label("Width"); from: 640; to: 4095; value: editor.screenData.current ? editor.screenData.current.width : 1920 }
                     Label { text: t("Height"); height: 34; verticalAlignment: Text.AlignVCenter }
-                    NumberBox { id: ch; from: 480; to: 4095; value: editor.screenData.current ? editor.screenData.current.height : 1080 }
+                    NumberBox { id: ch; Accessible.name: editor.label("Height"); from: 480; to: 4095; value: editor.screenData.current ? editor.screenData.current.height : 1080 }
                     Label { text: "Hz"; height: 34; verticalAlignment: Text.AlignVCenter }
-                    NumberBox { id: hz; from: 24; to: 240; value: editor.nativeHz || 60 }
+                    NumberBox { id: hz; Accessible.name: editor.label("Refresh rate"); from: 24; to: 240; value: editor.nativeHz || 60 }
                     ActionButton {
                         text: t("Add and try")
                         onClicked: panel.customMode(editor.screenData.connector,editor.screenData.drm,"add",
@@ -200,5 +175,52 @@ AppPage {
                 }
             }
         }
+    }
+    Surface {
+        visible: !config.portal_capture || s.features.includes("portal-video")
+        Caption { text: t("Video hardware"); heading: true }
+        RowLayout {
+            Caption { text: t("Encoder") }
+            Choice {
+                Layout.preferredWidth: 240
+                Accessible.name: t("Encoder")
+                property var codes: ["auto","nvenc","vaapi","software"].filter(k =>
+                    k === "auto" || k === config.encoder || (s.backends.encoders !== undefined ?
+                        s.backends.encoders.split(",").includes(k) : k !== "software"))
+                model: codes.map(k => ({"auto": t("Automatic"), "nvenc": "NVIDIA NVENC",
+                                      "vaapi": "VA-API", "software": t("Software H.264")})[k])
+                currentIndex: Math.max(0,codes.indexOf(config.encoder))
+                onActivated: panel.change("encoder",codes[currentIndex])
+            }
+        }
+        Caption {
+            visible: config.encoder === "software"
+            text: t("Software encoding uses H.264 up to 60 FPS and can increase CPU load.")
+            muted: true; compact: true
+        }
+        RowLayout {
+            visible: !config.portal_capture
+            Caption { text: t("Full colour range") }
+            Toggle { Accessible.name: t("Full colour range"); checked: config.full_range; onToggled: panel.change("full_range",checked) }
+        }
+        Caption { visible: !config.portal_capture; text: t("Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again."); muted: true; compact: true }
+        RowLayout {
+            visible: !config.portal_capture
+            Caption { text: t("HDR tone mapping") }
+            Toggle {
+                objectName: "toneMapping"; Accessible.name: t("HDR tone mapping")
+                enabled: config.hdr_tonemap !== undefined
+                checked: Boolean(config.hdr_tonemap)
+                onToggled: panel.change("hdr_tonemap",checked)
+            }
+        }
+        Caption {
+            visible: !config.portal_capture
+            text: t(config.hdr_tonemap === undefined ? "Update the native host to enable HDR tone mapping." :
+                     "Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.")
+            muted: true; compact: true
+        }
+        Divider {}
+        VideoTest { visible: !s.standard }
     }
 }

@@ -16,6 +16,23 @@ import telemetry
 
 
 class AgentTests(unittest.TestCase):
+    def test_optional_client_is_absent_when_desktop_entry_is_missing(self):
+        with patch.object(companion.os, 'access', side_effect=lambda path, _: path == '/usr/bin/flatpak'), \
+                patch.object(companion, 'GioUnix') as apps:
+            apps.DesktopAppInfo.new.side_effect = TypeError('constructor returned NULL')
+            self.assertIsNone(companion.client_command())
+            with self.assertRaisesRegex(ValueError, 'not installed'):
+                companion.request('client')
+            apps.DesktopAppInfo.new.side_effect = None
+            self.assertEqual(companion.client_command(), ['/usr/bin/flatpak', 'run', 'com.parsecgaming.parsec'])
+
+    def test_native_client_launch_failure_reaches_the_panel(self):
+        with patch.object(companion.os, 'access', return_value=True), \
+                patch.object(companion.subprocess, 'Popen', side_effect=OSError('launch failed')):
+            self.assertEqual(companion.client_command(), ['/usr/bin/parsecd'])
+            with self.assertRaisesRegex(OSError, 'launch failed'):
+                companion.request('client')
+
     def test_agent_describes_optional_dependencies(self):
         info = dict(display='DRM', audio='PipeWire')
         with patch.object(backends.shutil, 'which', return_value=None):
@@ -89,6 +106,19 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(telemetry.aggregate(state, {3}, 18), {})
         self.assertEqual(telemetry.aggregate(state, set(), 10), {})
         self.assertIsNone(telemetry.aggregate({}, {3}, 10))
+
+    def test_recent_measurements_distinguish_absent_and_zero(self):
+        timings = telemetry.RecentTimings()
+        for i in range(61):
+            state = dict(telemetry=dict(timestamp_ms=i))
+            metrics = dict(encode_ms=i, rtt=0)
+            result = timings.observe(state, metrics)
+            self.assertEqual(result, timings.observe(state, metrics))
+        self.assertEqual(result['encode_ms'], dict(median=30.5, p95=57, count=60))
+        self.assertEqual(result['rtt']['median'], 0)
+        self.assertNotIn('capture_ms', result)
+        self.assertEqual(timings.observe(state, None), {})
+        self.assertEqual(timings.observe(state, metrics), {})
 
     def test_private_history_deduplication_and_clear_survives_restart(self):
         with tempfile.TemporaryDirectory() as root:

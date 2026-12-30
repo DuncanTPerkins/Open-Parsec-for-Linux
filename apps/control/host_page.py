@@ -95,3 +95,71 @@ def streaming_access(ui, live, config, dirty=False):
     if ui['remembered']:
         return state('request', _('Resume screen sharing.'), *issues)
     return state('request', _('Grant screen sharing access.'), *issues)
+
+
+def readiness(ui, live, config, dirty=False):
+    """Use one status for the window, setup, dashboard and tray.
+
+    A desktop permission belongs to the local session. Losing signaling
+    does not revoke it or end an existing media path.
+    """
+    access = streaming_access(ui, live, config, dirty)
+    phase = access['phase']
+    guests = live.get('guests', [])
+    clients = [g for g in guests if g.get('connected')]
+    missing = (phase == 'sharing' and any((
+        ui['requested'].get('input') and not ui['remoteInput'],
+        ui['requested'].get('audio') and not ui['sharedAudio'],
+        ui['requested'].get('clipboard') and not ui['sharedClipboard'],
+    )))
+    permission = (missing or phase == 'confirm' or
+                  (phase == 'request' and not ui['remembered'] and not ui.get('paused') and
+                   (live['online'] or ui['step'] in ('start', 'verify'))))
+    signal = live.get('signaling')
+    offline = signal in ('offline', 'connecting')
+
+    def result(title, badge='connecting', action=''):
+        return dict(access, headline=title, badge=badge, action=action,
+                    permission=permission, count=len(clients))
+
+    if live.get('pending'):
+        return result(_('Connection request'), 'connecting', 'home')
+    if clients:
+        if offline:
+            return result(_('Streaming · reconnecting to Parsec'), 'active', 'sessions')
+        if len(clients) == 1:
+            name = ' '.join(str(clients[0].get('name') or '').split())[:36]
+            name = name.translate(str.maketrans('<>&', '‹›＆'))
+            return result(_('Connected') + (' · ' + name if name else ''), 'active', 'sessions')
+        return result(_('{} active sessions').format(len(clients)), 'active', 'sessions')
+    if ui.get('needsReview'):
+        return result(_('Review recovered settings'), 'offline', 'access')
+    if phase in ('setup', 'login', 'loading'):
+        return result({'setup': _('Host setup'), 'login': _('Sign in to Parsec'),
+                       'loading': _('Starting…')}[phase], 'offline', 'host')
+    if phase == 'restart':
+        return result(_('Restart required'), action='restart')
+    if phase == 'restoring':
+        return result(_('Waiting for displays…') if ui.get('waitingDisplays') else _('Restoring screen access…'))
+    if not live['online']:
+        return result(_('Hosting stopped'), 'offline', 'start')
+    if offline:
+        return result(_('Connecting to Parsec…') if signal == 'connecting' else _('Parsec offline'),
+                      'connecting' if signal == 'connecting' else 'offline', 'diagnostics')
+    if phase == 'confirm':
+        return result(_('Confirm monitors'), action='share')
+    if phase == 'request':
+        if ui["remembered"]:
+            return result(_('Sharing paused'), action='share')
+        return result(_('Choose a screen to share'), action='share')
+    if phase == 'pending':
+        return result(_('Unapplied changes'))
+    if phase == 'unavailable':
+        return result(_('Screen sharing unavailable'), action='diagnostics')
+    if missing:
+        return result(_('Check access'), action='share')
+    if ui.get('healthFailed') or (phase == 'direct' and access['issues']):
+        return result(_('Check host'), action='diagnostics')
+    if guests:
+        return result(_('Connecting…'))
+    return result(_('Ready to stream'), 'idle', 'share' if phase == 'sharing' else 'access')

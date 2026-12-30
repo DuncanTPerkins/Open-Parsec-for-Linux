@@ -11,6 +11,22 @@ The host sends the existing local channel's state frame to authenticated tray co
 - `telemetry` has `version` 1, `timestamp_ms` and a `clients` array keyed by guest `id`. Only established clients appear. Samples refresh once per second while observed and on membership changes. Local state publishes at most four times per second except for signaling transitions, with identical state suppressed.
 - `guests[].account` is a decimal account ID supplied by the signaling service or an empty string. Names, account IDs and approval tokens stay out of the event history. Do not export the entire state as a diagnostic report.
 
+### Per-stream measurements
+
+The main stream is the top-level state and `secondary` describes the optional second screen. Each publishes `active_encoder` (`nvenc`, `vaapi`, `vulkan` or `software`) and `frame_transport` (`dma-buf` or `system-memory`) only after the concrete encoder accepts an input. Both are null while the stream is inactive. `transport_reason` describes the worker's fallback when applicable. The companion separately reports which memory type PipeWire supplied.
+
+Each stream's `frame_timings` contains the most recent worker measurements in milliseconds. Missing stages have no value. A measured zero is valid. These durations overlap and can represent different frames in flight.
+
+| Field | Measurement |
+| --- | --- |
+| `capture_ms` | Acquisition through the local frame request and response for portal capture. Includes synchronous GPU work on the portal path. |
+| `gpu_wait_ms` | Time to obtain and wait for the DMA-BUF producer fence. |
+| `convert_ms` | Portal Vulkan import and conversion through completion, or the time waiting for an outstanding direct display conversion. |
+| `encode_ms` | Encoder submission through collection of the encoded picture. |
+| `collect_ms` | Time in the successful encoder poll, included in `encode_ms`. |
+
+Each active screen in `portal-status` also reports `frame_timings.source_ms` for fetching and preparing a sample and `frame_timings.transfer_ms` for sending its pixels or descriptor. The latter includes socket backpressure. A repeat marker leaves the previous full-frame timing unchanged. Neither metric includes time spent waiting inside the compositor. Driver-wide usage and latency can include unrelated applications and cannot identify a stream's encoder.
+
 ### Per-client measurements
 
 | Fields | Units and interpretation |
@@ -25,7 +41,7 @@ The host sends the existing local channel's state frame to authenticated tray co
 | `dropped_frames` | Primary video queue or transport refusals after frame admission. Excludes intentional suppression and frames never submitted. |
 | `audio_mbps`, `audio_encode_ms`, `audio_drops` | Audio send rate, latest encoding duration and cumulative packets skipped by the transport. |
 
-Counters start with a guest and narrow to the SDK's 32-bit telemetry fields. Latencies and rates may be zero before the first observation. The host cannot infer a client's decoder failure from a silent disconnect.
+Counters start with a guest and narrow to the SDK's 32-bit telemetry fields. The video and audio timing fields are absent until their first sent frame or packet. The host cannot infer a client's decoder failure from a silent disconnect.
 
 ## Admission
 
@@ -35,10 +51,12 @@ A pending entry exposes `id` (a 128-bit random single-use token), `name`, `owner
 
 ## Adapter boundary
 
-`crates/daemon/src/protocol.rs` implements `Connector` and `Signaling` for Parsec. The service drives these traits during reconnect, approval, candidate exchange and withdrawal. Any additional adapter must validate its own service identity, report authenticated account IDs and permissions, and implement cancellation-safe receiving. The media engine and client-specific application messages still implement the existing Parsec protocol.
+`apps/daemon/src/protocol.rs` implements `Connector` and `Signaling` for Parsec. The service drives these traits during reconnect, approval, candidate exchange and withdrawal. Any additional adapter must validate its own service identity, report authenticated account IDs and permissions, and implement cancellation-safe receiving. The media engine and client-specific application messages still implement the existing Parsec protocol.
 
 ## Portal capture
 
-Standard hosting and Enhanced portal mode both use the [desktop sharing flow](PORTAL.md). The worker reads the negotiated monitor size and refresh before announcing the stream. It receives SDR NV12 frames from the authorized PipeWire session and uses the selected [encoder and frame rate](ENCODING.md). Frame acquisition measures the local request through receipt of a frame. The service cannot measure how long the compositor held it beforehand.
+Standard hosting and Enhanced portal mode both use the [desktop sharing flow](PORTAL.md). The worker reads the negotiated monitor size and refresh before announcing the stream. It receives DMA-BUF descriptors or packed SDR NV12 frames from the authorized PipeWire session and uses the selected [encoder and frame rate](ENCODING.md).
 
 The companion accepts `portal-start(input, audio, remember, clipboard)`, `portal-status()`, `portal-stop()`, `portal-resume()` and `portal-forget()`. The response includes `active`, `input`, `audio`, `remembered`, `clipboard`, `width`, `height` and `fps`. The status omits the restore token. Source FPS can be unknown. Use live telemetry to check what the client actually receives.
+
+Each selected portal screen reports `mode_available`, `mode_reason`, `current`, `mode_requested`, `mode_applied` and `mode_error`. Requests contain `width` and `height`. When known, the physical modes also carry `refresh` in Hz. The worker retains the latest validated owner request in `mode_requested` even if mode control is unavailable. A rejected size leaves the existing mode visible. The last restore results in `mode_restores` include `monitor`, `original`, `current`, `ok` and `error`. They remain in companion memory after cancellation. A missing monitor can have a null current mode.

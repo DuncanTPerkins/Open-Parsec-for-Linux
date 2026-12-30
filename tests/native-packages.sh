@@ -7,7 +7,9 @@ rpm=$(realpath "$2")
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{print v "-" $2}' arch/PKGBUILD)
+version=$(python3 -B scripts/verify_archive.py --version)
+[[ ${deb##*/} == "open-parsec_${version}_amd64.deb" ]]
+[[ ${rpm##*/} == "open-parsec-$version.x86_64.rpm" ]]
 
 dpkg-deb --raw-extract "$deb" "$tmp/dpkg"
 [[ $(dpkg-deb -f "$deb" Package) == open-parsec ]]
@@ -38,9 +40,13 @@ for manager in dpkg rpm; do
     for executable in "$usr"/bin/open-parsec{,-login,-setup} "$lib"/bin/open-parsec{d,-probe} "$lib"/openparsec-{apply,system,configure}; do
         test -x "$executable"
     done
-    for source in apps/control/{*.py,qml/*.qml,qml/icons/*.svg}; do
+    for source in apps/control/{*.py,assets/openparsec.svg,qml/*.qml,qml/icons/*.svg}; do
         cmp "$source" "$lib/$source"
     done
+    icons=$usr/share/icons/hicolor
+    cmp apps/control/assets/openparsec.svg "$icons/scalable/apps/org.openparsec.Desktop.svg"
+    cmp apps/control/assets/openparsec-symbolic.svg "$icons/symbolic/apps/org.openparsec.Desktop-symbolic.svg"
+    cmp apps/control/assets/openparsec.png "$icons/256x256/apps/org.openparsec.Desktop.png"
     grep -Fq 'ExecStart=/usr/lib/open-parsec/bin/open-parsecd ' "$usr/lib/systemd/system/open-parsecd.service"
     grep -Fq 'ExecStart=/usr/lib/open-parsec/bin/open-parsecd session' "$usr/lib/systemd/user/open-parsec-session.service"
     grep -Fq '/usr/lib/open-parsec/apps/control/companion.py' "$usr"/share/dbus-1/services/*.service

@@ -10,9 +10,9 @@ The [Flatpak](FLATPAK.md) includes a standalone host. Start with **Standard** fo
 
 | Host | Included package | Graphical installation |
 | --- | --- | --- |
-| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.3.4-1_amd64.deb` | Choose an installer supporting local Debian packages. This package includes the project's pinned Qt runtime. |
-| Fedora Workstation and KDE 44 and newer | `open-parsec-0.3.4-1.x86_64.rpm` | Open in a software manager supporting local RPMs. Fedora provides the Qt runtime. |
-| Arch Linux and compatible systems | `open-parsec-0.3.4-1-x86_64.pkg.tar.zst` | The file manager shows the package. Drag it onto [Octopi](https://github.com/aarnt/octopi/blob/master/src/mainwindow.cpp) or use the package manager's local install action. |
+| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.4.0-2_amd64.deb` | Choose an installer supporting local Debian packages. This package includes the project's pinned Qt runtime. |
+| Fedora Workstation and KDE 44 and newer | `open-parsec-0.4.0-2.x86_64.rpm` | Open in a software manager supporting local RPMs. Fedora provides the Qt runtime. |
+| Arch Linux and compatible systems | `open-parsec-0.4.0-2-x86_64.pkg.tar.zst` | The file manager shows the package. Drag it onto [Octopi](https://github.com/aarnt/octopi/blob/master/src/mainwindow.cpp) or use the package manager's local install action. |
 
 The [OpenURI portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.OpenURI.html) lets the app request a package chooser or reveal a local file. Only the system's installer can perform the installation. Some immutable systems, including Fedora Atomic desktops, do not accept these packages through a conventional installer. Use Standard there.
 
@@ -36,7 +36,7 @@ The software encoder uses OpenH264 built from source, with a dedicated worker an
 
 ## Build and verify
 
-Build in a clean x86-64 Ubuntu 24.04 environment for the intended glibc baseline. Install Rust and Cargo, a C/C++ compiler, NASM for optimized OpenH264, Python 3, GNU tar, dpkg, rpm, cpio and the normal system build tools. Run these commands from the repository root as an ordinary user.
+Build in a clean x86-64 Ubuntu 24.04 environment for the intended glibc baseline. Install Git, Rust and Cargo, a C/C++ compiler, NASM for optimized OpenH264, Python 3.11 or later, GNU tar, dpkg, rpm, cpio and the normal system build tools. Run these commands from the repository root as an ordinary user.
 
 ```sh
 sh scripts/build-openparsec.sh release
@@ -48,6 +48,6 @@ tests/native-packages.sh dist/*.deb dist/*.rpm
 
 The builders package the release binaries already in `bin/`. Rebuild them after source changes. Set `OPEN_PARSEC_DIST` to change the output directory or `OPEN_PARSEC_WHEELS` to point at a prepopulated wheel cache. Missing wheels are fetched during the DEB build, then checked against the hashes in `scripts/qt-runtime.py`. No maintainer script downloads or executes an installer.
 
-The manually dispatched packaging workflow produces separate Arch, archive, DEB and RPM artifacts. It checks root ownership and service paths before testing installations on Ubuntu 24.04, Debian 13 and Fedora 44. The Flatpak job waits for those checks, takes the same host binaries from the DEB, then includes all three packages and their checksums.
+The [release workflow](PUBLISH.md) runs on pushes, pull requests and manual dispatch. It produces separate Arch, archive, DEB and RPM artifacts. It checks root ownership and service paths before testing installations on Ubuntu 24.04, Debian 13 and Fedora 44. The Flatpak job waits for those checks, takes the same host binaries from the DEB, then includes all three packages and their checksums. CI compares each embedded file with its matching artifact and exercises the installed Qt panel, simulated sign-in and offline Standard worker.
 
 For a local release build, place all three matching native packages and their `.sha256` files in `dist/` or point `OPEN_PARSEC_PACKAGES` at their directory. With the GNOME Platform 51 runtime installed, run `sh scripts/build-flatpak.sh`. Use `--standalone-only` for development when the package artifacts are unavailable. That test bundle lacks the optional installer payload. Checksums detect corruption and mismatched files. They do not establish publisher identity. Package creation does not sign the artifacts or publish a release. Complete the [hardware and two-machine matrix](HARDWARE-MATRIX.md) separately.

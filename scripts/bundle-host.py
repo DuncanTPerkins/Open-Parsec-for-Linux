@@ -11,6 +11,7 @@ FILES = [
     'scripts/install-openparsec.sh', 'scripts/uninstall-openparsec.sh', 'scripts/open-parsec-login.py',
     'apps/control/app.js', 'apps/control/index.html', 'apps/control/style.css',
     'apps/control/assets/LICENSE.GPL-3.0', 'apps/control/assets/NOTICE.md', 'apps/control/assets/openparsec.png',
+    'apps/control/assets/openparsec.svg', 'apps/control/assets/openparsec-symbolic.svg', 'scripts/install-icons.sh',
 ]
 FILES += ['packaging/openparsec/' + name for name in (
     'openparsec-apply', 'openparsec-system', '49-openparsec.rules', 'org.openparsec.apply.policy',

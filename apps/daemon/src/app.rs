@@ -492,6 +492,28 @@ pub(crate) struct Shown {
     output: String,
 }
 
+fn mode_request(input: lowlat::stream::FrameInput) -> Option<serde_json::Value> {
+    input
+        .mode_requested
+        .map(|(width, height)| serde_json::json!({"width":width,"height":height}))
+}
+
+fn frame_timings(input: lowlat::stream::FrameInput) -> serde_json::Value {
+    let mut timings = serde_json::json!({});
+    for (key, value) in [
+        ("capture_ms", input.capture_ms),
+        ("convert_ms", input.convert_ms),
+        ("gpu_wait_ms", input.gpu_wait_ms),
+        ("encode_ms", input.encode_ms),
+        ("collect_ms", input.collect_ms),
+    ] {
+        if let Some(ms) = value {
+            timings[key] = serde_json::json!(ms);
+        }
+    }
+    timings
+}
+
 /// The host as a tray would show it: the picture, its rate, and who is here.
 ///
 /// **Whether anybody needs to hear it is the channel's decision**, which
@@ -514,7 +536,7 @@ pub(crate) fn state(
             .unwrap_or_default();
     }
     let (width, height) = seam.picture().unwrap_or((0, 0));
-    let [main_transport, second_transport] = seam.frame_transports();
+    let [main_input, second_input] = seam.frame_inputs();
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -555,13 +577,21 @@ pub(crate) fn state(
             let (w,h)=live.map_or((o.width,o.height),|v|v.0);
             serde_json::json!({
                 "output":o.connector, "width":w, "height":h,
-                "frame_transport": second_transport,
+                "frame_transport": second_input.transport,
+                "active_encoder": second_input.encoder,
+                "transport_reason": second_input.reason,
+                "frame_timings": frame_timings(second_input),
+                "mode_requested": mode_request(second_input),
                 "fps":live.map_or(0,|v|v.1),
                 "codec":live.map_or("",|v|match v.2{lowlat::stream::Codec::H264=>"h264",lowlat::stream::Codec::H265=>"h265"})
             })
         }),
         "output": shown.output,
-        "frame_transport": main_transport,
+        "frame_transport": main_input.transport,
+        "active_encoder": main_input.encoder,
+        "transport_reason": main_input.reason,
+        "frame_timings": frame_timings(main_input),
+        "mode_requested": mode_request(main_input),
         "width": width,
         "height": height,
         "fps": fps,
@@ -1162,6 +1192,24 @@ fn portal_sizes(body: &[u8]) -> Vec<(usize, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_timings_are_absent_and_zero_is_a_measurement() {
+        let mut input = lowlat::stream::FrameInput::default();
+        assert_eq!(frame_timings(input), serde_json::json!({}));
+        assert_eq!(mode_request(input), None);
+        input.capture_ms = Some(0.0);
+        input.collect_ms = Some(0.15);
+        input.mode_requested = Some((2560, 1440));
+        assert_eq!(
+            frame_timings(input),
+            serde_json::json!({"capture_ms":0.0,"collect_ms":0.15})
+        );
+        assert_eq!(
+            mode_request(input),
+            Some(serde_json::json!({"width":2560,"height":1440}))
+        );
+    }
 
     #[test]
     fn portal_config_accepts_only_dimensions_on_existing_stream_indices() {

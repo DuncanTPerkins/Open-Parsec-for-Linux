@@ -30,7 +30,7 @@ ApplicationWindow {
         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
         anchors.margins: 26; spacing: 12
         RowLayout {
-            Image { source: "../assets/openparsec.png"; sourceSize: Qt.size(36,36) }
+            Image { source: "../assets/openparsec.svg"; sourceSize: Qt.size(36,36) }
             Caption { text: login.trText("Sign in to Parsec"); heading: true }
         }
         Caption {
@@ -43,16 +43,16 @@ ApplicationWindow {
             text: login.trText("Signing in restarts hosting and disconnects clients."); color: look.colors.warn
         }
         Label { text: login.trText("Email") }
-        Entry { id: email; objectName: "email"; enabled: !login.busy; focus: true; Layout.fillWidth: true; onAccepted: password.forceActiveFocus() }
+        Entry { id: email; objectName: "email"; Accessible.name: login.trText("Email"); enabled: !login.busy; focus: true; Layout.fillWidth: true; onAccepted: password.forceActiveFocus() }
         Label { text: login.trText("Password") }
         Entry {
-            id: password; objectName: "password"
+            id: password; objectName: "password"; Accessible.name: login.trText("Password")
             enabled: !login.busy; echoMode: TextInput.Password; Layout.fillWidth: true
             onAccepted: loginWindow.submit()
         }
         Label { text: login.trText("2FA code (optional)") }
         Entry {
-            id: code; objectName: "code"
+            id: code; objectName: "code"; Accessible.name: login.trText("2FA code (optional)")
             enabled: !login.busy; echoMode: TextInput.Password; Layout.fillWidth: true
             onAccepted: loginWindow.submit()
         }
