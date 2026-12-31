@@ -38,11 +38,11 @@ AppPage {
                     }
                 }
             }
-            Caption { visible: live.portal && !s.remoteInput; text: t("View only"); muted: true }
+            Caption { visible: live.portal; text: t("View only"); muted: true }
             RowLayout {
-                visible: Boolean(guest.modelData.perms) && (!live.portal || s.remoteInput)
+                visible: Boolean(guest.modelData.perms) && !live.portal
                 Repeater {
-                    model: live.portal ? ["Keyboard","Mouse"] : ["Keyboard","Mouse","Gamepad"]
+                    model: ["Keyboard","Mouse","Gamepad"]
                     TickBox {
                         required property string modelData
                         text: t(modelData)

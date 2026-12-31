@@ -15,8 +15,7 @@ Requires:       systemd, sudo, kmod, polkit, ca-certificates, iw, desktop-file-u
 Requires:       python3, python3-gobject, gtk3, hicolor-icon-theme
 Requires:       python3-pyside6 >= 6.8, qt6-qtdeclarative, qt6-qtsvg, qt6-qtwayland
 Requires:       libva, openssl-libs, vulkan-loader, mesa-libEGL, mesa-libgbm, opus, pulseaudio-libs, pulseaudio-utils
-Recommends:     libei, wireplumber, pipewire-utils, pipewire-pulseaudio, xdg-desktop-portal
-Recommends:     pipewire-gstreamer, gstreamer1-plugins-base, python3-gstreamer1
+Recommends:     wireplumber, pipewire-utils, pipewire-pulseaudio
 Requires(preun): systemd
 Requires(post): systemd
 Requires(postun): systemd
@@ -24,7 +23,7 @@ Requires(postun): systemd
 %description
 Share a Wayland desktop, select video outputs and audio applications,
 and control guest access. Return to the Parallax Flatpak and choose
-Configure host to finish Enhanced setup. The native-only setup command
+Enable direct capture to finish setup. The native-only setup command
 is open-parsec-setup.
 
 %prep

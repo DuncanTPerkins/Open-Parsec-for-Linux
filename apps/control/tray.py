@@ -176,11 +176,11 @@ class Tray:
         panel = self.panel
         busy = bool(panel.ui['busy'] or panel.mode_trial)
         ready = panel.ui['available'] and not busy
-        self.restart.setEnabled(ready and panel.online)
-        self.service.setEnabled(ready and not panel.ui['needsReview'])
+        self.restart.setEnabled(ready and panel.online and not panel.setup_required)
+        self.service.setEnabled(ready and (panel.online or not panel.setup_required))
         self.client.setVisible(panel.clientAvailable)
         self.client.setEnabled(ready)
-        self.presets.setEnabled(ready and not panel.dirty)
+        self.presets.setEnabled(ready and not panel.dirty and not panel.setup_required)
         self.quit.setEnabled(not busy)
 
     def update_status(self):

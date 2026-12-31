@@ -1,6 +1,12 @@
 # Video encoding in Parallax
 
-## Portal sharing
+## Direct capture
+
+Parallax captures displays through DRM/KMS. Select displays and set the codec, frame rate and bitrate under **Stream → Screens**. Choose **Native** to follow the display refresh rate. Check **Home → Details** during streaming for encoder timing and buffer transport. See [hardware requirements](DISTRIBUTION.md#runtime-and-optional-features).
+
+## Legacy portal implementation
+
+The sections below document the previous capture backend and its regression tests. Current packages use direct capture exclusively. See [migration instructions](PORTAL.md).
 
 Choose **Native** to follow the selected monitor. Each of the two possible streams has independent FPS, bitrate and codec settings. The companion reads the physical pixel dimensions and frame rate from the PipeWire stream. This matters on a scaled desktop where the monitor's logical dimensions can be much smaller. The host receives the negotiated format before advertising the picture size or mapping pointer coordinates.
 
@@ -25,7 +31,7 @@ The host checks the connector, monitor UUID and expected current mode before app
 
 ## DMA-BUF
 
-Standard and Enhanced portal hosting try DMA-BUF on each monitor. PipeWire must supply a single-plane SDR image in XR24, AR24, XB24 or AB24 with a supported DRM modifier. Vulkan samples the buffer and writes NV12 directly into surfaces registered with NVENC or VA-API. This removes full-frame CPU copies and uploads. The GPU still converts RGB to NV12.
+Portal capture tries DMA-BUF on each monitor. PipeWire must supply a single-plane SDR image in XR24, AR24, XB24 or AB24 with a supported DRM modifier. Vulkan samples the buffer and writes NV12 directly into surfaces registered with NVENC or VA-API. This removes full-frame CPU copies and uploads. The GPU still converts RGB to NV12.
 
 During a stream, check **DMA-BUF active** or **DMA-BUF off · System memory** on the dashboard. Run `open-parsec-probe portal-formats` to list the formats that local Vulkan render devices support. A compatible encoder and compositor are also required.
 

@@ -1,8 +1,8 @@
 # Parallax service privileges
 
-Choose **[portal capture](PORTAL.md)** to share from a signed-in desktop. The local user selects one or two monitors and can ask the desktop to remember the permission. Choose **direct capture** for unattended access, including the login screen. Direct capture grants the host the ability to read active displays and inject system-wide input. Use it only on machines where that authority is appropriate.
+Parallax requires the system service for direct capture and remote input. See [Flatpak setup](FLATPAK.md) and [migration from desktop sharing](PORTAL.md).
 
-## Enhanced service startup and identity
+## System service startup and identity
 
 The system service starts a single-threaded launcher. It requires `OPEN_PARSEC_OWNER_UID` to identify an existing non-root account with a non-root primary group. The installer writes that setting. The service fails if it cannot establish the configured identity.
 
@@ -11,17 +11,9 @@ The system service starts a single-threaded launcher. It requires `OPEN_PARSEC_O
 3. Before starting Tokio or accepting connections, the launcher replaces supplementary groups and sets the real, effective and saved GID and UID to the desktop account. It clears all permitted, effective and inheritable capabilities, disables dumping, verifies the resulting identity and requires `NoNewPrivileges`. The same process becomes the network worker.
 4. The worker handles signaling, media, account policy and local messages. It accepts local commands only from the configured owner or root, checking credentials before reading a hello. The login token stays in the worker's memory.
 
-The worker has the account's primary group. Direct mode also uses `render` and `video` where available. Portal mode drops every supplementary group. The service hides `/home` and `/root`. The desktop account's runtime directory remains accessible for its audio server, Wayland sockets and companion. Treat all processes running as this account as part of the user's trust boundary. The systemd unit can still run the vendor's fixed `nvidia-modprobe` pre-start command as root to prepare the encoder.
+The worker has the account's primary group. Direct mode also uses `render` and `video` where available. The service hides `/home` and `/root`. The desktop account's runtime directory remains accessible for its audio server, Wayland sockets and companion. Treat all processes running as this account as part of the user's trust boundary. The systemd unit can still run the vendor's fixed `nvidia-modprobe` pre-start command as root to prepare the encoder.
 
-## Portal mode
-
-`OPEN_PARSEC_PORTAL_CAPTURE=1` skips the broker and disables both direct DRM scanout and `/dev/uinput`. Missing consent, a failed portal request or revocation cannot switch the stream to direct capture. The companion measures the negotiated screen size and frame rate before the worker [selects an encoder](ENCODING.md). The Enhanced system service retains the same initial capability bounding set in both modes. Standard runs directly as a user process inside Flatpak without the system service.
-
-* A share carries up to two selected monitors for one guest at a time. Only the host account owner is offered the second stream. The companion owns the PipeWire and EIS descriptors. In Enhanced, the worker connects to private sockets under `/run/user/<uid>` and checks the companion UID. The companion checks both the worker UID and the PID authenticated by the root-bound control listener. In Standard, the UI and child worker verify each other's UID and PID on private sockets in the app's runtime directory.
-* Clear **Keyboard and mouse** for view-only sharing. Optional keyboard and pointer control requires an explicit request, the desktop's RemoteDesktop portal version 2 or later, both device permissions, and `libei.so.1` with region mapping support (libei 1.1 or newer). The sender requires keyboard, buttons, scrolling, relative motion and an absolute region matched to each chosen monitor by mapping ID or exact compositor geometry. Unsupported configurations can use a view-only share.
-* Only the admitted guest's permitted keyboard and pointer events travel to the companion. Gamepads and secure attention requests are disabled. Losing a required EIS device ends the grant. The sender releases held inputs on normal disconnect. Only a permission explicitly remembered by the user and granted by the desktop stays open between connections.
-
-## Direct mode
+## Direct capture
 
 The device child keeps only `CAP_SYS_ADMIN` in its permitted and effective sets. Linux uses this capability to authorize framebuffer handles when the compositor holds DRM master. The child drops master if opening the card acquired it. [Linux framebuffer implementation](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_framebuffer.c) and [DRM master handling](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_auth.c).
 
@@ -50,4 +42,4 @@ ps -o pid,ppid,user,group,comm -p "$worker" --ppid "$worker"
 grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|NoNewPrivs|Seccomp):' "/proc/$worker/status"
 ```
 
-The main process should have the configured UID, zero effective and permitted capabilities and `NoNewPrivs: 1`. Direct mode has a separate `--device-broker` process with effective capability mask `0000000000200000` and `Seccomp: 2`. Portal mode has no such process. Confirm real hardware capture, input, login-screen behavior and portal consent on the target desktop separately.
+The main process should have the configured UID, zero effective and permitted capabilities and `NoNewPrivs: 1`. Direct mode has a separate `--device-broker` process with effective capability mask `0000000000200000` and `Seccomp: 2`. Confirm real hardware capture, input and login-screen behavior on the target desktop separately.

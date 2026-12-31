@@ -23,7 +23,6 @@ class WorkerTests(unittest.TestCase):
         self.enterContext(patch.object(audio, 'RUNTIME'))
         self.enterContext(patch.object(standard, 'portal_input'))
         self.portal = self.enterContext(patch.object(standard, 'portal'))
-        self.enterContext(patch.object(companion, 'portal', self.portal))
         self.enterContext(patch.object(companion, 'DIR', self.root))
         self.enterContext(patch.object(standard, 'authenticate', return_value='fixture-new'))
         self.remote = Mock()
@@ -149,12 +148,13 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(host.needs_review)
         self.assertTrue(host.config['require_approval'])
 
-    def test_cancelled_enhanced_authorization_preserves_active_portal_and_mixer(self):
+    def test_legacy_portal_policy_cannot_be_applied_without_conversion(self):
         previous = control.save(self.root, dict(require_approval=True, audio_device=audio.MONITOR,
                                                 portal_capture=True))
-        with patch.object(companion, 'command', side_effect=ValueError('denied')), \
-                patch.object(audio, 'stop') as stop, self.assertRaisesRegex(ValueError, 'denied'):
-            companion.request('apply', {'audio_device': '', 'require_approval': False})
+        with patch.object(companion, 'command') as command, patch.object(audio, 'stop') as stop:
+            with self.assertRaisesRegex(ValueError, 'direct capture'):
+                companion.request('apply', {'audio_device': '', 'require_approval': False})
+            command.assert_not_called()
         self.assertEqual(control.load(self.root), previous)
         self.portal.stop.assert_not_called()
         stop.assert_not_called()

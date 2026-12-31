@@ -35,20 +35,10 @@ AppWindow {
     property var live: panel.live
     property var config: panel.settings
     property bool compact: width < 955
-    readonly property bool inWizard: s.sandbox && s.available && ["login","start","verify"].includes(s.step)
-    readonly property bool setupPage: inWizard && routes[current] === "host" && !s.needsReview
+    readonly property bool inWizard: s.available && ["configure","login","start","verify"].includes(s.step)
+    property bool hostingSettings: false
+    readonly property bool setupPage: inWizard && routes[current] === "host" && !hostingSettings
     readonly property string phase: panel.access.phase
-    readonly property bool portalStep: ["request","confirm","sharing"].includes(phase)
-    readonly property string sharedFeatures: [t(s.remoteInput ? "Keyboard and mouse" : "View only"),
-        s.sharedAudio ? t("Desktop audio") : "", s.sharedClipboard ? t("Clipboard") : ""].filter(Boolean).join("  ·  ")
-    // Keep the monitor order when the user moves between setup and the dialog.
-    property string mainKey: ""
-    property string secondKey: ""
-    function showAccess() {
-        readiness.origin = win.activeFocusItem
-        panel.check_host()
-        readiness.open()
-    }
     readonly property var routes: ["home","screens","profiles","sessions","audio","journal","host","settings","access","diagnostics"]
     readonly property var groups: ["home","stream","access","settings"]
     readonly property var titles: ["Home","Stream","Access","Settings"]
@@ -66,12 +56,13 @@ AppWindow {
     function restart() { interrupt(t("Restart"), () => panel.service("restart")) }
     property int current: 0
     function t(text) { return panel.trText(text) }
-    function navigate(key) {
+    function navigate(key, settings) {
         if (!routes.includes(key)) return
+        hostingSettings = key === "host" && settings === true
         current = routes.indexOf(key)
         panel.selected(key)
         Qt.callLater(function() {
-            if (question.visible || readiness.visible || mode.visible || pages.currentIndex < 0) return
+            if (question.visible || mode.visible || pages.currentIndex < 0) return
             const page = pages.itemAt(pages.currentIndex)
             if (page && page.focusFirst) page.focusFirst()
         })
@@ -93,12 +84,6 @@ AppWindow {
         function onRestartRequested() { win.restart() }
         function onQuitRequestedByUser() { win.interrupt(t("Quit"), () => panel.quitHost()) }
         function onStopRequested() { win.interrupt(t("Stop hosting"), () => panel.service("stop")) }
-        function onSwitchRequested(mode) {
-            win.confirm(t("Disable automatic startup?"),
-                        t(s.standard ? "Disable hosting at login before switching to Enhanced." :
-                          "Disable Enhanced hosting at boot before switching to Standard."),
-                        t("Disable and switch"), true, () => panel.disableStartupAndSwitch(mode))
-        }
         function onModeRequested(label) {
             mode.label = label; mode.remaining = 15; mode.open()
         }
@@ -193,8 +178,7 @@ AppWindow {
                 ToolButton {
                     objectName: "permissionWarning"
                     visible: s.available && panel.access.permission
-                    text: win.t(win.phase === "confirm" ? "Confirm monitors" :
-                                win.phase === "request" ? "Screen access" : "Check access")
+                    text: win.t("Check host")
                     icon.source: "icons/alert.svg"
                     icon.color: c.warn; icon.width: 19; icon.height: 19
                     display: win.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
@@ -210,11 +194,11 @@ AppWindow {
                         border.width: parent.visualFocus ? 2 : 1
                         border.color: parent.visualFocus ? c.warn : c.line
                     }
-                    onClicked: win.showAccess()
+                    onClicked: win.navigate("diagnostics")
                 }
                 ActionButton {
                     objectName: "serviceButton"
-                    visible: s.available && !s.needsReview && live.online
+                    visible: s.available && live.online
                     enabled: !s.busy
                     text: t("Stop hosting")
                     onClicked: win.interrupt(text, () => panel.service("stop"))
@@ -233,13 +217,13 @@ AppWindow {
                             text: t("Open Home")
                             onTriggered: win.navigate("home")
                         }
-                        MenuItem { text: t("Restart"); enabled: live.online && !s.busy; onTriggered: win.restart() }
+                        MenuItem { text: t("Restart"); enabled: live.online && !s.busy && win.phase !== "setup"; onTriggered: win.restart() }
                         MenuItem {
+                            objectName: "hostingSettings"
                             visible: win.setupPage
                             height: visible ? implicitHeight : 0
-                            text: t(s.standard ? "Switch to Enhanced" : "Switch to Standard")
-                            enabled: !live.online && !s.busy
-                            onTriggered: panel.chooseHosting(s.standard ? "enhanced" : "standard")
+                            text: t("Hosting settings")
+                            onTriggered: win.navigate("host", true)
                         }
                         MenuItem { text: t("Diagnostics"); onTriggered: win.navigate("diagnostics") }
                         MenuItem {
@@ -286,7 +270,7 @@ AppWindow {
                             }
                         }
                         text: win.t(win.labels[modelData] || "Home")
-                        onClicked: win.navigate(modelData)
+                        onClicked: win.navigate(modelData, true)
                     }
                 }
             }
@@ -299,13 +283,10 @@ AppWindow {
                     enabled: !s.busy
                     Caption { text: t(panel.access.count ? "Applying changes restarts hosting." : "Unapplied changes") }
                     ActionButton { text: t("Cancel"); onClicked: panel.discard() }
-                    ActionButton { objectName: "applyChanges"; text: t(s.needsReview ? "Review settings" : "Apply"); primary: true
-                        onClicked: {
-                            if (!s.needsReview) win.interrupt(text, () => panel.apply())
-                            else if (win.routes[win.current] !== "access") win.navigate("access")
-                            else win.confirm(t("Confirm access settings"), t("Check guest access, trusted accounts and sharing options below before hosting."),
-                                             t("Apply"), false, () => panel.apply())
-                        } }
+                    ActionButton {
+                        objectName: "applyChanges"; text: t("Apply"); primary: true
+                        onClicked: win.interrupt(text, () => panel.apply())
+                    }
                 }
             }
             StackLayout {
@@ -328,7 +309,7 @@ AppWindow {
             Divider { visible: footerRow.visible }
             RowLayout {
                 id: footerRow
-                visible: !readiness.visible && Boolean(s.busy || s.message || !s.loaded)
+                visible: Boolean(s.busy || s.message || !s.loaded)
                 Layout.fillWidth: true; Layout.margins: 12; Layout.leftMargin: 22
                 BusyIndicator { running: Boolean(s.busy || !s.loaded); visible: running; implicitWidth: 24; implicitHeight: 24 }
                 Caption {
@@ -364,7 +345,6 @@ AppWindow {
             }
         }
     }
-    AccessDialog { id: readiness }
     Dialog {
         id: mode
         objectName: "modeTrial"

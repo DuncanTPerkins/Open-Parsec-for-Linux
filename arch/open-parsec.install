@@ -1,5 +1,5 @@
 post_install() {
-  echo '==> Return to the Parallax Flatpak and choose Configure host to finish Enhanced setup.'
+  echo '==> Return to the Parallax Flatpak and choose Enable direct capture to finish setup.'
 }
 
 post_upgrade() {

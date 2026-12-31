@@ -24,7 +24,7 @@ import control
 import displays
 import video
 import host_setup
-import portal
+import portal_restore
 
 UNIT = 'open-parsecd.service'
 DIR = Path.home() / '.config/openparsec'
@@ -111,18 +111,51 @@ apply_lock = threading.Lock()
 CONFIGURE = Path('/usr/lib/open-parsec/openparsec-configure')
 
 
-def configure_host(action, mode):
+def direct_settings(previous):
+    # Keep the previous access list available for manual recovery, but do
+    # not grant those clients unattended access on a new capture path.
+    control.atomic(DIR / 'before-direct.json', json.dumps(previous, indent=2) + '\n')
+    return dict(previous, portal_capture=False, allow_guests=False,
+                trusted_users=[], dual=False, max_guests=1)
+
+
+def configure_host(action, mode, preferences=None):
     if action not in host_setup.ACTIONS or mode not in host_setup.MODES or not CONFIGURE.is_file():
         raise ValueError('Invalid setup operation.')
     info = host_setup.inspect_host()
     if info['kind'] not in host_setup.PACKAGED or (action != 'uninstall' and info['blocked']):
         raise ValueError(info['blocked'] or 'Install the distribution package first.')
     removing = action == 'uninstall'
+    previous = control.load(DIR) if not removing else None
+    created = not (DIR / 'settings.json').exists()
     if not removing:
-        control.save(DIR, control.load(DIR))
-    result = command('/usr/bin/pkexec', '--disable-internal-agent', str(CONFIGURE),
-                     'uninstall' if removing else mode, timeout=550)
-    portal.stop()
+        if previous.get('portal_capture') and preferences is None:
+            raise ValueError('Set up direct capture before enabling hosting.')
+        if preferences is not None:
+            if info.get('service') not in ('inactive', 'failed'):
+                raise ValueError('Stop hosting before configuring direct capture.')
+            # Prefer existing native settings, even if the Flatpak has an
+            # older copy. A portal guest grant does not cover direct control.
+            if created:
+                config = control.checked(preferences)
+            elif previous.get('portal_capture'):
+                config = direct_settings(previous)
+            else:
+                config = previous
+        else:
+            config = previous
+        control.save(DIR, config)
+    try:
+        result = command('/usr/bin/pkexec', '--disable-internal-agent', str(CONFIGURE),
+                         'uninstall' if removing else mode, timeout=550)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        if not removing:
+            if created:
+                for filename in ('settings.json', 'settings.env'):
+                    (DIR / filename).unlink(missing_ok=True)
+            else:
+                control.save(DIR, previous)
+        raise
     marker = DIR / 'on-demand'
     if mode == 'on-demand' and not removing:
         control.atomic(marker, '')
@@ -141,7 +174,7 @@ def configure_host(action, mode):
     return dict(signed_in='signed-in' in result.splitlines(), running=False)
 
 
-def mixer(config, active, action, args):
+def mixer(config, active, action, args, grant_status=None):
     """Only the applied source of a running, audio-authorized host may route apps."""
     if action == 'audio-stop' and not args:
         return audio.stop()
@@ -158,7 +191,7 @@ def mixer(config, active, action, args):
     if update:
         allowed = config['audio_device'] == audio.MONITOR and active()
         if allowed and config.get('portal_capture'):
-            grant = portal.status()
+            grant = grant_status() if grant_status else {}
             allowed = grant.get('active') and grant.get('audio')
         if allowed:
             # Recheck the physical sink and any late-starting applications.
@@ -192,10 +225,31 @@ def request(action, *args):
         if client_command():
             info['client'] = 'Parsec'
         return dict(major=bridge.API_MAJOR, minor=bridge.API_MINOR, version=host_setup.VERSION,
-                    features=backends.features(info) + ['portal-video', 'portal-multi'] +
+                    features=backends.features(info) + ['direct-setup'] +
                     (['managed-setup'] if CONFIGURE.is_file() else []), backends=info)
     if action == 'inspect-host' and not args:
         return host_setup.inspect_host()
+    if action == 'configure-direct' and len(args) == 2:
+        mode, preferences = args
+        if (mode not in host_setup.MODES or not isinstance(preferences, dict)
+                or set(preferences) - set(control.IMPORT_KEYS)):
+            raise ValueError('Invalid direct capture settings.')
+        control.checked(preferences)
+        with apply_lock:
+            if CONFIGURE.is_file():
+                return configure_host('install', mode, preferences)
+            # Archive installations already have a service. Conversion must
+            # neither start it nor change its startup policy.
+            previous = control.load(DIR)
+            if not previous.get('portal_capture') or request('active'):
+                raise ValueError('Stop the existing host before changing capture.')
+            try:
+                control.save(DIR, direct_settings(previous))
+                command('/usr/bin/pkexec', HELPER, 'apply-if-running', timeout=300)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                control.save(DIR, previous)
+                raise
+            return dict(signed_in=bool(host_setup.inspect_host().get('sealed')), running=False)
     if action == 'configure-host' and len(args) == 2:
         with apply_lock:
             return configure_host(*args)
@@ -209,22 +263,8 @@ def request(action, *args):
             for key in ('require_approval', 'trusted_users', 'audio_backend', 'portal_capture'):
                 config.pop(key, None)
         return config, on_demand(), displays.PLASMA
-    if action == 'portal-status' and not args:
-        return portal.status()
-    if action == 'portal-select' and len(args) == 2:
-        return portal.choose(*args)
-    if action in ('portal-stop', 'portal-forget') and not args:
-        with apply_lock:
-            result = portal.stop() if action == 'portal-stop' else portal.forget()
-            if audio.RUNTIME.exists() and control.load(DIR).get('portal_capture'):
-                audio.stop(sys.stderr.write)
-            return result
-    if ((action == 'portal-start' and len(args) <= 4) or (action == 'portal-resume' and not args)):
-        config = control.load(DIR)
-        if not config.get('portal_capture'):
-            raise ValueError('Apply portal capture before sharing.')
-        method = portal.start if action == 'portal-start' else portal.resume
-        return method(*args, fps=config['fps'], encoder=config['encoder'], fps2=config['fps2'])
+    if action.startswith('portal-'):
+        raise ValueError('Screen sharing through the desktop portal is no longer supported.')
     if action == 'try-modes':
         return trial.begin(*args)
     if action == 'finish-modes':
@@ -240,10 +280,11 @@ def request(action, *args):
         with apply_lock:
             previous = control.load(DIR)
             config = control.checked(previous | config if isinstance(config, dict) else config)
+            if config.get('portal_capture') or previous.get('portal_capture'):
+                raise ValueError('Set up direct capture before applying settings.')
             if config['owner_uid'] != os.getuid():
                 raise ValueError('Invalid owner')
-            # A cancelled authorization must leave an existing grant and mix
-            # intact. The helper restores the installed policy on restart failure.
+            # The helper restores the installed policy on restart failure.
             try:
                 control.save(DIR, config)
                 result = command('/usr/bin/pkexec', HELPER, 'apply-if-running' if on_demand() else 'apply', timeout=300)
@@ -253,9 +294,7 @@ def request(action, *args):
                 except (OSError, ValueError) as recovery:
                     raise OSError(f'{error}. Could not restore saved settings ({recovery}).') from error
                 raise
-            portal.stop()
-            if previous['audio_device'] == audio.MONITOR and (
-                    config['audio_device'] != audio.MONITOR or config['portal_capture']):
+            if previous['audio_device'] == audio.MONITOR and config['audio_device'] != audio.MONITOR:
                 audio.stop(sys.stderr.write)
             return result
     if action == 'service':
@@ -263,10 +302,11 @@ def request(action, *args):
         if verb not in ('start', 'stop', 'restart'):
             raise ValueError('Invalid service action')
         if verb != 'stop':
+            if control.load(DIR).get('portal_capture'):
+                raise ValueError('Set up direct capture before starting the host.')
             command('systemctl', '--user', 'start', 'open-parsec-session.service')
         command('/usr/bin/pkexec', HELPER, verb, timeout=300)
         if verb in ('stop', 'restart'):
-            portal.stop()
             audio.stop(sys.stderr.write)
         if on_demand() and verb == 'stop':
             command('systemctl', '--user', 'stop', 'open-parsec-session.service')
@@ -275,14 +315,16 @@ def request(action, *args):
         return subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], timeout=5).returncode == 0
     if action == 'setup-login' and not args:
         result = command(LOGIN, '--gui', '--no-start', timeout=600)
-        portal.forget()
+        portal_restore.forget()
         return result
     if action == 'login' and not args:
+        if control.load(DIR).get('portal_capture'):
+            raise ValueError('Set up direct capture before signing in.')
         extra = ['--no-start'] if on_demand() and not request('active') else []
-        portal.forget()
+        portal_restore.forget()
         return command(LOGIN, '--gui', *extra, timeout=600)
     if action == 'logout' and not args:
-        portal.forget()
+        portal_restore.forget()
         result = command('/usr/bin/pkexec', '--disable-internal-agent', LOGIN, '--logout', timeout=300)
         audio.stop(sys.stderr.write)
         return result
@@ -360,8 +402,7 @@ def serve():
             invocation.return_dbus_error(bridge.INTERFACE + '.Failed', str(error)[:512])
 
     def idle():
-        sharing = portal.status()
-        if not pending and not trial.current and not (sharing['active'] or sharing.get('choices')) and time.monotonic() - last > 60:
+        if not pending and not trial.current and time.monotonic() - last > 60:
             loop.quit()
         return True
 
@@ -373,7 +414,6 @@ def serve():
     try:
         loop.run()
     finally:
-        portal.stop()
         workers.shutdown()
 
 

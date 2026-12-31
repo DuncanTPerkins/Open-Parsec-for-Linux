@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 AppPage {
     id: audioPage
-    readonly property bool permitted: !panel.activeSettings.portal_capture || (s.sharing && s.sharedAudio)
+    readonly property bool permitted: !panel.activeSettings.portal_capture && !live.portal
     readonly property bool routed: panel.activeSettings.audio_device === panel.monitorName()
     Surface {
         Caption {
@@ -12,19 +12,9 @@ AppPage {
             text: t(!audioPage.permitted || !live.online ? "Audio sharing off" :
                     audioPage.routed ? "Selected apps" : "All desktop audio")
         }
-        Caption {
-            visible: !audioPage.permitted
-            text: t("Enable desktop audio in Access. Changing permissions stops the current share.")
-            muted: true
-        }
-        ActionButton {
-            visible: !audioPage.permitted
-            text: t("Manage access")
-            onClicked: win.navigate("access")
-        }
     }
     Surface {
-        visible: !s.standard && config.audio_backend !== undefined
+        visible: config.audio_backend !== undefined
         RowLayout {
             Caption { text: t("Desktop audio"); heading: true }
             Choice {

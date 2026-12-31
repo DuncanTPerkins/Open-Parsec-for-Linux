@@ -147,20 +147,22 @@ class CompanionTests(unittest.TestCase):
 
     def test_sandbox_permissions(self):
         builder = (ROOT / 'scripts/build-flatpak.sh').read_text()
-        for permission in ('--socket=wayland', '--share=network', '--device=dri', '--socket=pulseaudio',
+        for permission in ('--socket=wayland',
                            '--talk-name=org.kde.StatusNotifierWatcher', '--talk-name="${id}Host"'):
             self.assertIn(permission, builder)
-        for permission in ('--talk-name=org.freedesktop.Flatpak', '--system-talk-name=', '--filesystem=',
+        for permission in ('--share=network', '--device=dri', '--socket=pulseaudio',
+                           '--talk-name=org.freedesktop.Flatpak', '--system-talk-name=', '--filesystem=',
                            '--device=all', '--socket=session-bus', '--socket=system-bus', '--socket=x11'):
             self.assertNotIn(permission, builder)
         self.assertNotIn('scripts/bundle-host.py', builder)
         self.assertIn('scripts/stage-native-packages.py', builder)
-        self.assertIn('apps/control/*.py', builder)
-        self.assertIn('bin/open-parsecd bin/open-parsec-probe', builder)
+        self.assertIn('apps/control/$module.py', builder)
+        self.assertNotIn('bin/open-parsecd', builder)
+        self.assertNotIn('--standalone-only', builder)
         self.assertNotIn('flatpak-spawn', (ROOT / 'apps/control/bridge.py').read_text())
 
     def test_configure_host_uses_only_installed_management_api(self):
-        with mock.patch.object(bridge, 'SANDBOX', True), mock.patch.object(bridge, 'standard', None), \
+        with mock.patch.object(bridge, 'SANDBOX', True), \
                 mock.patch.object(bridge, 'call') as call:
             bridge.manage('install', 'boot')
             call.assert_called_once_with('configure-host', 'install', 'boot', timeout=600)

@@ -15,7 +15,7 @@ AppPage {
                 placeholderText: t("Profile name"); maximumLength: 40; selectByMouse: true
                 onAccepted: save.clicked()
             }
-            TickBox { id: remember; visible: !config.portal_capture && panel.screens.some(m => m.configurable); text: t("Include the screen modes") }
+            TickBox { id: remember; visible: panel.screens.some(m => m.configurable); text: t("Include the screen modes") }
             ActionButton {
                 id: save; text: t("Save"); primary: true; enabled: profile.text.trim().length > 0
                 onClicked: if (panel.saveProfile(profile.text,remember.visible && remember.checked)) profile.clear()

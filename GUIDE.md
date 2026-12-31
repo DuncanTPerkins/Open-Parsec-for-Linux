@@ -2,7 +2,7 @@
 
 ## Install
 
-For Ubuntu, Debian and Fedora, see the [native package guide](docs/DISTRIBUTION.md). Arch users can install the [pacman package](arch/README.md). Choose one host installation method.
+Open the [Flatpak](docs/FLATPAK.md) in Discover or GNOME Software. Install the system service when prompted, select **Enable direct capture**, sign in and start the host.
 
 For a native source installation without Flatpak, follow these steps.
 
@@ -27,16 +27,16 @@ The source installer uses sudo for packages and system files, installs under `/o
 
 The Flatpak and native installation use the same Qt panel.
 
-- **Home** shows whether the host is ready. Approve or deny requests, disconnect a client or stop sharing here. Open the menu to restart hosting.
+- **Home** shows whether the host is ready. Approve or deny requests, disconnect a client or stop hosting here. Open the menu to restart hosting.
 - **Stream** groups screens, profiles and audio. Set FPS, bitrate and codec for each screen. Load a profile to preview the settings, then select **Apply**. Applying changes restarts a running host. Direct capture can also save configurable display modes.
-- **Access** contains sign-in, screen sharing, clipboard, guest approval and trusted accounts. **Sessions** lists connected clients and available input controls. Guest access starts disabled.
+- **Access** contains sign-in, clipboard, guest approval and trusted accounts. **Sessions** lists connected clients and available input controls. Guest access starts disabled.
 - **Settings** controls appearance, language, tray behavior and startup. The panel follows the system theme by default. Language changes take effect on the next launch. Select **Hosting** to manage the installation or **Diagnostics** to check the host and recent connection events. **Log** shows the full host log.
 
-With an active client, **Home → Details** shows measurements for each available stage. **DMA-BUF active** means the encoder accepted a GPU buffer. **DMA-BUF available** means the portal offered one. See [stream measurements](docs/TELEMETRY.md).
+With an active client, **Home → Details** shows measurements for each available stage. **DMA-BUF active** means the encoder accepted a GPU buffer. See [stream measurements](docs/TELEMETRY.md).
 
-**Stream → Screens** shows the current display mode in Hz where available. Native FPS follows the display. The measured frame rate appears on Home. On Plasma, an interactive portal share can switch a uniquely matched monitor to a supported client resolution. The host attempts to restore its previous mode after disconnect. See [portal requirements](docs/PORTAL.md).
+**Stream → Screens** shows the current display mode in Hz where available. Native FPS follows the display. The measured frame rate appears on Home.
 
-For application audio, enable desktop audio in **Access**. Select **Stream → Audio → Stream only selected applications**, apply the change, then select apps while they play. The mix uses PulseAudio or PipeWire Pulse.
+For application audio, select **Stream → Audio → Stream only selected applications**, apply the change, then select apps while they play. The mix uses PulseAudio or PipeWire Pulse.
 
 Hover over the tray icon for connection and stream information. Right-click for host controls, profiles and **Quit**. Quitting stops on-demand hosting.
 

@@ -39,9 +39,6 @@ def describe():
 
 def features(info):
     result = ['login', 'logout', 'approval', 'telemetry-v1', 'connection-history', 'hdr-tonemap']
-    # Property lookup alone never opens the desktop picker.
-    from portal import capabilities
-    result.extend(capabilities())
     if info['display'] != 'DRM':
         result.append('display-modes')
     audio = info['audio'].split(', ')

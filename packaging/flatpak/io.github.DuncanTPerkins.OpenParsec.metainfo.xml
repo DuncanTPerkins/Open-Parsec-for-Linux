@@ -7,8 +7,8 @@
   <project_license>MIT AND GPL-3.0-only AND BSD-2-Clause</project_license>
   <developer id="io.github.duncantperkins"><name>Parallax contributors</name></developer>
   <description>
-    <p>Start a hosting session from the app. Choose what to share in the system screen picker, control guest access and monitor stream quality.</p>
-    <p>Standard sharing runs inside the Flatpak. For unattended hosting and direct capture, open the optional native package in your desktop installer. System changes require administrator approval.</p>
+    <p>Host your Linux desktop for Parsec clients. Select displays, control guest access and monitor stream quality.</p>
+    <p>Direct capture requires a native system service. The app includes installers for supported Linux distributions. Installation requires administrator approval.</p>
     <p>This independent project is unaffiliated with Parsec or Unity.</p>
   </description>
   <launchable type="desktop-id">io.github.DuncanTPerkins.OpenParsec.desktop</launchable>
@@ -16,6 +16,9 @@
   <url type="help">https://github.com/DuncanTPerkins/Parallax/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0-5" date="2026-12-30">
+      <description><p>Install the system service from Parallax and use direct display capture without repeated screen sharing prompts.</p></description>
+    </release>
     <release version="0.4.0-3" date="2026-12-30">
       <description><p>Open Parsec is now Parallax. Update in place to keep your settings and saved sign-in.</p></description>
     </release>

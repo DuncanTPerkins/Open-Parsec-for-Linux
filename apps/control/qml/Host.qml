@@ -4,47 +4,27 @@ import QtQuick.Layouts
 
 AppPage {
     id: hostView
-    leftPadding: !s.available || win.setupPage ? Math.max(22, (win.width - 740) / 2) : (win.compact ? 16 : 26)
-    property var info: s.health
-    property bool missing: info.kind === "missing"
-    readonly property bool wizard: !s.needsReview && (win.inWizard || (s.available && win.phase === "login"))
-    readonly property bool wizardShare: wizard && win.portalStep && !!config.portal_capture && !panel.dirty
-    property bool configuring: s.sandbox && !s.standard && s.available && s.features.includes("managed-setup")
+    leftPadding: !s.available || win.setupPage ? Math.max(22, (win.width - 660) / 2) : (win.compact ? 16 : 26)
+    topPadding: wizard ? Math.max(0, (height - wizardCard.implicitHeight) / 2 - 32) : 0
+    readonly property var info: s.health
+    readonly property bool missing: info.kind === "missing"
+    readonly property bool converting: Boolean(config.portal_capture)
+    readonly property bool managed: s.features.includes("managed-setup")
+    readonly property bool installing: s.step === "configure" || converting
+    readonly property bool wizard: s.available && !installing && !win.hostingSettings &&
+                                   (win.inWizard || win.phase === "login")
+    readonly property bool canInstall: !live.online && !panel.dirty
     Surface {
-        visible: s.recovery
-        Caption { heading: true; text: t("Recover host settings") }
-        Caption { text: t("Settings could not be read. Hosting is stopped. The old file will be kept for recovery.") }
-        ActionButton {
-            objectName: "restoreBackup"
-            visible: s.backup; primary: true
-            text: t("Restore last backup")
-            onClicked: panel.recoverSettings(true)
-        }
-        ActionButton {
-            objectName: "resetSettings"
-            text: t("Reset host settings")
-            onClicked: win.confirm(t("Reset host settings?"), t("Review the defaults before starting the host."),
-                                   text, true, () => panel.recoverSettings(false))
-        }
-    }
-    Surface {
-        visible: s.sandbox && !s.mode
-        Caption { heading: true; text: t("Standard · Recommended") }
-        Caption { text: t("Share up to two monitors after you sign in. No administrator access required.") }
-        ActionButton { objectName: "chooseStandard"; primary: true; text: t("Set up Standard"); onClicked: panel.chooseHosting("standard") }
-        Divider {}
-        Caption { heading: true; text: t("Enhanced") }
-        Caption { text: t("Host before login. Requires a native package and administrator approval.") }
-        ActionButton { objectName: "chooseEnhanced"; text: t("Set up Enhanced"); onClicked: panel.chooseHosting("enhanced") }
-    }
-    Surface {
-        visible: !s.recovery && !!s.mode && !s.available && !missing
+        visible: !s.available && !missing
         Caption { text: t(s.checking ? "Checking this computer…" : "Could not check the host"); heading: true }
         ActionButton { visible: !s.checking; text: t("Try again"); onClicked: panel.check_host() }
     }
     Surface {
-        visible: s.sandbox && s.mode === "enhanced" && missing
-        Caption { text: t("Install Enhanced hosting"); heading: true }
+        visible: s.sandbox && missing && !hostView.wizard
+        Caption { text: t("Install the Parallax host"); heading: true }
+        Caption {
+            text: t("The system service captures displays and sends keyboard and mouse input without a screen picker. Installation requires administrator approval.")
+        }
         Caption {
             text: s.installer.available ? t("Open the bundled package in your software manager, approve installation, then return here.") :
                   t(s.installer.reason || "Checking this computer…")
@@ -55,78 +35,98 @@ AppPage {
             text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.")
         }
         Caption { visible: s.waitingInstall; text: t("Waiting for the desktop agent…"); color: c.accent }
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
             ActionButton {
-                objectName: "setupButton"; visible: Boolean(s.installer.available); primary: true
+                objectName: "setupButton"; visible: Boolean(s.installer.available); primary: true; enabled: hostView.canInstall
                 text: t(s.installer.format === "pacman" ? "Show package" : "Open installer")
                 onClicked: panel.openInstaller(false)
             }
             ActionButton {
                 visible: Boolean(s.installer.available) && s.installer.format !== "pacman"
+                enabled: hostView.canInstall
                 text: t("Show package"); onClicked: panel.openInstaller(true)
             }
             ActionButton { text: t("Check again"); onClicked: panel.check_host() }
         }
     }
     Surface {
-        visible: hostView.configuring && !win.inWizard
-        Caption { heading: true; text: t(s.step === "configure" ? "Configure Enhanced hosting" : "Manage installation") }
-        Caption { text: t("Administrator approval assigns this computer’s hosting service to your account. Leave boot hosting off to start manually."); muted: true }
-        TickBox { id: boot; text: t("Start hosting at boot"); checked: Boolean(info.boot) }
+        visible: s.available && !missing && !hostView.wizard && (hostView.managed || hostView.converting)
+        Caption { heading: true; text: t(hostView.installing ? "Set up direct capture" : "System service") }
+        Caption {
+            visible: hostView.installing
+            text: t("The host can capture your displays and control this computer without asking you to share a screen. Only enable this on a computer you trust.")
+        }
+        Caption {
+            visible: hostView.converting
+            text: t("Guest access will be turned off and trusted accounts will be cleared. Review Access before inviting guests again.")
+            muted: true
+        }
+        Caption {
+            visible: hostView.managed
+            text: t("Leave boot hosting off to start manually. Hosting at boot allows connections before login.")
+            muted: true
+        }
+        TickBox {
+            id: boot; objectName: "bootHosting"
+            visible: hostView.managed; text: t("Start hosting at boot")
+            checked: !hostView.converting && Boolean(info.boot)
+        }
         Caption { visible: !!info.blocked; color: c.warn; text: t(info.blocked || "") }
-        RowLayout {
+        Caption {
+            visible: live.online || info.service === "active"
+            text: t("Stop hosting before changing the installation."); muted: true
+        }
+        Caption {
+            visible: hostView.converting && !s.features.includes("direct-setup")
+            text: t("Update the system package before configuring the service.")
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
             ActionButton {
-                objectName: "configureHost"; primary: true; enabled: !live.online && !info.blocked && !!info.files
-                text: t(s.step === "configure" ? "Configure host" : "Apply startup settings")
+                objectName: "configureHost"; primary: true
+                enabled: hostView.canInstall && !info.blocked && !!info.files && info.service !== "active" &&
+                         (!hostView.converting || s.features.includes("direct-setup"))
+                text: t(hostView.installing ? "Enable direct capture" : "Apply startup settings")
                 onClicked: panel.manage("install",boot.checked)
             }
             ActionButton {
-                visible: s.step !== "configure"; enabled: !live.online
+                visible: s.sandbox && hostView.managed && (!hostView.installing || !info.files ||
+                         (hostView.converting && !s.features.includes("direct-setup")))
+                enabled: hostView.canInstall
                 text: t("Reinstall host"); onClicked: panel.openInstaller(false)
             }
             ActionButton {
+                visible: s.sandbox && hostView.managed && (!hostView.installing || win.hostingSettings)
                 objectName: "removeHost"; text: t("Uninstall host"); danger: true
                 onClicked: win.confirm(t("Uninstall host") + "?",
                         t("Stop hosting and remove the native service, helpers and permissions. The Flatpak, settings, saved sign-in and system dependencies stay installed."),
                         t("Uninstall host"), true, () => panel.manage("uninstall",false))
             }
         }
-        Caption { visible: live.online; text: t("Stop hosting before changing the installation."); muted: true }
         Caption { visible: s.folder; text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer."); muted: true }
     }
     Surface {
+        id: wizardCard
         visible: hostView.wizard
         Caption {
             heading: true
-            text: t(win.phase === "login" ? "Sign in to Parsec" : win.phase === "confirm" ? "Confirm monitors" :
-                    hostView.wizardShare ? "Screen sharing" : live.online ? "Host connected" : "Start hosting")
+            text: t(win.phase === "login" ? "Sign in to Parsec" : live.online ? "Host connected" : "Start hosting")
         }
         Caption {
-            visible: !hostView.wizardShare
-            text: t(win.phase === "login" ? "The sign-in window sends your details directly to Parsec." :
-                    panel.dirty ? "Apply the new capture settings before sharing." :
-                    win.phase === "unavailable" ? "The screen sharing portal is unavailable." :
+            text: t(win.phase === "login" ? "Sign in with the account you use to connect to this computer." :
                     live.online ? "Check your connection on Home." : "Start the host to accept connections.")
             muted: true
         }
-        Toggle {
-            visible: !s.standard && s.step === "start" && s.features.includes("portal-capture")
-            objectName: "wizardPortal"
-            text: t("Use the desktop sharing dialog")
-            checked: Boolean(config.portal_capture)
-            onToggled: panel.change("portal_capture", checked)
-        }
-        PortalAccess { wizard: true; visible: hostView.wizardShare }
         RowLayout {
-            visible: !hostView.wizardShare
             ActionButton {
                 objectName: "wizardNext"; primary: true
-                text: t(win.phase === "login" ? "Sign in" : panel.dirty ? "Apply and start" :
-                        win.phase === "unavailable" ? "Check again" : !live.online ? "Start host" : "Open Home")
+                text: t(win.phase === "login" ? "Sign in" : live.online ? "Open Home" : "Start host")
                 onClicked: {
                     if (win.phase === "login") panel.login(true)
-                    else if (win.phase === "unavailable" && !panel.dirty) panel.check_host()
-                    else if (!live.online || panel.dirty) panel.startSetup()
+                    else if (!live.online) panel.startSetup()
                     else panel.finishSetup()
                 }
             }
@@ -134,32 +134,7 @@ AppPage {
         }
     }
     Surface {
-        visible: s.standard && s.available && !hostView.wizard
-        RowLayout {
-            Caption { text: t("Start hosting at login"); heading: true }
-            Toggle {
-                objectName: "startAtLogin"
-                Accessible.name: t("Start hosting at login")
-                enabled: Boolean(info.saved) || s.background
-                checked: s.background
-                onToggled: panel.setBackground(checked)
-            }
-        }
-        Caption {
-            visible: !info.saved || !s.remembered
-            text: t(!info.saved ? "Save your sign-in to enable automatic startup." :
-                    "Automatic sharing also needs a saved screen permission.")
-            muted: true; compact: true
-        }
-    }
-    Surface {
-        visible: !s.recovery && s.sandbox && !!s.mode && !hostView.wizard
-        Caption { text: t(s.standard ? "Need access before login?" : "Prefer desktop sharing?"); heading: true }
-        Caption { visible: s.available && !hostView.configuring && !s.standard; text: t("This native installation has its own installer. Use its original uninstaller to remove it."); muted: true }
-        ActionButton {
-            objectName: "switchMode"
-            text: t(s.standard ? "Switch to Enhanced" : "Switch to Standard")
-            onClicked: panel.chooseHosting(s.standard ? "enhanced" : "standard")
-        }
+        visible: s.available && !hostView.managed && !hostView.converting && !hostView.wizard
+        Caption { text: t("This native installation has its own installer. Use its original uninstaller to remove it."); muted: true }
     }
 }

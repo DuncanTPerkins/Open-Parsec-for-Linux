@@ -13,13 +13,11 @@ Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, ca-certificates, systemd, sudo,
  libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0,
  libxcb-randr0, libxcb-shape0, libxcb-shm0, libxcb-xinerama0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1,
  libzstd1, libssl3t64, zlib1g
-Recommends: libei1, wireplumber, pipewire-bin, pipewire-pulse, xdg-desktop-portal,
- gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gir1.2-gstreamer-1.0,
- gir1.2-gst-plugins-base-1.0, python3-gst-1.0
+Recommends: wireplumber, pipewire-bin, pipewire-pulse
 Suggests: ffmpeg, network-manager, wlr-randr
 Description: Parallax Linux host for Parsec clients
  Share a Wayland desktop, select video outputs and audio applications,
  and control guest access. The package includes a system service and
  user-session helpers. Return to the Parallax Flatpak and choose
- Configure host to finish Enhanced setup. The native-only setup
+ Enable direct capture to finish setup. The native-only setup
  command is open-parsec-setup.

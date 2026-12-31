@@ -93,11 +93,9 @@ jobs:
           if command -v apt-get >/dev/null; then
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb fonts-dejavu-core \
-              libei1 wireplumber pipewire-bin pipewire-pulse xdg-desktop-portal gstreamer1.0-pipewire \
-              gstreamer1.0-plugins-base gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 python3-gst-1.0
+              wireplumber pipewire-bin pipewire-pulse
           else
-            dnf install -y ./dist/*.rpm dejavu-sans-fonts libei wireplumber pipewire-utils pipewire-pulseaudio \
-              pipewire-gstreamer gstreamer1-plugins-base python3-gstreamer1 xdg-desktop-portal
+            dnf install -y ./dist/*.rpm dejavu-sans-fonts wireplumber pipewire-utils pipewire-pulseaudio
           fi
       - name: Test the installed Qt application without hosting
         run: |
@@ -107,17 +105,8 @@ jobs:
           desktop-file-validate /usr/share/applications/org.openparsec.Desktop.desktop
           command -v pw-cat
           command -v wireplumber
-          python3 -B - <<'PY'
-          import ctypes
-          import gi
-          ctypes.CDLL("libei.so.1")
-          gi.require_version('Gst', '1.0')
-          gi.require_version("GstApp", "1.0")
-          from gi.repository import Gst, GstApp
-          Gst.init(None)
-          for name in ('pipewiresrc', 'videoconvert', 'videoscale', 'videorate', 'appsink'):
-              assert Gst.ElementFactory.find(name), name
-          PY
+          test ! -e /usr/lib/open-parsec/apps/control/portal.py
+          test ! -e /usr/lib/open-parsec/apps/control/standard.py
           export PYTHONPATH=/usr/lib/open-parsec/apps/control
           python3 -B -c 'import desktop_app'
           PYTHONPATH=$PYTHONPATH:/usr/lib/open-parsec/qt python3 -B tests/qt/smoke.py
@@ -157,8 +146,6 @@ jobs:
       - name: Build one bundle from this run's verified package artifacts
         run: |
           (cd dist && sha256sum -c *.sha256)
-          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/native"
-          install -Dm755 -t bin "$RUNNER_TEMP/native/usr/lib/open-parsec/bin/"*
           sudo apt-get update
           # Flatpak validates the scalable launcher icons with the host's SVG loader.
           sudo apt-get install -y flatpak appstream desktop-file-utils librsvg2-common
@@ -174,9 +161,8 @@ jobs:
           flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec | tee permissions.txt
           grep -Fx 'org.kde.StatusNotifierWatcher=talk' permissions.txt
           grep -Fx 'io.github.DuncanTPerkins.OpenParsecHost=talk' permissions.txt
-          grep -F 'devices=dri;' permissions.txt
-          grep -F 'shared=network;' permissions.txt
-          if grep -Eq 'org.freedesktop.Flatpak|filesystems=|session-bus|system-bus|devices=all' permissions.txt; then exit 1; fi
+          grep -F 'sockets=wayland;' permissions.txt
+          if grep -Eq 'org.freedesktop.Flatpak|filesystems=|session-bus|system-bus|devices=|pulseaudio|network' permissions.txt; then exit 1; fi
           id=io.github.DuncanTPerkins.OpenParsec
           deployed=$(flatpak info --user --show-location "$id")/files
           packages="$deployed/share/$id/packages"
@@ -186,18 +172,13 @@ jobs:
           done
           test "$(find "$packages" -type f | wc -l)" -eq 6
           test ! -f "$deployed/lib/openparsec/index.html"
-      - name: Run the standalone worker without network access
+          test ! -f "$deployed/bin/open-parsecd"
+          test ! -f "$deployed/lib/openparsec/standard.py"
+      - name: Exercise the packaged panel with a simulated system service
         run: |
-          dbus-run-session -- flatpak run --unshare=network --user --command=python3 \
+          dbus-run-session -- flatpak run --user --command=python3 \
             --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
-            io.github.DuncanTPerkins.OpenParsec -B - < packaging/flatpak/test-worker.py
-      - name: Exercise the packaged panel and private sign-in handoff with a simulated host
-        run: |
-          for script in tests/qt/smoke.py tests/qt/login.py; do
-            dbus-run-session -- flatpak run --unshare=network --user --command=python3 \
-              --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec \
-              io.github.DuncanTPerkins.OpenParsec -B - < "$script"
-          done
+            io.github.DuncanTPerkins.OpenParsec -B - < tests/qt/smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: open-parsec-flatpak

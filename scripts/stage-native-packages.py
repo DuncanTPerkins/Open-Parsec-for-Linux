@@ -15,7 +15,7 @@ def stage(source, destination):
         for filename in (name, name + '.sha256'):
             package = source / filename
             if not package.is_file() or package.is_symlink():
-                raise SystemExit(f'Missing release file {package}. Build matching packages or use --standalone-only.')
+                raise SystemExit(f'Missing release file {package}. Build all matching packages first.')
             shutil.copyfile(package, destination / filename)
             (destination / filename).chmod(0o644)
         with (destination / name).open('rb') as file:

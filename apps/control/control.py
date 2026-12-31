@@ -21,6 +21,8 @@ DEFAULT = {"name": "Parallax", "codec": "h264", "encoder": "auto", "fps": 60,
            "require_approval": False, "trusted_users": [], "audio_backend": "auto", "portal_capture": False}
 # Mbit/s. The top is where the encoders' own numbers would soon run out, far past any network.
 BITRATE = (1, 2000)
+# Narrow, non-authorizing subset accepted from the previous Flatpak.
+IMPORT_KEYS = ('name', 'codec', 'codec2', 'encoder', 'fps', 'fps2', 'bitrate', 'bitrate2', 'require_approval')
 ROOT = Path(__file__).resolve().parents[2]
 
 def checked(value):

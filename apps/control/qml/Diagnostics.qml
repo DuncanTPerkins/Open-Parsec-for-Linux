@@ -38,13 +38,13 @@ AppPage {
             }
         }
         Caption { text: t("Connect from another device to test remote access."); muted: true; compact: true }
-        VideoTest { visible: !!info.companion && s.available && !s.standard }
+        VideoTest { visible: !!info.companion && s.available }
         ActionButton { visible: !!info.companion && s.available && !live.online && !win.inWizard; text: t("Sign in"); onClicked: panel.login(true) }
     }
     Surface {
         visible: s.available && !win.inWizard && s.api !== ""
         RowLayout {
-            Caption { text: t(s.standard ? "Flatpak" : "Desktop agent"); heading: true }
+            Caption { text: t("Desktop agent"); heading: true }
             Label { text: s.hostVersion + "   ·   API " + s.api; color: c.dim }
         }
         Repeater {

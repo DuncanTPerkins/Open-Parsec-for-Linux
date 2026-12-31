@@ -1,7 +1,7 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.4.0
-pkgrel=3
+pkgrel=5
 pkgdesc='Parallax Linux host for Parsec clients'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Parallax'
@@ -13,10 +13,6 @@ optdepends=('parsec-bin: connect from this PC to other computers (AUR)'
             'libkscreen: display modes on Plasma'
             'wlr-randr: display modes with wlr-output-management'
             'wireplumber: native PipeWire desktop audio capture'
-            'gst-plugin-pipewire: desktop portal video'
-            'gst-plugins-base: desktop portal video conversion'
-            'gst-python: Python bindings for portal video'
-            'libei: keyboard and mouse through the desktop portal'
             'networkmanager: turn off Wi-Fi power saving in the panel'
             'vulkan-radeon: AMD capture conversion'
             'vulkan-intel: Intel capture conversion'
@@ -69,7 +65,8 @@ package() {
   install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-{apply,system,configure}
   install -Dm644 -t "$lib" scripts/setup-desktop.py packaging/openparsec/49-openparsec.rules
   printf "%s-%s\n" "$pkgver" "$pkgrel" > "$lib/VERSION"
-  install -Dm644 -t "$lib/apps/control" apps/control/{*.py,index.html,app.js,style.css}
+  install -Dm644 -t "$lib/apps/control" apps/control/{index.html,app.js,style.css}
+  sh scripts/install-host-modules.sh "$lib/apps/control"
   install -Dm644 -t "$lib/apps/control/assets" apps/control/assets/*
   install -Dm644 -t "$lib/apps/control/qml" apps/control/qml/*.qml
   install -Dm644 -t "$lib/apps/control/qml/icons" apps/control/qml/icons/*.svg

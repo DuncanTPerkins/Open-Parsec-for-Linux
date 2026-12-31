@@ -21,12 +21,16 @@ def saved(key):
 
 
 def save(key, value):
+    save_settings({key: value})
+
+
+def save_settings(updates):
     try:
         data = json.loads(FILE.read_text())
         data = data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         data = {}
-    data[key] = value
+    data.update(updates)
     FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     from control import atomic
     atomic(FILE, json.dumps(data, indent=2) + '\n')
@@ -102,18 +106,24 @@ FRENCH = {
     'Sharing permission is temporary. The desktop may ask again.':
         'Le partage est temporaire. Le bureau peut redemander votre autorisation.',
     'Save your sign-in to host at login.': 'Enregistrez votre connexion pour héberger à l’ouverture de session.',
-    'Standard': 'Standard', 'Enhanced': 'Avancé',
-    'Host from this computer': 'Héberger depuis cet ordinateur',
-    'Choose how Parallax can access your desktop. You can switch later from Host.':
-        'Choisissez comment Parallax peut accéder à votre bureau. Vous pourrez changer de mode dans Hôte.',
-    'Share a screen from your signed-in desktop. You choose whether to allow input, audio and clipboard access. No administrator password required.':
-        'Partagez un écran de votre session. Vous pouvez autoriser la saisie, le son et le presse-papiers. Aucun mot de passe administrateur requis.',
-    'Host at boot, stream two monitors and change display modes. Requires a native package and administrator approval.':
-        'Hébergez dès le démarrage, diffusez deux écrans et changez les modes d’affichage. Nécessite un paquet natif et une autorisation administrateur.',
-    'Set up Standard': 'Configurer le mode standard', 'Set up Enhanced': 'Configurer le mode avancé',
-    'Switch to Standard': 'Passer au mode standard', 'Switch to Enhanced': 'Passer au mode avancé',
-    'Install Enhanced hosting': 'Installer le mode avancé', 'Configure host': 'Configurer l’hôte',
-    'Configure Enhanced hosting': 'Configurer le mode avancé', 'Standard hosting': 'Hébergement standard',
+    'Hosting settings': 'Paramètres d’hébergement',
+    'System service': 'Service système',
+    'Install the Parallax host': 'Installer l’hôte Parallax',
+    'Set up direct capture': 'Configurer la capture directe',
+    'Enable direct capture': 'Activer la capture directe',
+    'The system service captures displays and sends keyboard and mouse input without a screen picker. Installation requires administrator approval.':
+        'Le service système capture les écrans et transmet les commandes du clavier et de la souris sans sélecteur d’écran. Son installation nécessite une autorisation administrateur.',
+    'The host can capture your displays and control this computer without asking you to share a screen. Only enable this on a computer you trust.':
+        'L’hôte peut capturer vos écrans et contrôler cet ordinateur sans demander de partage d’écran. Activez cette fonction uniquement sur un ordinateur de confiance.',
+    'Guest access will be turned off and trusted accounts will be cleared. Review Access before inviting guests again.':
+        'L’accès des invités sera désactivé et la liste des comptes de confiance sera vidée. Vérifiez les paramètres d’accès avant de réinviter des utilisateurs.',
+    'Leave boot hosting off to start manually. Hosting at boot allows connections before login.':
+        'Laissez le démarrage automatique désactivé pour démarrer manuellement. Le démarrage automatique autorise les connexions avant l’ouverture de session.',
+    'Cannot read the previous stream settings.': 'Impossible de lire les anciens paramètres de diffusion.',
+    'Sign in with the account you use to connect to this computer.':
+        'Connectez-vous avec le compte utilisé pour accéder à cet ordinateur.',
+    'Update the system package before configuring the service.':
+        'Mettez à jour le paquet système avant de configurer le service.',
     'Open the bundled package in your software manager, approve installation, then return here.':
         'Ouvrez le paquet fourni dans votre gestionnaire de logiciels, autorisez son installation puis revenez ici.',
     'Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.':
@@ -134,13 +144,10 @@ FRENCH = {
     'Sync text clipboard with owner': 'Synchroniser le texte du presse-papiers avec le propriétaire',
     'Your desktop can save the selected screen and permissions, including input, audio and clipboard. Sharing stays ready between connections and resumes when hosting starts.':
         'Votre bureau peut mémoriser l’écran et les autorisations de saisie, de son et de presse-papiers. Le partage reste disponible entre les connexions et reprend au démarrage.',
-    'The sign-in window sends your details directly to Parsec.': 'La fenêtre de connexion transmet vos identifiants directement à Parsec.',
     'Waiting for a screen': 'En attente d’un écran', 'Apply startup settings': 'Appliquer les paramètres de démarrage',
     'This run only': 'Cette session uniquement', 'Desktop sharing dialog': 'Fenêtre de partage du bureau',
     'Signed in for this run. The desktop keyring is unavailable.': 'Connecté pour cette session uniquement. Le trousseau du bureau est indisponible.',
-    'Need access before login?': 'Besoin d’un accès avant la connexion ?', 'Prefer desktop sharing?': 'Préférez-vous le partage du bureau ?',
     'Checking saved sharing permission…': 'Vérification de l’autorisation enregistrée…',
-    'Stop hosting before switching modes.': 'Arrêtez l’hébergement avant de changer de mode.',
     'Stop hosting before changing the installation.': 'Arrêtez l’hébergement avant de modifier l’installation.',
     'This unofficial app sends your details directly to https://kessel-api.parsec.app. Only the session is saved in the desktop keyring when available.':
         'Cette application non officielle envoie vos identifiants directement à https://kessel-api.parsec.app. Seule la session est enregistrée dans le trousseau du bureau, si disponible.',
@@ -543,19 +550,10 @@ FRENCH = {
     'Removing saved permission…': 'Suppression de l’autorisation…',
     'Allow the desktop to remember this choice. Sharing resumes when hosting starts.': 'Autorisez le bureau à mémoriser ce choix. Le partage reprend au démarrage de l’hôte.',
     'Resume with your saved screens. To choose different screens, forget access first.': 'Reprenez avec les écrans enregistrés. Pour en choisir d’autres, oubliez d’abord l’accès.',
-    'Standard · Recommended': 'Standard · Recommandé',
-    'Host before login. Requires a native package and administrator approval.': 'Hébergement avant la connexion. Un paquet natif et l’autorisation de l’administrateur sont requis.',
     'Open Home': 'Ouvrir l’accueil',
     'Check your connection on Home.': 'Vérifiez la connexion à l’accueil.',
     'Open log': 'Ouvrir le journal',
     'Opening the desktop installer…': 'Ouverture du programme d’installation…',
-    'Disable automatic startup?': 'Désactiver le démarrage automatique ?',
-    'Disable hosting at login before switching to Enhanced.': 'Désactivez l’hébergement à la connexion avant de passer au mode avancé.',
-    'Disable Enhanced hosting at boot before switching to Standard.': 'Désactivez l’hébergement avancé au démarrage avant de passer au mode standard.',
-    'Disable and switch': 'Désactiver et changer',
-    'Could not disable automatic startup.': 'Impossible de désactiver le démarrage automatique.',
-    'Could not verify automatic startup.': 'Impossible de vérifier le démarrage automatique.',
-    'Invalid hosting mode.': 'Mode d’hébergement incorrect.',
     'Waiting for approval…': 'En attente d’autorisation…',
     'Waiting for the desktop…': 'En attente du bureau…',
     'Hosting stopped': 'Hébergement arrêté',

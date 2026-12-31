@@ -22,7 +22,7 @@ _standard_pid = None
 
 
 def standard_worker(pid):
-    """Called by the Standard launcher as its one child starts and exits."""
+    """Called by the Flatpak launcher as its one child starts and exits."""
     global _standard_pid
     if pid is not None and (type(pid) is not int or pid <= 0):
         raise ValueError('Invalid worker process')
@@ -40,12 +40,12 @@ def _runtime(uid):
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', str(base)))
     expected = runtime / 'app/io.github.DuncanTPerkins.OpenParsec/host'
     if not runtime.is_absolute() or '..' in runtime.parts or os.environ.get('OPEN_PARSEC_RUNTIME_DIR') != str(expected):
-        raise PermissionError('Unexpected Standard runtime directory')
+        raise PermissionError('Unexpected Flatpak runtime directory')
     return expected
 
 
 def service_peer(sock):
-    """Authenticate the Standard child or the Enhanced service PID."""
+    """Authenticate the Flatpak child or the system service PID."""
     def peer(connection):
         return CRED.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, CRED.size))
     try:

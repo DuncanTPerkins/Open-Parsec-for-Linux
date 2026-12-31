@@ -4,49 +4,12 @@ import QtQuick.Layouts
 
 AppPage {
     Surface {
-        visible: s.needsReview
-        Caption { heading: true; text: t("Review recovered settings") }
-        Caption { text: t("Check guest access, trusted accounts and sharing options below before hosting.") }
-    }
-    Surface {
-        visible: s.features.includes("portal-capture") || Boolean(config.portal_capture)
-        RowLayout {
-            Caption { heading: true; text: t(win.phase === "confirm" ? "Confirm monitors" : s.standard ? "Screen sharing" : "Screen capture") }
-            Toggle {
-                objectName: "portalMode"; visible: !s.standard
-                text: t("Use the desktop sharing dialog")
-                checked: Boolean(config.portal_capture)
-                enabled: checked || s.features.includes("portal-capture")
-                onToggled: panel.change("portal_capture", checked)
-            }
-        }
-        Caption {
-            visible: !config.portal_capture
-            text: t("Direct capture supports unattended access. The desktop dialog lets you consent to each share.")
-            muted: true; compact: true
-        }
-        PortalAccess { visible: Boolean(config.portal_capture && win.portalStep) }
-        RowLayout {
-            visible: Boolean(config.portal_capture && !win.portalStep)
-            Caption {
-                text: panel.dirty ? t("Apply the new capture settings before sharing.") : panel.issues.join("\n")
-                muted: true
-            }
-            ActionButton {
-                visible: !panel.dirty
-                text: t("Check access")
-                onClicked: win.showAccess()
-            }
-        }
-    }
-    Surface {
         Caption { text: t("Guest access"); heading: true }
         RowLayout {
             Caption { text: t("Allow Parsec guests") }
             Toggle { Accessible.name: t("Allow Parsec guests"); checked: config.allow_guests; onToggled: panel.change("allow_guests",checked) }
         }
         RowLayout {
-            visible: !config.portal_capture
             Caption { text: t("Maximum guests") }
             NumberBox { Accessible.name: t("Maximum guests"); to: 16; value: config.max_guests; onValueModified: panel.change("max_guests",value) }
         }
@@ -75,13 +38,6 @@ AppPage {
             }
         }
     }
-    ActionButton {
-        objectName: "approveSettings"
-        visible: s.needsReview && !panel.dirty
-        primary: true
-        text: t("Confirm access settings")
-        onClicked: panel.approveSettings()
-    }
     Surface {
         Caption { text: t("Parsec account"); heading: true }
         Caption { text: t("The sign-in window sends your details directly to Parsec."); muted: true }
@@ -98,7 +54,6 @@ AppPage {
         }
     }
     Surface {
-        visible: !config.portal_capture
         Caption { text: t("Clipboard"); heading: true }
         Caption { text: t("Text only, owner only. Takes effect immediately, no restart."); muted: true }
         Caption { visible: s.plasma; text: t("Always on: the session service uses Plasma’s clipboard.") }

@@ -6,7 +6,6 @@ AppPage {
     id: dashboard
     readonly property var status: panel.access
     readonly property bool connected: status.count > 0
-    readonly property bool portal: Boolean(panel.activeSettings.portal_capture)
     readonly property var primaryStats: [
         ["fps","Sent FPS",""], ["mbps","Video"," Mbit/s"], ["encode_ms","Encoding"," ms"],
         ["rtt","Round trip"," ms"], ["dropped_frames","Dropped frames",""]
@@ -25,10 +24,6 @@ AppPage {
         switch (status.action) {
         case "start": panel.service("start"); break
         case "restart": win.restart(); break
-        case "share":
-            if (win.phase === "request" && s.remembered && panel.shareOptions.remember) panel.requestAccess()
-            else win.showAccess()
-            break
         default: win.navigate(status.action)
         }
     }
@@ -78,11 +73,9 @@ AppPage {
             ActionButton {
                 objectName: "dashboardAccess"
                 visible: !!dashboard.status.action && dashboard.status.action !== "home" && !dashboard.connected
-                primary: !s.sharing && dashboard.status.badge !== "idle"
+                primary: dashboard.status.badge !== "idle"
                 text: t(({start:"Start hosting", restart:"Restart", diagnostics:"View connection details",
-                    host:"Host setup", access:s.needsReview ? "Review settings" : "Manage access",
-                    share:s.sharing ? "Manage access" : win.phase === "confirm" ? "Confirm monitors" :
-                          s.remembered ? "Resume sharing" : "Choose screen"})[dashboard.status.action] || "Check access")
+                    host:"Host setup", access:"Manage access"})[dashboard.status.action] || "Check access")
                 onClicked: dashboard.act()
             }
         }
@@ -101,27 +94,13 @@ AppPage {
             color: c.warn
         }
         RowLayout {
-            visible: dashboard.portal || live.online
+            visible: live.online && !live.portal
             Caption {
                 muted: true
-                text: dashboard.portal ?
-                    [s.sharing ? win.sharedFeatures : t("No screens shared"), s.remembered ? t("Screen access saved") : ""].filter(Boolean).join("  ·  ") :
-                    t("Clipboard: {}").replace("{}", live.clipboard && live.online ?
+                text: t("Clipboard: {}").replace("{}", live.clipboard && live.online ?
                     (live.guests.some(g => g.owner && g.connected) ? t("active with the owner") : t("ready")) : t("inactive"))
             }
-            ActionButton { objectName: "homeStopSharing"; visible: s.sharing || s.waitingDisplays; text: t("Stop sharing"); onClicked: panel.stopShare() }
         }
-    }
-    Surface {
-        visible: !!s.restoreFailure
-        Caption { heading: true; text: t("Display mode was not restored"); color: c.warn }
-        Caption { text: s.restoreFailure }
-        ActionButton {
-            visible: s.plasma
-            text: t("Display Settings")
-            onClicked: Qt.openUrlExternally("systemsettings://kcm_kscreen")
-        }
-        Caption { visible: !s.plasma; text: t("Open Display Settings and select the previous resolution."); muted: true }
     }
     Surface {
         visible: dashboard.connected
@@ -165,13 +144,11 @@ AppPage {
         }
     }
     GridLayout {
-        visible: !dashboard.portal || s.sharing
         Layout.fillWidth: true
         columns: width < 680 ? 1 : 2
         columnSpacing: 14; rowSpacing: 14
         Repeater {
-            model: panel.activeSettings.portal_capture ?
-                   s.portalScreens.length ? s.portalScreens : [{number:0, connector:"PipeWire", name:t("Shared screen"), mode:s.source ? s.source + "  ·  SDR" : t("Waiting for a screen")}] : panel.screens
+            model: panel.screens
             Surface {
                 id: stream
                 required property var modelData
@@ -182,7 +159,7 @@ AppPage {
                 property var applied: panel.activeSettings
                 property int fps: second ? applied.fps2 : applied.fps
                 Caption { heading: true; text: (stream.second ? t("Second screen") : t("Main screen")) + "  ·  " + stream.modelData.connector }
-                Caption { text: (dashboard.portal ? "" : stream.modelData.name + "   ·   ") + stream.modelData.mode; muted: true }
+                Caption { text: stream.modelData.name + "   ·   " + stream.modelData.mode; muted: true }
                 FrameTransport {
                     objectName: "dashboardTransport" + stream.modelData.number
                     screenData: stream.modelData

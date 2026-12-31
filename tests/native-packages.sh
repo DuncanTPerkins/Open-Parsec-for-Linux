@@ -41,6 +41,10 @@ for manager in dpkg rpm; do
         test -x "$executable"
     done
     for source in apps/control/{*.py,assets/openparsec.svg,qml/*.qml,qml/icons/*.svg}; do
+        case "${source##*/}" in
+            portal_restore.py) ;;
+            standard.py|portal*.py) test ! -e "$lib/$source"; continue ;;
+        esac
         cmp "$source" "$lib/$source"
     done
     icons=$usr/share/icons/hicolor

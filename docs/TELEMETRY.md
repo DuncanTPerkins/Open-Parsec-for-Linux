@@ -4,7 +4,7 @@ The host sends the existing local channel's state frame to authenticated tray co
 
 ## State
 
-- `capture_backend` (`drm` or `portal`) and `approval_required` report the active service settings. `capabilities` lists worker support. Check the companion's features separately for desktop dependencies.
+- `capture_backend` (`drm`, or `portal` on older hosts) and `approval_required` report the active service settings. `capabilities` lists worker support. Check the companion's features separately for desktop dependencies.
 - `protocol` names the active signaling adapter. `parsec` is the supplied implementation.
 - `signaling` is `connecting`, `online` or `offline`. An established media path can remain active during signaling reconnects. Credentials missing before service startup are reported by the setup checks. WebSocket upgrade refusals include a numeric HTTP status when available.
 - `diagnostics` holds up to 64 events, oldest first, in host memory. Each has `timestamp_ms` (Unix milliseconds), `stage`, `event` and `message`. Numeric `code` is optional. `attempt` is a process-local sequence beginning with the arrival of an offer. It links application policy, approval, negotiation, connectivity, session and failure events. It is independent of the guest number.
@@ -25,7 +25,6 @@ Each stream's `frame_timings` contains the most recent worker measurements in mi
 | `encode_ms` | Encoder submission through collection of the encoded picture. |
 | `collect_ms` | Time in the successful encoder poll, included in `encode_ms`. |
 
-Each active screen in `portal-status` also reports `frame_timings.source_ms` for fetching and preparing a sample and `frame_timings.transfer_ms` for sending its pixels or descriptor. The latter includes socket backpressure. A repeat marker leaves the previous full-frame timing unchanged. Neither metric includes time spent waiting inside the compositor. Driver-wide usage and latency can include unrelated applications and cannot identify a stream's encoder.
 
 ### Per-client measurements
 
@@ -52,11 +51,3 @@ A pending entry exposes `id` (a 128-bit random single-use token), `name`, `owner
 ## Adapter boundary
 
 `apps/daemon/src/protocol.rs` implements `Connector` and `Signaling` for Parsec. The service drives these traits during reconnect, approval, candidate exchange and withdrawal. Any additional adapter must validate its own service identity, report authenticated account IDs and permissions, and implement cancellation-safe receiving. The media engine and client-specific application messages still implement the existing Parsec protocol.
-
-## Portal capture
-
-Standard hosting and Enhanced portal mode both use the [desktop sharing flow](PORTAL.md). The worker reads the negotiated monitor size and refresh before announcing the stream. It receives DMA-BUF descriptors or packed SDR NV12 frames from the authorized PipeWire session and uses the selected [encoder and frame rate](ENCODING.md).
-
-The companion accepts `portal-start(input, audio, remember, clipboard)`, `portal-status()`, `portal-stop()`, `portal-resume()` and `portal-forget()`. The response includes `active`, `input`, `audio`, `remembered`, `clipboard`, `width`, `height` and `fps`. The status omits the restore token. Source FPS can be unknown. Use live telemetry to check what the client actually receives.
-
-Each selected portal screen reports `mode_available`, `mode_reason`, `current`, `mode_requested`, `mode_applied` and `mode_error`. Requests contain `width` and `height`. When known, the physical modes also carry `refresh` in Hz. The worker retains the latest validated owner request in `mode_requested` even if mode control is unavailable. A rejected size leaves the existing mode visible. The last restore results in `mode_restores` include `monitor`, `original`, `current`, `ok` and `error`. They remain in companion memory after cancellation. A missing monitor can have a null current mode.

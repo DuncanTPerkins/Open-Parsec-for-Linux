@@ -31,7 +31,8 @@ install -Dm755 -t "$lib" open-parsec "$policy"/openparsec-{apply,system,configur
 install -Dm644 -t "$lib" scripts/setup-desktop.py "$policy/49-openparsec.rules"
 printf '%s-%s\n' "$version" "$release" > "$lib/VERSION"
 printf '%s\n' "$manager" > "$lib/PACKAGE_MANAGER"
-install -Dm644 -t "$desktop" apps/control/{*.py,app.js,index.html,style.css}
+install -Dm644 -t "$desktop" apps/control/{app.js,index.html,style.css}
+sh scripts/install-host-modules.sh "$desktop"
 install -Dm644 -t "$desktop/assets" apps/control/assets/{openparsec.svg,LICENSE.GPL-3.0,NOTICE.md}
 install -Dm644 -t "$desktop/qml" apps/control/qml/*.qml
 install -Dm644 -t "$desktop/qml/icons" apps/control/qml/icons/*.svg

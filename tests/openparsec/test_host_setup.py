@@ -18,46 +18,33 @@ import host_setup as setup
 
 class StreamingAccessTests(unittest.TestCase):
     def setUp(self):
-        self.ui = dict(loaded=True, available=True, step='', health={}, features=['portal-capture'],
-                       standard=True, requested=dict(input=True, audio=True, clipboard=True, remember=True),
-                       choices=[], sharing=False, background=True, remembered=False)
+        self.ui = dict(loaded=True, available=True, step='', health={})
         self.live = dict(online=True, policyMismatch=False, signaling='online')
 
-    def access(self, **options):
-        return host_page.streaming_access(self.ui, self.live, dict(portal_capture=True), **options)
+    def test_capture_requires_setup_without_silent_migration(self):
+        for previous, running in [(True, False), (True, True), (False, True)]:
+            result = host_page.readiness(self.ui, dict(self.live, portal=running), dict(portal_capture=previous))
+            self.assertEqual((result['action'], result['phase'], result['permission']), ('host', 'setup', False))
 
-    def test_only_offer_the_current_permission_step(self):
-        self.live['online'] = False
-        self.ui['health']['signed_in'] = False
-        self.assertEqual(self.access()['phase'], 'login')
-        self.ui['health']['signed_in'] = True
-        self.assertEqual(self.access()['phase'], 'request')
-        self.live['online'] = True
-        self.assertEqual(len(self.access()['issues']), 1)
-        self.ui['choices'] = [dict(id='left'), dict(id='right')]
-        self.assertEqual(self.access()['phase'], 'confirm')
-        self.assertEqual(len(self.access()['issues']), 1)
-        self.ui.update(choices=[], sharing=True, remoteInput=True, sharedAudio=True, sharedClipboard=True)
-        self.assertEqual(len(self.access()['issues']), 1)
-        self.ui['remembered'] = True
-        self.assertEqual(self.access()['issues'], [])
-        self.ui['sharedClipboard'] = False
-        self.assertEqual(len(self.access()['issues']), 1)
-
-    def test_common_status_preserves_live_sessions_and_permissions(self):
+    def test_direct_readiness_and_health(self):
         def check(title, action, warning=False, count=0):
-            result = host_page.readiness(self.ui, self.live, dict(portal_capture=True))
+            result = host_page.readiness(self.ui, self.live, dict(portal_capture=False))
             self.assertEqual((result['headline'], result['action'], result['permission'], result['count']),
                              (title, action, warning, count))
 
         self.live.update(online=False)
         check('Hosting stopped', 'start')
+        self.ui.update(step='configure')
+        check('Host setup', 'host')
+        self.ui.update(step='login')
+        check('Sign in to Parsec', 'host')
+        self.ui.update(step='')
         self.live.update(online=True)
-        check('Choose a screen to share', 'share', True)
-        self.ui.update(remembered=True, paused=True)
-        check('Sharing paused', 'share')
-        self.ui.update(paused=False, sharing=True, remoteInput=True, sharedAudio=True, sharedClipboard=True)
-        check('Ready to stream', 'share')
+        check('Ready to stream', 'access')
+        for health in [dict(input=False), dict(outputs=0)]:
+            self.ui.update(health=health)
+            check('Check host', 'diagnostics', True)
+        self.ui.update(health={})
         self.live.update(signaling='offline')
         check('Parsec offline', 'diagnostics')
         self.live.update(guests=[dict(name='Laptop', connected=True), dict(name='Waiting', connected=False)])
@@ -66,25 +53,8 @@ class StreamingAccessTests(unittest.TestCase):
         check('Connected · Laptop', 'sessions', count=1)
         self.live.update(pending=[dict(id='next')])
         check('Connection request', 'home', count=1)
-        self.live.update(guests=[], pending=[])
-        self.ui.update(sharedAudio=False)
-        check('Check access', 'share', True)
-
-    def test_restoring_access_does_not_warn_or_request_new_permissions(self):
-        self.ui.update(remembered=True, restoring=True)
-        self.assertEqual(self.access(), dict(phase='restoring', issues=[]))
-        self.ui.update(restoring=False)
-        self.assertEqual(self.access()['issues'], ['Resume screen sharing.'])
-
-    def test_block_start_for_unavailable_or_inconsistent_configuration(self):
-        self.assertEqual(self.access(dirty=True)['phase'], 'pending')
-        self.live['policyMismatch'] = True
-        self.assertEqual(self.access()['phase'], 'restart')
-        self.live['policyMismatch'] = False
-        self.ui['health']['portal'] = False
-        self.assertEqual(self.access()['phase'], 'unavailable')
-        direct = host_page.streaming_access(self.ui, self.live, dict(portal_capture=False))
-        self.assertEqual(direct, dict(phase='direct', issues=[]))
+        self.live.update(guests=[], pending=[], policyMismatch=True)
+        check('Restart required', 'restart')
 
 
 class BundleTests(unittest.TestCase):

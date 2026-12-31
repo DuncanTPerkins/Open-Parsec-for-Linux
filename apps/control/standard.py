@@ -132,7 +132,7 @@ class Host:
         self.lock = threading.RLock()
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not os.access(self.directory, os.R_OK | os.W_OK | os.X_OK):
-            raise PermissionError('The Standard settings folder must be readable and writable.')
+            raise PermissionError('The host settings folder must be readable and writable.')
         self.needs_review = (self.directory / 'review-settings').exists()
         self.block_restore = self.directory / 'signed-out'
         try:
@@ -286,7 +286,7 @@ class Host:
                 raise
             native_active = False
         if native_active:
-            raise ValueError('Stop Enhanced hosting before starting Standard hosting.')
+            raise ValueError('The system service is already hosting. Open Settings → Hosting to connect to it.')
         argv, env = worker_command(self.config)
         self.process = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -345,7 +345,7 @@ class Host:
         if action in ('audio-list', 'audio-toggle', 'audio-start', 'audio-stop'):
             from companion import mixer
             with self.lock:
-                return mixer(self.config, self.active, action, args)
+                return mixer(self.config, self.active, action, args, portal.status)
         if action in ('gpu', 'hardware'):
             from companion import request
             return request(action, *args)
@@ -379,7 +379,7 @@ class Host:
             method = portal.start if action == 'portal-start' else portal.resume
             return method(*args, fps=self.config['fps'], encoder=self.config['encoder'],
                           fps2=self.config['fps2'], on_interrupted=self.on_interrupted)
-        raise ValueError('Unavailable in Standard hosting.')
+        raise ValueError('This feature requires the system service.')
 
 
 def autostart(enable):

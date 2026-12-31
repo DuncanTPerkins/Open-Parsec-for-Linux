@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.4.0-3'
+VERSION = '0.4.0-5'
 PACKAGED = ('pacman', 'dpkg', 'rpm')
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'

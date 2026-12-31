@@ -1,21 +1,14 @@
 #!/bin/sh
-# Build the attended host and optional graphical native installer handoff.
+# The Flatpak controls a native service. Include every supported installer.
 set -eu
 cd "$(dirname "$0")/.."
-case ${1:-} in
-    '') enhanced=yes ;;
-    --standalone-only) enhanced=no ;;
-    *) echo "Usage: $0 [--standalone-only]" >&2; exit 2 ;;
-esac
+[ "$#" = 0 ] || { echo "Usage: $0" >&2; exit 2; }
 id=io.github.DuncanTPerkins.OpenParsec
 python3 -B scripts/verify_archive.py --version
 runtime=org.gnome.Platform
 branch=51
 out=${OPEN_PARSEC_DIST:-dist}
-[ "$(uname -m)" = x86_64 ] && [ -x bin/open-parsecd ] && [ -x bin/open-parsec-probe ] || {
-    echo 'Run sh scripts/build-openparsec.sh release on x86-64 first.' >&2
-    exit 1
-}
+[ "$(uname -m)" = x86_64 ] || { echo 'An x86-64 build host is required.' >&2; exit 1; }
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 build=$stage/build
@@ -23,12 +16,12 @@ app=$build/files
 control=$app/lib/openparsec
 mkdir -p "$out"
 flatpak build-init "$build" "$id" "$runtime" "$runtime" "$branch"
-if [ "$enhanced" = yes ]; then
-    python3 -B scripts/stage-native-packages.py "${OPEN_PARSEC_PACKAGES:-$out}" "$app/share/$id/packages"
-fi
-install -Dm755 -t "$app/bin" bin/open-parsecd bin/open-parsec-probe
-install -Dm644 -t "$control" apps/control/*.py
-install -Dm644 scripts/open-parsec-login.py "$control/login.py"
+python3 -B scripts/stage-native-packages.py "${OPEN_PARSEC_PACKAGES:-$out}" "$app/share/$id/packages"
+mkdir -p "$app/bin"
+for module in audio bridge control desktop_app displays displays_kde displays_wlr enhanced_install \
+              host_channel host_page host_setup i18n qt_theme system telemetry theme tray; do
+    install -Dm644 -t "$control" "apps/control/$module.py"
+done
 install -Dm644 -t "$control/qml" apps/control/qml/*.qml
 install -Dm644 -t "$control/qml/icons" apps/control/qml/icons/*.svg
 python3 -B scripts/qt-runtime.py "$app/lib/qt" "${OPEN_PARSEC_WHEELS:-$HOME/.cache/open-parsec/wheels}"
@@ -50,8 +43,8 @@ sh scripts/install-icons.sh "$app/share/icons/hicolor" "$id"
 flatpak build --runtime --readonly --unshare=network --nodevice=all \
     --env=PYTHONPATH=/app/lib/qt:/app/lib/openparsec --env=XDG_CACHE_HOME=/tmp/cache \
     "$build" python3 -B - < packaging/flatpak/check-runtime.py
-flatpak build-finish --command=open-parsec-panel --socket=wayland --share=network \
-    --socket=pulseaudio --device=dri --talk-name=org.kde.StatusNotifierWatcher \
+flatpak build-finish --command=open-parsec-panel --socket=wayland \
+    --talk-name=org.kde.StatusNotifierWatcher \
     --talk-name="${id}Host" "$build"
 flatpak build-export "$stage/repo" "$build" stable
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

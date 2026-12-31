@@ -4,7 +4,6 @@ import QtQuick.Layouts
 
 AppPage {
     Surface {
-        visible: !config.portal_capture
         RowLayout {
             Caption { text: t("Connected displays"); heading: true }
             ActionButton { text: t("Reload screens"); onClicked: panel.refresh_screens() }
@@ -31,8 +30,7 @@ AppPage {
         }
     }
     Repeater {
-        model: config.portal_capture ? (s.portalScreens.length ? s.portalScreens : s.features.includes("portal-video") ?
-               [{number:0, connector:"PipeWire", configurable:false, choices:[], customs:[], modes:[]}] : []) : panel.screens
+        model: panel.screens
         Surface {
             id: editor
             required property var modelData
@@ -45,12 +43,7 @@ AppPage {
             property int nativeHz: screenData.current ? Math.round(screenData.current.refresh) : 0
             RowLayout {
                 Caption { text: t(editor.second ? "Second screen":"Main screen") + "  ·  " + editor.screenData.connector; heading: true }
-                Toggle { visible: editor.second && !config.portal_capture; text: t("Stream this screen"); checked: config.dual; onToggled: panel.change("dual",checked) }
-            }
-            Caption {
-                visible: Boolean(config.portal_capture && editor.screenData.mode)
-                text: editor.screenData.mode || ""
-                muted: true
+                Toggle { visible: editor.second; text: t("Stream this screen"); checked: config.dual; onToggled: panel.change("dual",checked) }
             }
             DisplayStatus { screen: editor.screenData }
             FrameTransport {
@@ -64,9 +57,9 @@ AppPage {
             GridLayout {
                 columns: 2; columnSpacing: 20; rowSpacing: 12
                 Layout.fillWidth: true
-                Label { visible: !config.portal_capture; text: t("Screen"); Layout.preferredWidth: 154 }
+                Label { text: t("Screen"); Layout.preferredWidth: 154 }
                 Choice {
-                    visible: !config.portal_capture; Layout.fillWidth: true
+                    Layout.fillWidth: true
                     Accessible.name: editor.label("Screen")
                     model: editor.screenData.choices.map(x => x || t("Automatic") + "  ·  " + editor.screenData.drm)
                     currentIndex: editor.screenData.choices.indexOf(editor.screenData.selected)
@@ -177,7 +170,6 @@ AppPage {
         }
     }
     Surface {
-        visible: !config.portal_capture || s.features.includes("portal-video")
         Caption { text: t("Video hardware"); heading: true }
         RowLayout {
             Caption { text: t("Encoder") }
@@ -199,13 +191,11 @@ AppPage {
             muted: true; compact: true
         }
         RowLayout {
-            visible: !config.portal_capture
             Caption { text: t("Full colour range") }
             Toggle { Accessible.name: t("Full colour range"); checked: config.full_range; onToggled: panel.change("full_range",checked) }
         }
-        Caption { visible: !config.portal_capture; text: t("Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again."); muted: true; compact: true }
+        Caption { text: t("Try this if black looks grey in the Parsec app. If dark areas lose their detail instead, turn it off again."); muted: true; compact: true }
         RowLayout {
-            visible: !config.portal_capture
             Caption { text: t("HDR tone mapping") }
             Toggle {
                 objectName: "toneMapping"; Accessible.name: t("HDR tone mapping")
@@ -215,12 +205,11 @@ AppPage {
             }
         }
         Caption {
-            visible: !config.portal_capture
             text: t(config.hdr_tonemap === undefined ? "Update the native host to enable HDR tone mapping." :
                      "Keeps bright details in the SDR stream. Local HDR and SDR displays stay unchanged. Turn off for brighter whites.")
             muted: true; compact: true
         }
         Divider {}
-        VideoTest { visible: !s.standard }
+        VideoTest {}
     }
 }

@@ -59,7 +59,7 @@ class StandardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.host.start()
             self.host.token = 'test'
-            with self.assertRaisesRegex(ValueError, 'Enhanced'):
+            with self.assertRaisesRegex(ValueError, 'system service'):
                 self.host.start()
             launch.assert_not_called()
 
@@ -127,7 +127,6 @@ class EnhancedTests(unittest.TestCase):
         with patch.object(companion, 'CONFIGURE', self.directory / 'helper'), \
                 patch.object(companion, 'DIR', self.directory), \
                 patch.object(companion.host_setup, 'inspect_host', return_value=dict(kind='pacman', blocked='')), \
-                patch.object(companion.portal, 'stop'), \
                 patch.object(companion, 'command', return_value='signed-in\n') as command:
             companion.CONFIGURE.touch()
             result = companion.request('configure-host', 'install', 'on-demand')
@@ -139,3 +138,70 @@ class EnhancedTests(unittest.TestCase):
             self.assertFalse(companion.on_demand())
             with self.assertRaises(ValueError):
                 companion.request('configure-host', 'install', 'arbitrary')
+
+
+class DirectCaptureTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.enterContext(patch.object(companion, 'DIR', self.directory))
+        helper = self.directory / 'configure'
+        helper.touch()
+        self.enterContext(patch.object(companion, 'CONFIGURE', helper))
+        self.info = dict(kind='pacman', blocked='', service='inactive')
+        self.enterContext(patch.object(companion.host_setup, 'inspect_host', return_value=self.info))
+        self.command = self.enterContext(patch.object(companion, 'command', return_value='login'))
+
+    def setup_host(self, **preferences):
+        return companion.request('configure-direct', 'on-demand', preferences)
+
+    def test_no_picker_or_implicit_start(self):
+        control.save(self.directory, dict(portal_capture=True))
+        for action, args in [('portal-start', ()), ('portal-resume', ()), ('service', ('start',)),
+                             ('service', ('restart',)), ('configure-host', ('install', 'boot')),
+                             ('apply', ({'portal_capture': False},))]:
+            with self.assertRaises(ValueError):
+                companion.request(action, *args)
+        self.command.assert_not_called()
+        self.assertFalse(any(f.startswith('portal-') for f in companion.request('describe')['features']))
+
+    def test_configure_only_imports_stream_preferences(self):
+        for value in [dict(trusted_users=['42']), dict(allow_guests=True), dict(owner_uid=0),
+                      dict(portal_capture=True), dict(bitrate=-1), dict(token='fixture')]:
+            with self.assertRaises(ValueError):
+                self.setup_host(**value)
+        self.command.assert_not_called()
+        self.assertFalse(self.setup_host(bitrate=48, require_approval=True)['running'])
+        config = control.load(self.directory)
+        self.assertEqual(config['bitrate'], 48)
+        self.assertTrue(config['require_approval'])
+        self.assertFalse(config['portal_capture'] or config['allow_guests'])
+        self.assertTrue(companion.on_demand())
+        self.assertFalse(any('start' in call.args for call in self.command.call_args_list))
+
+    def test_existing_service_wins_and_active_service_is_untouched(self):
+        existing = control.save(self.directory, dict(bitrate=92, trusted_users=['42']))
+        self.info.update(service='active')
+        with self.assertRaisesRegex(ValueError, 'Stop hosting'):
+            self.setup_host(bitrate=48)
+        self.command.assert_not_called()
+        self.info.update(service='inactive')
+        self.setup_host(bitrate=48)
+        self.assertEqual(control.load(self.directory), existing)
+
+    def test_migration_requires_approval_and_does_not_expand_guest_rights(self):
+        existing = control.save(self.directory, dict(portal_capture=True, allow_guests=True, trusted_users=['42'],
+                                                     require_approval=True, bitrate=57))
+        self.command.side_effect = ValueError('cancelled')
+        with self.assertRaisesRegex(ValueError, 'cancelled'):
+            self.setup_host()
+        self.assertEqual(control.load(self.directory), existing)
+        self.command.side_effect = None
+        self.setup_host()
+        config = control.load(self.directory)
+        self.assertTrue(config['require_approval'])
+        self.assertFalse(config['allow_guests'] or config['portal_capture'] or config['trusted_users'])
+        self.assertEqual(config['bitrate'], 57)
+        self.assertIn('OPEN_PARSEC_PORTAL_CAPTURE=0', (self.directory / 'settings.env').read_text())
+        self.assertTrue((self.directory / 'before-direct.json').is_file())
