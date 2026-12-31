@@ -16,7 +16,7 @@
   <url type="help">https://github.com/DuncanTPerkins/Parallax/blob/main/docs/FLATPAK.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.4.0-5" date="2026-12-30">
+    <release version="0.4.0-6" date="2026-12-30">
       <description><p>Install the system service from Parallax and use direct display capture without repeated screen sharing prompts.</p></description>
     </release>
     <release version="0.4.0-3" date="2026-12-30">

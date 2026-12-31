@@ -6,17 +6,17 @@ Parallax requires a native system service for direct display capture and remote 
 
 ## Install the host
 
-1. Open Parallax. Choose **Open installer** or **Show package**. The Flatpak checks the matching package against its bundled SHA-256 digest.
-2. Open the package in a local package manager. Verify the name and source, then approve installation.
-3. Return to Parallax and choose **Check again** if needed. Select **Start hosting at boot** only if you want connections before login. Select **Enable direct capture**, approve the request, sign in and choose **Start host**.
+1. Open Parallax and choose **Install host**. The Flatpak checks the package in the running deployment and verifies that the host sees the same SHA-256 digest.
+2. Approve the administrator prompt. The system package manager installs the host and required dependencies.
+3. Choose **Enable direct capture** and approve access for your account. Sign in and choose **Start host**.
 
-| Host | Included package | Graphical installation |
+| Host | Included package | Package manager |
 | --- | --- | --- |
-| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.4.0-5_amd64.deb` | Choose an installer supporting local Debian packages. This package includes the project's pinned Qt runtime. |
-| Fedora Workstation and KDE 44 and newer | `open-parsec-0.4.0-5.x86_64.rpm` | Open in a software manager supporting local RPMs. Fedora provides the Qt runtime. |
-| Arch Linux and compatible systems | `open-parsec-0.4.0-5-x86_64.pkg.tar.zst` | The file manager shows the package. Drag it onto [Octopi](https://github.com/aarnt/octopi/blob/master/src/mainwindow.cpp) or use the package manager's local install action. |
+| Ubuntu 24.04 and newer, Debian 13 and newer | `open-parsec_0.4.0-6_amd64.deb` | APT |
+| Fedora Workstation and KDE 44 and newer | `open-parsec-0.4.0-6.x86_64.rpm` | DNF |
+| Arch Linux and compatible systems | `open-parsec-0.4.0-6-x86_64.pkg.tar.zst` | pacman |
 
-The [OpenURI portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.OpenURI.html) lets the app request a package chooser or reveal a local file. Only the system's installer can perform the installation. Some immutable systems, including Fedora Atomic desktops, do not accept these packages through a conventional installer. Hosting requires a supported system that can install the service.
+Setup requires a desktop Polkit agent and a writable system package database. Fedora Atomic desktops are unsupported.
 
 You can also download the matching native package directly from a trusted release and open it in your software manager. It includes the Qt panel, host daemon, session helper, D-Bus companion and Polkit tools. Return to the Flatpak to configure the system service. If you use the native package alone, run `open-parsec-setup --on-demand` as your desktop user for manual startup or `open-parsec-setup` for boot hosting. A new package installation does not sign in or enable hosting by itself.
 
@@ -24,7 +24,7 @@ You can also download the matching native package directly from a trusted releas
 
 Use a single native installation method. If an older archive installation exists under `/opt/open-parsec`, remove that copy with its original uninstaller before installing the package. The previous Flatpak's Host page can remove its own legacy installation before upgrading. The new sandbox cannot remove legacy files directly.
 
-Update the native host through the package manager or open the newer package supplied by a release Flatpak. Updating the Flatpak alone leaves the installed native service unchanged. Restart the service when it is safe to disconnect clients, then reopen the panel.
+After a Flatpak update, stop hosting and choose **Settings → Hosting → Reinstall host**. Updating the Flatpak alone leaves the installed native service unchanged. Restart the service when it is safe to disconnect clients, then reopen the panel.
 
 Sign out before retiring a computer. In the Flatpak, choose **Settings → Hosting → Uninstall host** and approve the administrator prompt to remove the distribution package. The installed companion invokes a fixed package-manager operation for `open-parsec`. The package manager owns the files under `/usr/lib/open-parsec`. The uninstaller preserves the settings and saved session. Removing just the Flatpak leaves the native package installed.
 

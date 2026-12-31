@@ -13,7 +13,7 @@ AppPage {
     readonly property bool installing: s.step === "configure" || converting
     readonly property bool wizard: s.available && !installing && !win.hostingSettings &&
                                    (win.inWizard || win.phase === "login")
-    readonly property bool canInstall: !live.online && !panel.dirty
+    readonly property bool canInstall: !live.online && !panel.dirty && !s.busy && !s.checking && info.service !== "active"
     Surface {
         visible: !s.available && !missing
         Caption { text: t(s.checking ? "Checking this computer…" : "Could not check the host"); heading: true }
@@ -26,29 +26,22 @@ AppPage {
             text: t("The system service captures displays and sends keyboard and mouse input without a screen picker. Installation requires administrator approval.")
         }
         Caption {
-            text: s.installer.available ? t("Open the bundled package in your software manager, approve installation, then return here.") :
-                  t(s.installer.reason || "Checking this computer…")
+            visible: !s.installer.available
+            text: t(s.installer.reason || "Checking this computer…")
         }
-        Caption { visible: !!s.installer.package; text: s.installer.package || ""; muted: true; compact: true }
-        Caption {
-            visible: s.installer.format === "pacman" || s.folder
-            text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.")
-        }
-        Caption { visible: s.waitingInstall; text: t("Waiting for the desktop agent…"); color: c.accent }
         Flow {
             Layout.fillWidth: true
             spacing: 8
             ActionButton {
                 objectName: "setupButton"; visible: Boolean(s.installer.available); primary: true; enabled: hostView.canInstall
-                text: t(s.installer.format === "pacman" ? "Show package" : "Open installer")
-                onClicked: panel.openInstaller(false)
+                text: t("Install host")
+                onClicked: panel.installHost()
             }
             ActionButton {
-                visible: Boolean(s.installer.available) && s.installer.format !== "pacman"
-                enabled: hostView.canInstall
-                text: t("Show package"); onClicked: panel.openInstaller(true)
+                visible: !s.installer.available || !!s.message
+                enabled: !s.checking && !s.busy
+                text: t("Check again"); onClicked: panel.check_host()
             }
-            ActionButton { text: t("Check again"); onClicked: panel.check_host() }
         }
     }
     Surface {
@@ -96,7 +89,8 @@ AppPage {
                 visible: s.sandbox && hostView.managed && (!hostView.installing || !info.files ||
                          (hostView.converting && !s.features.includes("direct-setup")))
                 enabled: hostView.canInstall
-                text: t("Reinstall host"); onClicked: panel.openInstaller(false)
+                objectName: "reinstallHost"
+                text: t("Reinstall host"); onClicked: panel.installHost()
             }
             ActionButton {
                 visible: s.sandbox && hostView.managed && (!hostView.installing || win.hostingSettings)
@@ -106,7 +100,6 @@ AppPage {
                         t("Uninstall host"), true, () => panel.manage("uninstall",false))
             }
         }
-        Caption { visible: s.folder; text: t("Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer."); muted: true }
     }
     Surface {
         id: wizardCard

@@ -138,7 +138,7 @@ class Panel(QObject):
         close_to_tray = i18n.saved('close_to_tray')
         self.ui = dict(trayAvailable=False, minimizeToTray=i18n.saved('minimize_to_tray') is True,
                        closeToTray=close_to_tray if type(close_to_tray) is bool else not SANDBOX,
-                       installer={}, checking=False, waitingInstall=False, folder=False,
+                       installer={}, checking=False,
                        sandbox=SANDBOX, version=host_setup.VERSION, language=i18n.LANGUAGE,
                        features=[], backends={}, api='', hostVersion='', busy='', message='', step=step or '',
                        available=False, loaded=False, upgrade=False, health={}, checks=[],
@@ -649,8 +649,6 @@ class Panel(QObject):
         return displays.choose(self.config, lit, primary)
 
     def watch(self):
-        if self.ui['waitingInstall'] and not self.ui['checking'] and not self.ui['busy']:
-            self.check_host()
         if not self.ui['available'] or self.mode_trial or self.ui['busy']:
             return
         self.health_tick += 1
@@ -1035,19 +1033,24 @@ class Panel(QObject):
                             'openparsec-clipboard.service'], timeout=30)
         self.job('install-update', work, lambda _: self.reopen(), _('Downloading and installing…'))
 
-    @Slot(bool)
-    def openInstaller(self, folder):
-        if not SANDBOX or self.online or self.ui['busy'] or self.dirty:
+    @Slot()
+    def installHost(self):
+        if (not SANDBOX or self.online or self.ui['busy'] or self.dirty or self.ui['checking']
+                or self.ui['health'].get('service') == 'active'):
             return
         import enhanced_install
-        def done(result):
-            self.update(waitingInstall=not self.ui['available'], folder=bool(result.get('folder')))
-            self.check_host()
-        self.job('installer', lambda: enhanced_install.open_installer(show_folder=folder), done,
-                 _('Opening the desktop installer…'))
+
+        def done(_result):
+            if self.ui['available']:
+                self.reopen()
+            else:
+                self.check_host(installed=True)
+
+        self.job('installer', enhanced_install.install, done, _('Installing host…'),
+                 failed=lambda error: self.tell(_(error)))
 
     @Slot()
-    def check_host(self):
+    def check_host(self, installed=False):
         def check():
             try:
                 api = host('describe')
@@ -1068,13 +1071,15 @@ class Panel(QObject):
                     import enhanced_install
                     info['installer'] = enhanced_install.status()
                 self.update(health=info, installer=info['installer'], checking=False)
+                if installed:
+                    self.tell(_('Host installed. Reopen Parallax to finish setup.'))
                 return
             if not self.ui['available']:
-                self.update(waitingInstall=False, checking=False)
+                self.update(checking=False)
                 if not companion:
                     self.tell(_('The host uses an incompatible API. Update the panel or host.'))
-                elif not self.ui['message']:
-                    self.reopen()
+                elif installed or not self.ui['message']:
+                    self.initialize()
                 return
             info['current'] = info['files'] and companion
             info['companion'] = companion

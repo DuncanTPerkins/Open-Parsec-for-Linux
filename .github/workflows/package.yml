@@ -124,7 +124,7 @@ jobs:
           test ! -L /usr/bin/open-parsec
           test ! -e "$dropin"
   flatpak:
-    name: Standalone Flatpak with graphical enhanced setup
+    name: Flatpak with built-in host setup
     needs: [arch, linux, install]
     runs-on: ubuntu-24.04
     steps:
@@ -160,9 +160,10 @@ jobs:
           flatpak install --user --noninteractive --no-deps --no-related dist/*.flatpak
           flatpak info --user --show-permissions io.github.DuncanTPerkins.OpenParsec | tee permissions.txt
           grep -Fx 'org.kde.StatusNotifierWatcher=talk' permissions.txt
+          grep -Fx 'org.freedesktop.Flatpak=talk' permissions.txt
           grep -Fx 'io.github.DuncanTPerkins.OpenParsecHost=talk' permissions.txt
           grep -F 'sockets=wayland;' permissions.txt
-          if grep -Eq 'org.freedesktop.Flatpak|filesystems=|session-bus|system-bus|devices=|pulseaudio|network' permissions.txt; then exit 1; fi
+          if grep -Eq 'filesystems=|session-bus|system-bus|devices=|pulseaudio|network' permissions.txt; then exit 1; fi
           id=io.github.DuncanTPerkins.OpenParsec
           deployed=$(flatpak info --user --show-location "$id")/files
           packages="$deployed/share/$id/packages"

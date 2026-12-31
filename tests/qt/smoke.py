@@ -140,27 +140,31 @@ def test_first_launch():
     d.bridge.manage.return_value = installed.copy()
     d.host.side_effect = OSError(d.bridge.MISSING)
     with patch('enhanced_install.status', return_value=package), patch(
-            'enhanced_install.open_installer', return_value=dict(folder=True)) as installer:
+            'enhanced_install.install', side_effect=OSError('Administrator approval was cancelled.')) as installer:
         panel.initialize()
         wait_for_jobs()
         assert panel.page == 'host' and control('setupButton').isVisible(), panel.status
         assert not control('wizardNext').isVisible()
         click('setupButton')
         wait_for_jobs()
-        installer.assert_called_once_with(show_folder=False)
-        assert panel.status['waitingInstall']
+        installer.assert_called_once_with()
+        assert panel.status['message'] == 'Administrator approval was cancelled.'
+        assert panel.status['step'] == 'install' and not panel.status['busy']
+        assert control('setupButton').property('text') == 'Install host'
         panel.reopen.assert_not_called()
+        installer.reset_mock()
+        installer.side_effect = None
         d.host.side_effect = host_reply
-        panel.watch()
+        click('setupButton')
         wait_for_jobs()
-        panel.reopen.assert_called_once()
-    panel.reopen.reset_mock()
-    panel.initialize()
-    wait_for_jobs()
+        installer.assert_called_once_with()
+        panel.reopen.assert_not_called()
+        assert not panel.status['message']
     assert panel.status['step'] == 'configure' and control('configureHost').isVisible()
     assert not control('bootHosting').property('checked')
     panel.service('start')
     panel.login(True)
+    wait_for_jobs()
     assert not any(c.args[0] in ('setup-login', 'service') for c in d.host.call_args_list)
     d.control.save(panel.directory / 'standard', dict(bitrate=72, trusted_users=['123'], allow_guests=True,
                                                       portal_capture=True, require_approval=True))
@@ -216,7 +220,7 @@ def test_first_launch():
     responses['setup'] = (d.control.DEFAULT.copy(), False, True)
     panel.finishSetup()
     QTest.qWait(200)
-    print('Direct setup, package handoff, cancelled approval, sign-in and legacy migration passed.')
+    print('Direct setup, host installation, cancelled approval, sign-in and legacy migration passed.')
 
 
 def test_panel():
@@ -341,6 +345,20 @@ def test_panel():
     click('nav-host')
     wait_for_jobs()
     assert panel.status['health']['current']
+    with patch('enhanced_install.install') as installer:
+        assert not control('reinstallHost').isEnabled()
+        panel.installHost()
+        installer.assert_not_called()
+        panel.render(False, {})
+        wait_for_jobs()
+        d.bridge.manage.return_value = dict(info, service='inactive')
+        panel.check_host()
+        wait_for_jobs()
+        panel.reopen.reset_mock()
+        click('reinstallHost')
+        wait_for_jobs()
+        installer.assert_called_once_with()
+        panel.reopen.assert_called_once()
     panel.render(False, {})
     wait_for_jobs()
     d.bridge.manage.return_value = info.copy()

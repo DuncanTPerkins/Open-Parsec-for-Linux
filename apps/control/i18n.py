@@ -124,12 +124,13 @@ FRENCH = {
         'Connectez-vous avec le compte utilisé pour accéder à cet ordinateur.',
     'Update the system package before configuring the service.':
         'Mettez à jour le paquet système avant de configurer le service.',
-    'Open the bundled package in your software manager, approve installation, then return here.':
-        'Ouvrez le paquet fourni dans votre gestionnaire de logiciels, autorisez son installation puis revenez ici.',
-    'Drag the highlighted file into Octopi or Pamac, or select it with your software manager’s local package installer.':
-        'Glissez le fichier dans Octopi ou Pamac, ou installez-le comme paquet local avec votre gestionnaire de logiciels.',
-    'Show package': 'Afficher le paquet', 'Open installer': 'Ouvrir le programme d’installation',
-    'Waiting for the desktop agent…': 'En attente de l’agent du bureau…',
+    'Installing host…': 'Installation de l’hôte…',
+    'Host installed. Reopen Parallax to finish setup.': 'Hôte installé. Rouvrez Parallax pour terminer la configuration.',
+    'Administrator approval failed. Check your desktop Polkit agent.': 'Autorisation refusée. Vérifiez l’agent Polkit du bureau.',
+    'Cannot verify the host package. Check Flatpak host command access.': 'Impossible de vérifier le paquet. Vérifiez l’autorisation Flatpak d’exécuter des commandes sur l’hôte.',
+    'Cannot locate the installed Flatpak.': 'Impossible de trouver le Flatpak installé.',
+    'The host did not respond. Try again.': 'L’hôte n’a pas répondu. Réessayez.',
+    'Host installation failed.': 'Échec de l’installation de l’hôte.',
     'Administrator approval assigns this computer’s hosting service to your account. Leave boot hosting off to start manually.':
         'L’autorisation administrateur attribue ce service à votre compte. Laissez le démarrage automatique désactivé pour le lancer manuellement.',
     'Start hosting at login': 'Lancer l’hébergement à la connexion',
@@ -553,7 +554,6 @@ FRENCH = {
     'Open Home': 'Ouvrir l’accueil',
     'Check your connection on Home.': 'Vérifiez la connexion à l’accueil.',
     'Open log': 'Ouvrir le journal',
-    'Opening the desktop installer…': 'Ouverture du programme d’installation…',
     'Waiting for approval…': 'En attente d’autorisation…',
     'Waiting for the desktop…': 'En attente du bureau…',
     'Hosting stopped': 'Hébergement arrêté',

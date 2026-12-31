@@ -1,96 +1,83 @@
-"""Run with dbus-run-session. Simulate the desktop, never launch an installer."""
+"""Test the first-run host installer without starting a privileged process."""
 import hashlib
-import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
-
-from gi.repository import Gio, GLib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/control'))
 import enhanced_install as installer
 import host_setup
 
-# The fake portal receives the Unix FD through D-Bus exactly as the real one
-# would. Use a private name so we cannot accidentally invoke a user's desktop.
-NAME = 'io.github.DuncanTPerkins.OpenParsec.TestInstaller'
-METHODS = ''.join(f'''<method name="{method}">
-  <arg type="s" direction="in"/><arg type="h" direction="in"/>
-  <arg type="a{{sv}}" direction="in"/><arg type="o" direction="out"/>
-</method>''' for method in ('OpenFile', 'OpenDirectory'))
-XML = f'<node><interface name="{installer.OPEN_URI}">{METHODS}</interface></node>'
-
 
 class Installer(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.calls = []
-        cls.response = 0
-        cls.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        cls.loop = GLib.MainLoop()
-        cls.registration = cls.bus.register_object(
-            installer.OBJECT, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], cls.open_file)
-        cls.thread = threading.Thread(target=cls.loop.run, daemon=True)
-        cls.thread.start()
-        result = cls.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
-                                   'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (NAME, 4)),
-                                   GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 3000, None)
-        assert result.unpack() == (1,)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.bus.unregister_object(cls.registration)
-        cls.loop.quit()
-        cls.thread.join(2)
-
-    @classmethod
-    def open_file(cls, bus, sender, _path, _iface, method, params, invocation):
-        parent, index, options = params.unpack()
-        descriptor = invocation.get_message().get_unix_fd_list().get(index)
-        with os.fdopen(descriptor, 'rb') as file:
-            cls.calls.append((method, parent, options.get('ask'), file.read()))
-        handle = f"{installer.OBJECT}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
-        invocation.return_value(GLib.Variant('(o)', (handle,)))
-        bus.emit_signal(sender, handle, installer.REQUEST, 'Response', GLib.Variant('(ua{sv})', (cls.response, {})))
-
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        self.release = root / 'os-release'
-        self.calls.clear()
-        type(self).response = 0
-        for replacement in (patch.object(installer, 'PACKAGES', root),
-                            patch.object(installer, 'OS_RELEASE', self.release),
-                            patch.object(installer, 'BUS', NAME),
-                            patch.object(GLib, 'get_user_cache_dir', return_value=str(root / 'cache'))):
-            replacement.start()
-            self.addCleanup(replacement.stop)
+        directory = Path(temp.name)
+        self.release = directory / 'os-release'
+        self.metadata = directory / 'flatpak-info'
+        commit = 'a' * 64
+        self.deployment = Path('/host path/with spaces') / commit / 'files'
+        self.metadata.write_text(f'[Instance]\napp-commit={commit}\napp-path={self.deployment}\n')
+        files = patch.multiple(installer, PACKAGES=directory, FLATPAK_INFO=self.metadata,
+                               OS_RELEASE=self.release)
+        files.start()
+        self.addCleanup(files.stop)
+        spawn = patch.object(subprocess, 'run', side_effect=self.simulate)
+        self.run_host = spawn.start()
+        self.addCleanup(spawn.stop)
+        self.code = 0
+        self.refresh_code = 0
+        self.installed = ''
 
-    def prepare(self, kind):
-        filename = installer.FILENAMES[kind].format(version=host_setup.VERSION)
-        package = installer.PACKAGES / filename
-        package.write_bytes(installer.MAGIC[kind] + b'test package')
-        digest = hashlib.sha256(package.read_bytes()).hexdigest()
-        (installer.PACKAGES / (filename + '.sha256')).write_text(f'{digest}  {filename}\n')
+    def prepare(self, kind='pacman', release='ID=arch'):
+        self.release.write_text(release)
+        name = installer.FILENAMES[kind].format(version=host_setup.VERSION)
+        self.remote = str(self.deployment / installer.PACKAGE_DIR / name)
+        package = installer.PACKAGES / name
+        package.write_bytes(installer.MAGIC[kind] + b'fixture')
+        self.digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        package.with_name(name + '.sha256').write_text(f'{self.digest}  {name}\n')
         return package
 
-    def test_handoff(self):
-        for release, kind in [('ID=debian\nVERSION_ID="13"', 'deb'), ('ID=ubuntu\nVERSION_ID=24.04', 'deb'),
-                              ('ID=fedora\nVERSION_ID=44\nVARIANT_ID=kde', 'rpm'),
-                              ('ID=cachyos\nID_LIKE="arch"', 'pacman')]:
-            self.release.write_text(release)
-            package = self.prepare(kind)
-            self.assertEqual(installer.status()['format'], kind)
-            result = installer.open_installer('wayland:test')
-            self.assertTrue(result['opened'])
-            folder = kind == 'pacman'
-            self.assertEqual(result['folder'], folder)
-            self.assertEqual(self.calls[-1], ('OpenDirectory' if folder else 'OpenFile', 'wayland:test',
-                                              None if folder else True, package.read_bytes()))
+    def simulate(self, args, **kwargs):
+        self.assertEqual(args[:2], ['/usr/bin/flatpak-spawn', '--host'])
+        self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+        self.assertFalse(kwargs.get('shell'))
+        exe = args[2]
+        if exe == '/usr/bin/sha256sum':
+            self.assertEqual(args[3:], ['--', self.remote])
+            return subprocess.CompletedProcess(args, 0, self.digest + '  ' + self.remote)
+        if exe == '/usr/bin/rpm':
+            return subprocess.CompletedProcess(args, 0 if self.installed else 1, self.installed)
+        if exe == '/usr/bin/pkexec':
+            self.assertEqual(args[3], '--disable-internal-agent')
+            return subprocess.CompletedProcess(args, self.code, '', 'package database is locked')
+        self.assertEqual(args[2:], ['/usr/bin/python3', '-I',
+                                    '/usr/lib/open-parsec/apps/control/host_setup.py', 'refresh-agent'])
+        return subprocess.CompletedProcess(args, self.refresh_code)
+
+    def test_install_and_reinstall(self):
+        apt = ['/usr/bin/apt-get', 'install', '-y', '--no-remove', '--reinstall']
+        for kind, release, manager in [
+            ('pacman', 'ID=cachyos\nID_LIKE="arch"', ['/usr/bin/pacman', '-U', '--noconfirm']),
+            ('deb', 'ID=debian\nVERSION_ID="13"', apt),
+            ('deb', 'ID=ubuntu\nVERSION_ID=24.04', apt),
+            ('rpm', 'ID=fedora\nVERSION_ID=44\nVARIANT_ID=kde', ['/usr/bin/dnf', 'install', '-y']),
+            ('rpm', 'ID=fedora\nVERSION_ID=44', ['/usr/bin/dnf', 'reinstall', '-y']),
+        ]:
+            with self.subTest(kind=kind, manager=manager):
+                self.prepare(kind, release)
+                self.installed = host_setup.VERSION if 'reinstall' in manager else ''
+                self.run_host.reset_mock()
+                installer.install()
+                commands = [c.args[0] for c in self.run_host.call_args_list]
+                self.assertEqual([c[4:] for c in commands if c[2] == '/usr/bin/pkexec'],
+                                 [manager + [self.remote]])
+                self.assertEqual(commands[-1][-1], 'refresh-agent')
 
     def test_unsupported_or_missing(self):
         for release in ['ID=fedora\nVERSION_ID=44\nVARIANT_ID=kinoite', 'ID=ubuntu\nVERSION_ID=22.04',
@@ -98,26 +85,43 @@ class Installer(unittest.TestCase):
             self.release.write_text(release)
             self.assertFalse(installer.status()['available'])
             with self.assertRaises(OSError):
-                installer.open_installer()
-        self.assertFalse(self.calls)
+                installer.install()
+        self.run_host.assert_not_called()
 
-    def test_mismatch_never_reaches_portal(self):
-        self.release.write_text('ID=arch')
-        package = self.prepare('pacman')
+    def test_invalid_package_and_unpinned_path(self):
+        package = self.prepare()
         with package.open('ab') as file:
             file.write(b'tampered')
         with self.assertRaisesRegex(OSError, 'verification failed'):
-            installer.open_installer()
-        self.assertFalse(self.calls)
+            installer.install()
+        self.prepare()
+        self.metadata.write_text('[Instance]\napp-commit=active\napp-path=/tmp/active/files\n')
+        with self.assertRaisesRegex(OSError, 'locate'):
+            installer.install()
+        self.run_host.assert_not_called()
 
-    def test_cancelled_or_refused(self):
-        self.release.write_text('ID=fedora\nVERSION_ID=44')
-        self.prepare('rpm')
-        for code in (1, 2):
-            type(self).response = code
-            with self.assertRaises(OSError):
-                installer.open_installer(show_folder=True)
-            self.assertEqual(self.calls[-1][0], 'OpenDirectory')
+    def test_different_host_bytes_never_request_privileges(self):
+        self.prepare()
+        self.digest = '0' * 64
+        with self.assertRaisesRegex(OSError, 'Cannot verify'):
+            installer.install()
+        self.assertEqual(self.run_host.call_count, 1)
+
+    def test_failure_does_not_reload_or_prompt_again(self):
+        self.prepare()
+        for code, message in [(126, 'cancelled'), (127, 'Polkit'), (1, 'database is locked')]:
+            self.code = code
+            self.run_host.reset_mock()
+            with self.assertRaisesRegex(OSError, message):
+                installer.install()
+            self.assertEqual(self.run_host.call_count, 2)
+            self.assertEqual(self.run_host.call_args.args[0][2], '/usr/bin/pkexec')
+
+    def test_activation_failure_is_distinct(self):
+        self.prepare()
+        self.refresh_code = 1
+        with self.assertRaisesRegex(OSError, 'Host installed'):
+            installer.install()
 
 
 if __name__ == '__main__':

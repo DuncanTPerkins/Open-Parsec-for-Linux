@@ -6,6 +6,7 @@ import enhanced_install
 import host_setup
 
 assert desktop_app.SANDBOX
+assert Path("/usr/bin/flatpak-spawn").is_file()
 assert not Path('/app/bin/open-parsecd').exists()
 assert not Path('/app/bin/open-parsec-probe').exists()
 for module in ('standard', 'portal', 'login'):

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = '0.4.0-5'
+VERSION = '0.4.0-6'
 PACKAGED = ('pacman', 'dpkg', 'rpm')
 DIGEST = None  # Pinned by scripts/bundle-host.py in the deployed executable.
 UNIT = 'open-parsecd.service'
@@ -288,12 +288,16 @@ def desktop_action(action, mode):
             run(*user, 'restart', SESSION)
         else:
             run(*user, 'stop', SESSION)
-    run(*user, 'daemon-reload')
+    refresh_agent()
+    return result
+
+
+def refresh_agent():
+    run('systemctl', '--user', 'daemon-reload', timeout=8)
     retire_companion()
     # A newly installed service file may not have been picked up by the bus yet.
     run('busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
         'org.freedesktop.DBus', 'ReloadConfig', check=False, timeout=8)
-    return result
 
 
 if __name__ == '__main__':
@@ -301,6 +305,9 @@ if __name__ == '__main__':
         args = sys.argv[1:]
         if args == ['check'] and os.getuid() != 0:
             result = inspect_host()
+        elif args == ['refresh-agent'] and os.getuid() != 0:
+            refresh_agent()
+            sys.exit(0)
         elif len(args) == 3 and args[0] == '--system':
             result = system_action(*args[1:])
         elif len(args) == 2:

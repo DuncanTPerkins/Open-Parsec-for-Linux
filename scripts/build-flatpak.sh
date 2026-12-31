@@ -45,6 +45,7 @@ flatpak build --runtime --readonly --unshare=network --nodevice=all \
     "$build" python3 -B - < packaging/flatpak/check-runtime.py
 flatpak build-finish --command=open-parsec-panel --socket=wayland \
     --talk-name=org.kde.StatusNotifierWatcher \
+    --talk-name=org.freedesktop.Flatpak \
     --talk-name="${id}Host" "$build"
 flatpak build-export "$stage/repo" "$build" stable
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

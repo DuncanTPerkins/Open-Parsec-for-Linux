@@ -1,7 +1,7 @@
 # Build the combined checkout, including local edits.
 pkgname=open-parsec
 pkgver=0.4.0
-pkgrel=5
+pkgrel=6
 pkgdesc='Parallax Linux host for Parsec clients'
 arch=('x86_64')
 url='https://github.com/DuncanTPerkins/Parallax'

@@ -147,11 +147,11 @@ class CompanionTests(unittest.TestCase):
 
     def test_sandbox_permissions(self):
         builder = (ROOT / 'scripts/build-flatpak.sh').read_text()
-        for permission in ('--socket=wayland',
+        for permission in ('--socket=wayland', '--talk-name=org.freedesktop.Flatpak',
                            '--talk-name=org.kde.StatusNotifierWatcher', '--talk-name="${id}Host"'):
             self.assertIn(permission, builder)
         for permission in ('--share=network', '--device=dri', '--socket=pulseaudio',
-                           '--talk-name=org.freedesktop.Flatpak', '--system-talk-name=', '--filesystem=',
+                           '--system-talk-name=', '--filesystem=',
                            '--device=all', '--socket=session-bus', '--socket=system-bus', '--socket=x11'):
             self.assertNotIn(permission, builder)
         self.assertNotIn('scripts/bundle-host.py', builder)
